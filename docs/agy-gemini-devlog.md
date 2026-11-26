@@ -230,10 +230,9 @@ cd agy-gemini && go build -o agy-gemini .
   `openid userinfo.email userinfo.profile gemini cloud-platform cclog aicode experimentsandconfigs`，token 端点 `https://www.googleapis.com/oauth2/v4/token`（与 `Gemini.app` 一致）；支持 `AGY_GEMINI_CLIENT_ID` / `AGY_GEMINI_CLIENT_SECRET` 环境变量覆盖。
 - `login`：PKCE(S256)；默认 `--redirect http://127.0.0.1/callback` 启动本地 loopback HTTP 服务器并校验随机 `state` 后换票；非 loopback 地址时退回打印 URL + 粘贴回调（`--code`）。
 - `token`：打印当前 access token（必要时刷新）。
-- `run`：随机 bearer token，127.0.0.1 随机端口，按 ConnectRPC 返回 `application/proto`；启动 agy 并写 stdin。
+- `run`：随机 bearer token，127.0.0.1 随机端口，按 ConnectRPC 返回 `application/proto`；透传未知 CLI 参数（如 `--hub-port 4401`）给 `agy`，设置 `Pdeathsig: syscall.SIGTERM` 避免父进程退出后留下孤儿进程。
 
-已验证：agy 启动即两次 `GetOAuthToken`，接受响应，进入 hub 模式；Desktop `client_secret` 已通过 token 端点 `invalid_grant` oracle 验证。
-未验证：使用 Desktop client 完成一次浏览器登录后的端到端可用性（调 `loadCodeAssist` 核对 tier/plan）。
+已验证：Desktop client 真实 loopback 登录、`tokeninfo` 获批全套 scope、`loadCodeAssist` 返回 `200`（`allowedTiers: standard-tier`）、`agy --hub --hub-port 4401` 接受 `GetOAuthToken` 进入 hub 模式，以及退出后端口自动释放。
 
 ---
 
@@ -276,7 +275,11 @@ cd agy-gemini && go build -o agy-gemini .
 - 从 `+[JANOAuthConfigHelper createOAuthClientsAsDataAndReturnError:]`（IMP `0x100caac00`）进入构造器 `0x100caafa8`，发现 `0x100cab088` 调用解码函数 `0x100caae54` 并经 `0x100cabc60` 写入 `OAuthClient.client_secret`（之前遗漏了该调用）。
 - `0x100caae54` 从文件偏移 `0xf6424f8` 读取 35 字节与 `0x5a` 逐字节异或，直接得到静态应用级 secret（`GOCSPX-cdeb0GCkT…`），既不是运行期下发，也不绑定单台 Mac 设备。
 - 用 token 端点 oracle 验证返回 `400 invalid_grant`（而非 `invalid_client`），并确认授权页接受 `http://127.0.0.1:<port>/callback`。
-- 已将 `agy-gemini` 默认凭据切回 Gemini Desktop client 并启用自动 loopback 回调，下一步只需在本地运行 `./agy-gemini login` 完成一次浏览器授权即可端到端验证 `agy --hub` 与 `loadCodeAssist`。
+- 端到端实测（2026-11-26）：
+  - `./agy-gemini login` 浏览器授权并自动 loopback 换票成功。
+  - `tokeninfo` 确认 `azp`/`aud` 为 Desktop client，获批 scope 含 `gemini`、`aicode`、`cloud-platform`、`cclog`、`experimentsandconfigs`、`userinfo.email`、`userinfo.profile`、`openid`。
+  - `POST https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist` 返回 `200`（`allowedTiers` 包含 `standard-tier`，`ineligibleTiers` 中 `free-tier` 提示 `UNSUPPORTED_CLIENT`）。
+  - `./agy-gemini --hub-port 4401 --gemini_dir=.tmp/e2e_hub` 成功透传 `--hub-port 4401`，多次 `[bridge] GetOAuthToken -> 258 bytes token`，`agy` 正常启动（`Server version: 2.35.1 / CLI version: 1.5.17`，监听 `localhost:4401`）；`SIGTERM` 退出后 `4401` 端口与子进程全部清理。
 
 ## 八、失败路径与教训
 

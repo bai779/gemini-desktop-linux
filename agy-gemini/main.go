@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -403,18 +404,86 @@ func exchangeCode(code, redir, verifier string) error {
 	return nil
 }
 
+func matchFlagOpt(args []string, i int, name string) (val string, next int, matched bool, err error) {
+	a := args[i]
+	single, dbl := "-"+name, "--"+name
+	switch {
+	case a == single || a == dbl:
+		if i+1 >= len(args) {
+			return "", i, true, fmt.Errorf("参数 %s 缺少值", a)
+		}
+		return args[i+1], i + 1, true, nil
+	case strings.HasPrefix(a, single+"="):
+		return strings.TrimPrefix(a, single+"="), i, true, nil
+	case strings.HasPrefix(a, dbl+"="):
+		return strings.TrimPrefix(a, dbl+"="), i, true, nil
+	default:
+		return "", i, false, nil
+	}
+}
+
+func parseGlobalArgs(args []string, defCfg string) (cfg, sub string, rest []string) {
+	cfg = defCfg
+	i := 0
+	for i < len(args) {
+		val, next, ok, err := matchFlagOpt(args, i, "config")
+		if !ok || err != nil {
+			break
+		}
+		cfg = val
+		i = next + 1
+	}
+	rest = append([]string(nil), args[i:]...)
+	sub = "run"
+	if len(rest) > 0 && (rest[0] == "login" || rest[0] == "run" || rest[0] == "token") {
+		sub, rest = rest[0], rest[1:]
+	}
+	return cfg, sub, rest
+}
+
+func parseRunArgs(args []string) (agyBin string, port int, extra []string, err error) {
+	agyBin = "agy"
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--" {
+			extra = append(extra, args[i+1:]...)
+			break
+		}
+		if val, next, ok, ferr := matchFlagOpt(args, i, "agy"); ok {
+			if ferr != nil {
+				return "", 0, nil, ferr
+			}
+			agyBin = val
+			i = next
+			continue
+		}
+		if val, next, ok, ferr := matchFlagOpt(args, i, "port"); ok {
+			if ferr != nil {
+				return "", 0, nil, ferr
+			}
+			p, perr := strconv.Atoi(val)
+			if perr != nil {
+				return "", 0, nil, fmt.Errorf("无效端口 %q: %w", val, perr)
+			}
+			port = p
+			i = next
+			continue
+		}
+		extra = append(extra, args[i])
+	}
+	return agyBin, port, extra, nil
+}
+
 func cmdRun(args []string) error {
-	fs := flag.NewFlagSet("run", flag.ExitOnError)
-	agy := fs.String("agy", "agy", "agy 可执行文件")
-	port := fs.Int("port", 0, "host bridge 端口，0 为随机")
-	fs.Parse(args)
-	extra := fs.Args()
+	agy, port, extra, err := parseRunArgs(args)
+	if err != nil {
+		return err
+	}
 
 	if _, err := ensureToken(); err != nil {
 		return err
 	}
 
-	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", *port))
+	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
 	if err != nil {
 		return err
 	}
@@ -431,9 +500,10 @@ func cmdRun(args []string) error {
 	}
 	cmdArgs = append(cmdArgs, extra...)
 
-	cmd := exec.Command(*agy, cmdArgs...)
+	cmd := exec.Command(agy, cmdArgs...)
 	cmd.Env = append(os.Environ(), "AGY_ENABLE_HUB=1")
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGTERM}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return err
@@ -446,11 +516,26 @@ func cmdRun(args []string) error {
 
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(sig)
+
+	done := make(chan error, 1)
 	go func() {
-		<-sig
-		cmd.Process.Kill()
+		done <- cmd.Wait()
 	}()
-	return cmd.Wait()
+
+	select {
+	case err := <-done:
+		return err
+	case <-sig:
+		_ = cmd.Process.Signal(syscall.SIGTERM)
+		select {
+		case err := <-done:
+			return err
+		case <-time.After(2 * time.Second):
+			_ = cmd.Process.Kill()
+			return <-done
+		}
+	}
 }
 
 func randB64(n int) string {
@@ -462,17 +547,11 @@ func randB64(n int) string {
 func main() {
 	home, _ := os.UserHomeDir()
 	defPath := filepath.Join(home, ".config", "agy-gemini", "config.json")
-	cfg := flag.String("config", defPath, "配置文件路径")
-	flag.Parse()
+	cfgPath, sub, rest := parseGlobalArgs(os.Args[1:], defPath)
 
-	sub := "run"
-	rest := flag.Args()
-	if len(rest) > 0 && (rest[0] == "login" || rest[0] == "run" || rest[0] == "token") {
-		sub, rest = rest[0], rest[1:]
-	}
-	if err := loadConfig(*cfg); err != nil {
+	if err := loadConfig(cfgPath); err != nil {
 		conf = Config{ClientID: defClientID, ClientSecret: defaultClientSecret(), Scopes: defaultScopes}
-		path = *cfg
+		path = cfgPath
 	}
 	if v := os.Getenv("AGY_GEMINI_CLIENT_ID"); v != "" {
 		conf.ClientID = v
