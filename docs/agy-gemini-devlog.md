@@ -25,7 +25,7 @@
 
 | 路径 | 说明 |
 | :--- | :--- |
-| `agy-gemini/main.go` | 包装器实现（`login` / `cli` / `hub` / `token` / `cookies`，内嵌 `assets/`） |
+| `agy-gemini/main.go` | 包装器实现（多账号 `login` / `cli` / `hub` / `accounts` / `use` / `remove` / `token` / `cookies`，内嵌 `assets/`） |
 | `agy-gemini/main_test.go` | 单元测试（密钥还原、协议编码、参数解析、内嵌资源与状态预置） |
 | `agy-gemini/assets/` | 从 `Gemini.app` 提取并 `//go:embed` 打包的 `auth_completion.html`、`sparkle.svg` 与 `antigravity_state.pbtxt` |
 | `agy-gemini/go.mod` | module `agy-gemini`，go 1.27，无第三方依赖 |
@@ -216,8 +216,16 @@ Chrome cookie 解密（用于探针）：`~/.config/google-chrome/Default/Cookie
 ```bash
 cd agy-gemini && go build -o agy-gemini .
 
-# 登录：与 Gemini Desktop 一致的完整 19-scope FST 登录（含 scopedCredentialExchange）
+# 登录：与 Gemini Desktop 一致的完整 19-scope FST 登录（未指定 -a 时自动按 email 分目录保存并设为 active）
 ./agy-gemini login
+./agy-gemini -a work login                   # 显式指定账号别名
+
+# 多账号管理与并行使用
+./agy-gemini accounts                        # 列出已保存账号（* 为当前默认激活）
+./agy-gemini use <name>                      # 切换默认激活账号
+./agy-gemini remove <name>                   # 删除指定账号及其隔离目录
+./agy-gemini -a acc1 -p "hi"                 # 临时指定账号（可多个终端同时运行不同账号）
+./agy-gemini -a acc2 hub --hub-port 4401     # 不同账号同时起多个独立 Hub 实例
 
 # 单独刷新/查看登录 Cookie（脱敏摘要）
 ./agy-gemini cookies
@@ -234,7 +242,11 @@ cd agy-gemini && go build -o agy-gemini .
 ./agy-gemini hub --hub-port 4401
 ```
 
-- 配置：`~/.config/agy-gemini/config.json`（0600），字段 `client_id`、`client_secret`、`refresh_token`、`access_token`、`expiry`、`scopes`、`email`、`gaia_id`、`hosted_domain`、`granted_scopes`、`is_fst`、`signin_cookies`、`signin_cookies_expiry`。
+- 多账号存储与并发隔离（根目录 `~/.config/agy-gemini/`）：
+  - `active`（0600）：记录当前默认激活账号名；
+  - `accounts/<name>/config.json`（0600，原子写入）：各账号独立凭据，字段 `client_id`、`client_secret`、`refresh_token`、`access_token`、`expiry`、`scopes`、`email`、`gaia_id`、`hosted_domain`、`granted_scopes`、`is_fst`、`signin_cookies`、`signin_cookies_expiry`；
+  - `accounts/<name>/gemini/`：各账号独立的 `--gemini_dir`（独立 `antigravity-oauth-token`、`antigravity_state.pbtxt`、对话库与缓存），支持多账号同时运行 CLI 或多个 Hub 实例互不干扰；
+  - 向后兼容：若无 `active` 文件且存在旧版 `~/.config/agy-gemini/config.json`，自动以 `default` 识别并沿用旧路径与 `~/.config/agy-gemini/gemini`；支持 `-a <name>` / `--account <name>` / `AGY_GEMINI_ACCOUNT` 与 `--config <path>`（单文件模式）。
 - 默认使用与 `Gemini.app` 完全一致的 Argo OAuth 配置：
   - `client_id`：`839509190550-l232s7lupkp6f57818eshd7u4sl4920h.apps.googleusercontent.com` + `XOR 0x5a` 解码的静态 `client_secret`；
   - 完整 19 个 scope（`JANOAuthConfigHelper` 原顺序 18 个 scope + `auth_code_provider_localhost.cc` 在 `enable_fst=true` 时追加的 `https://www.googleapis.com/auth/flexible-api`）；
@@ -242,12 +254,13 @@ cd agy-gemini && go build -o agy-gemini .
 - `//go:embed` 内嵌资源（[assets/](file:///home/xxnuo/projects/gemini-desktop-linux/agy-gemini/assets/)）：
   - `auth_completion.html`（2547 B）与 `sparkle.svg`（11775 B）：提取自 `Gemini` 主程序偏移 `0xd9f5e20` 与 `0xd9f6815`，用于 loopback 登录完成页渲染；
   - `antigravity_state.pbtxt`：`agent_onboarding_completed: AGENT_ONBOARDING_STATE_COMPLETED`，在目标状态文件不存在时自动预置。
-- `login`：PKCE(S256)；默认 `--redirect http://127.0.0.1`（对齐 `oauth_http_server.cc` 根路径回调）并校验随机 `state`，支持 `--hl`、`--login-hint`、`--no-cookie-exchange`；换票后解码 `id_token` 并向 `scopedCredentialExchange` 交换登录 Cookie（去掉 `)]}'` 前缀后落盘）。
-- `token`：打印当前 access token（必要时刷新）。
-- `cookies`：调用 `scopedCredentialExchange` 刷新并打印脱敏摘要（`is_fst`、cookie 数量与域名、过期时间）。
+- `login`：PKCE(S256)；默认 `--redirect http://127.0.0.1`（对齐 `oauth_http_server.cc` 根路径回调）并校验随机 `state`，支持 `--hl`、`--login-hint`、`--no-cookie-exchange`；换票后解码 `id_token` 并向 `scopedCredentialExchange` 交换登录 Cookie（去掉 `)]}'` 前缀后落盘），未指定 `-a`/`--config` 时自动取 `id_token` 的 `email` 作为账号名并设为 `active`。
+- `accounts`（`account`/`ls`）、`use`（`switch`）、`remove`（`rm`/`logout`）：管理已登录账号列表、切换默认账号、删除账号并回退 `active`。
+- `token`：打印当前账号 access token（必要时刷新）。
+- `cookies`：调用 `scopedCredentialExchange` 刷新并打印当前账号脱敏摘要（`is_fst`、cookie 数量与域名、过期时间）。
 - `cli`（默认，含 `run` 别名）：走原生 `cliFileTokenStorage` 文件凭据回退通道直接拉起交互 `agy` CLI（TUI / `-p` / 子命令）：
   - 未登录时自动先执行 `login`；
-  - 若未显式传入 `--gemini_dir`，默认使用 `~/.config/agy-gemini/gemini`（隔离用户原有 `~/.gemini`）；
+  - 若未显式传入 `--gemini_dir`，默认使用当前账号专属的 `accounts/<name>/gemini`（兼容旧版 `gemini`，完全隔离用户原有 `~/.gemini`）；
   - 预置 `<geminiDir>/antigravity-cli/antigravity_state.pbtxt`，创建/刷新 `<geminiDir>/antigravity-cli/cache/antigravity-keyring-unavailable`（mtime 1 小时内 `agy` 自动跳过系统 keyring），并原子写入 `<geminiDir>/antigravity-cli/antigravity-oauth-token`（`0600`，`{"token":{...},"auth_method":"consumer","id_token_email":...}`）；
   - 后台 goroutine 定时续刷新 token 与标记文件 mtime，透传标准输入输出并忽略父进程 `SIGINT`（避免误杀 `agy` TUI），设置 `Pdeathsig: syscall.SIGTERM`。
 - `hub`：随机 bearer token，127.0.0.1 随机端口，按 ConnectRPC 返回 `application/proto`；对齐 `JetskiServerManager.swift`，启动前预置 `<geminiDir>/antigravity/antigravity_state.pbtxt`，并传入 `--hub --use_host_auth --host_bridge_url=http://127.0.0.1:<port> --read_host_bridge_token_from_stdin --app_data_dir=antigravity --gemini_dir=<dir>` + `AGY_ENABLE_HUB=1`，透传未知 CLI 参数（如 `--hub-port 4401`），设置 `Pdeathsig: syscall.SIGTERM`。
@@ -256,6 +269,7 @@ cd agy-gemini && go build -o agy-gemini .
 - Desktop client 真实 loopback 登录、`tokeninfo` 获批 scope、`loadCodeAssist` 返回 `200`（`allowedTiers: standard-tier`）；19-scope 授权 URL 返回 `302` 进入 Google 登录页；未带 `flexible-api` 的旧 refresh token 调 `scopedCredentialExchange` 实测返回 `400 Token is not an FST`（确认需重新 `./agy-gemini login` 升级为 19-scope FST 凭据）。
 - 原生 CLI 模式（`./agy-gemini --gemini_dir=... models` 列出 27 个模型且 exit 0，预置 `antigravity_state.pbtxt`；`./agy-gemini --gemini_dir=... --model gemini-3.8-flash-low -p "Reply with ONLY the word OK"` 输出 `OK` 且 exit 0）。
 - Hub 模式（`./agy-gemini hub --hub-port 4401 --gemini_dir=...` 预置 `antigravity/antigravity_state.pbtxt`、接受 `GetOAuthToken` 并启动 `localhost:4401`，`SIGTERM` 退出后端口自动释放）。
+- 多账号隔离与并发：兼容本机旧 `config.json`（`default`）；`accounts`/`use` 切换及 `-a acc1 models` 与 `-a acc2 models` 双进程并行运行均返回 27 个模型且 exit 0，各自生成独立 `accounts/<name>/gemini/antigravity-cli`。
 
 ---
 
