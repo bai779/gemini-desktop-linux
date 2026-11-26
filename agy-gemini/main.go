@@ -26,17 +26,35 @@ import (
 
 const (
 	authEndpoint  = "https://accounts.google.com/o/oauth2/auth"
-	tokenEndpoint = "https://oauth2.googleapis.com/token"
+	tokenEndpoint = "https://www.googleapis.com/oauth2/v4/token"
 	redirectPath  = "/callback"
-	// agy 原生登录用的 Antigravity client（gemini scope 需 Desktop client，见 docs/agy-gemini-devlog.md）。
-	defClientID     = "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com"
-	defClientSecret = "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"
-	defRedirect     = "https://antigravity.google/oauth-callback"
-	defaultScopes   = "openid " +
+	// Gemini Desktop 主登录 OAuth client（secret 从 Gemini.app 静态还原，见 docs/agy-gemini-devlog.md）。
+	defClientID   = "839509190550-l232s7lupkp6f57818eshd7u4sl4920h.apps.googleusercontent.com"
+	defRedirect   = "http://127.0.0.1/callback"
+	defaultScopes = "openid " +
 		"https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile " +
-		"https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/cclog " +
-		"https://www.googleapis.com/auth/aicode https://www.googleapis.com/auth/experimentsandconfigs"
+		"https://www.googleapis.com/auth/gemini https://www.googleapis.com/auth/cloud-platform " +
+		"https://www.googleapis.com/auth/cclog https://www.googleapis.com/auth/aicode " +
+		"https://www.googleapis.com/auth/experimentsandconfigs"
 )
+
+var desktopSecretEnc = []byte{
+	0x1d, 0x15, 0x19, 0x09, 0x0a, 0x02, 0x77, 0x39, 0x3e, 0x3f, 0x38, 0x6a,
+	0x1d, 0x19, 0x31, 0x0e, 0x17, 0x16, 0x03, 0x1c, 0x0e, 0x1f, 0x32, 0x11,
+	0x1b, 0x69, 0x6b, 0x2a, 0x32, 0x1c, 0x19, 0x18, 0x08, 0x29, 0x34,
+}
+
+func xorDecode(b []byte, key byte) string {
+	out := make([]byte, len(b))
+	for i, v := range b {
+		out[i] = v ^ key
+	}
+	return string(out)
+}
+
+func defaultClientSecret() string {
+	return xorDecode(desktopSecretEnc, 0x5a)
+}
 
 type Config struct {
 	ClientID     string `json:"client_id"`
@@ -208,6 +226,23 @@ func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // ---- 子命令 ----
 
+func buildAuthURL(redir, verifier, state string) string {
+	q := url.Values{
+		"client_id":             {conf.ClientID},
+		"redirect_uri":          {redir},
+		"response_type":         {"code"},
+		"scope":                 {conf.Scopes},
+		"code_challenge":        {challengeOf(verifier)},
+		"code_challenge_method": {"S256"},
+		"access_type":           {"offline"},
+		"prompt":                {"consent"},
+	}
+	if state != "" {
+		q.Set("state", state)
+	}
+	return authEndpoint + "?" + q.Encode()
+}
+
 func cmdLogin(args []string) error {
 	fs := flag.NewFlagSet("login", flag.ExitOnError)
 	port := fs.Int("port", 0, "loopback 端口，0 为随机")
@@ -215,22 +250,40 @@ func cmdLogin(args []string) error {
 	redirect := fs.String("redirect", defRedirect, "回调地址；loopback 地址走本地服务器，否则手工粘贴")
 	code := fs.String("code", "", "授权后粘贴的 code 或完整回调 URL")
 	scopes := fs.String("scopes", "", "覆盖 scope（空则用配置）")
+	clientID := fs.String("client-id", "", "覆盖 OAuth client_id")
+	clientSecret := fs.String("client-secret", "", "覆盖 OAuth client_secret")
 	fs.Parse(args)
 	if *scopes != "" {
 		conf.Scopes = *scopes
+	}
+	if *clientID != "" {
+		conf.ClientID = *clientID
+	}
+	if *clientSecret != "" {
+		conf.ClientSecret = *clientSecret
 	}
 
 	verifier := randB64(32)
 
 	redir := *redirect
 	if strings.HasPrefix(redir, "http://127.0.0.1") {
-		ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", *port))
+		listenPort := fmt.Sprintf("%d", *port)
+		cbPath := redirectPath
+		if u, err := url.Parse(redir); err == nil {
+			if *port == 0 && u.Port() != "" {
+				listenPort = u.Port()
+			}
+			if u.Path != "" {
+				cbPath = u.Path
+			}
+		}
+		ln, err := net.Listen("tcp", "127.0.0.1:"+listenPort)
 		if err != nil {
 			return err
 		}
 		defer ln.Close()
-		redir = fmt.Sprintf("http://%s%s", ln.Addr().String(), redirectPath)
-		return loginLoopback(ln, redir, verifier, *noOpen)
+		redir = fmt.Sprintf("http://%s%s", ln.Addr().String(), cbPath)
+		return loginLoopback(ln, cbPath, redir, verifier, *noOpen)
 	}
 	return loginPaste(redir, verifier, *noOpen, *code)
 }
@@ -244,17 +297,7 @@ func loginPaste(redir, verifier string, noOpen bool, code string) error {
 			verifier = st.Verifier
 		}
 	}
-	q := url.Values{
-		"client_id":             {conf.ClientID},
-		"redirect_uri":          {redir},
-		"response_type":         {"code"},
-		"scope":                 {conf.Scopes},
-		"code_challenge":        {challengeOf(verifier)},
-		"code_challenge_method": {"S256"},
-		"access_type":           {"offline"},
-		"prompt":                {"consent"},
-	}
-	authURL := authEndpoint + "?" + q.Encode()
+	authURL := buildAuthURL(redir, verifier, "")
 	fmt.Println(authURL)
 	if code == "" {
 		b, _ := json.Marshal(struct{ Verifier, Redirect string }{verifier, redir})
@@ -289,18 +332,9 @@ func challengeOf(verifier string) string {
 	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
-func loginLoopback(ln net.Listener, redir, verifier string, noOpen bool) error {
-	q := url.Values{
-		"client_id":             {conf.ClientID},
-		"redirect_uri":          {redir},
-		"response_type":         {"code"},
-		"scope":                 {conf.Scopes},
-		"code_challenge":        {challengeOf(verifier)},
-		"code_challenge_method": {"S256"},
-		"access_type":           {"offline"},
-		"prompt":                {"consent"},
-	}
-	authURL := authEndpoint + "?" + q.Encode()
+func loginLoopback(ln net.Listener, cbPath, redir, verifier string, noOpen bool) error {
+	state := randB64(16)
+	authURL := buildAuthURL(redir, verifier, state)
 	fmt.Println(authURL)
 	if !noOpen {
 		_ = exec.Command("xdg-open", authURL).Start()
@@ -309,14 +343,19 @@ func loginLoopback(ln net.Listener, redir, verifier string, noOpen bool) error {
 	type result struct{ code, err string }
 	ch := make(chan result, 1)
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != redirectPath {
+		if r.URL.Path != cbPath {
 			http.NotFound(w, r)
+			return
+		}
+		if r.URL.Query().Get("state") != state {
+			http.Error(w, "invalid state", http.StatusBadRequest)
 			return
 		}
 		c, e := r.URL.Query().Get("code"), r.URL.Query().Get("error")
 		fmt.Fprintln(w, "login received, you can close this page.")
 		ch <- result{c, e}
 	})}
+	defer srv.Close()
 	go srv.Serve(ln)
 
 	select {
@@ -432,14 +471,14 @@ func main() {
 		sub, rest = rest[0], rest[1:]
 	}
 	if err := loadConfig(*cfg); err != nil {
-		conf = Config{ClientID: defClientID, ClientSecret: defClientSecret, Scopes: defaultScopes}
-		if v := os.Getenv("AGY_GEMINI_CLIENT_ID"); v != "" {
-			conf.ClientID = v
-		}
-		if v := os.Getenv("AGY_GEMINI_CLIENT_SECRET"); v != "" {
-			conf.ClientSecret = v
-		}
+		conf = Config{ClientID: defClientID, ClientSecret: defaultClientSecret(), Scopes: defaultScopes}
 		path = *cfg
+	}
+	if v := os.Getenv("AGY_GEMINI_CLIENT_ID"); v != "" {
+		conf.ClientID = v
+	}
+	if v := os.Getenv("AGY_GEMINI_CLIENT_SECRET"); v != "" {
+		conf.ClientSecret = v
 	}
 
 	var err error

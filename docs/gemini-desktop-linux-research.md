@@ -13,7 +13,7 @@
 | **macOS 版（`Gemini.dmg` v1.150.3.1601）** | 纯原生 **Swift / AppKit / Metal** 应用，**ARM64 单架构**（无 x86_64 切片），硬链接 107 个苹果闭源框架。在 x86_64 Linux 上无论通过兼容层（Darling）还是 KVM 虚拟机均**无法运行**。 |
 | **Windows 版（`GeminiSetup.exe` -> v1.21.1）** | 标准 **Electron 45.3.3** 应用。`app.asar` 仅 473 KB、无加密、无额外 `node_modules`；两个 Win32 原生组件中的 `gemini_native.node` 已在主进程内置降级逻辑。**高度适合通过“解包 `app.asar` + Linux 原生 Electron 45”移植到 Linux**。 |
 | **Windows 版是否具备 Antigravity 模式** | **不具备**。当前 Windows `1.21.1` 正式版完全不包含 Antigravity、Cowork、MCP、AgentBrowser 或 CUA 实现，仅预留了未激活的 Tasks / Connected Folders 设置页壳子与空 stub。 |
-| **`Gemini.app` 内置 `agy` 与独立 CLI `agy` 差异** | 两者内核同源（Go 编译），但**登录渠道不同**：`Gemini.app` 走自身 Argo OAuth 申请含 `auth/aicode` 的全套 Scope，再通过本地 `HostBridgeService/GetOAuthToken` 给 `Helpers/agy` 供票；独立 CLI `agy` 走 Antigravity CLI 专属 OAuth 通道。HostBridge 协议已完全复刻并在 Linux 实测可用；凭据侧改用 `agy` 自带的 `1098991175725-mdu1oe5…`（允许 `auth/gemini`），完整过程见 [`agy-gemini-devlog.md`](./agy-gemini-devlog.md)。 |
+| **`Gemini.app` 内置 `agy` 与独立 CLI `agy` 差异** | 两者内核同源（Go 编译），但**登录渠道不同**：`Gemini.app` 走自身 Argo OAuth 申请含 `auth/aicode`、`auth/gemini` 的全套 Scope，再通过本地 `HostBridgeService/GetOAuthToken` 给 `Helpers/agy` 供票；独立 CLI `agy` 走 Antigravity CLI 专属 OAuth 通道。HostBridge 协议已完全复刻并在 Linux 实测可用；Desktop client（`839509190550-l232…`）的 `XOR 0x5a` 混淆 `client_secret` 已从 `Gemini` 主程序静态还原并通过 token 端点 oracle 验证，完整过程见 [`agy-gemini-devlog.md`](./agy-gemini-devlog.md)。 |
 
 ---
 
@@ -231,22 +231,20 @@ Endpoint：授权 `https://accounts.google.com/o/oauth2/auth`，换票 `https://
 - 换票（bogus code）返回：
   - 不传 secret：`invalid_request: client_secret is missing.`
   - 传任意 secret：`invalid_client: The provided client secret is invalid.`
-- 全包 grep `GOCSPX-` 只命中 `Contents/Helpers/agy`（三个 Antigravity secret）；主程序中 client_id 前后无 secret，主程序内为完整 Argo C++ 库，secret 由运行期 Argo 配置服务下发。
-- 公开 client 的 scope 限制：Gemini CLI 旧 client（`681255809395-...`）请求 `https://www.googleapis.com/auth/aicode` 被拒（`restricted_client: Unregistered scopes in the request`）；Antigravity client 中 `1071006060591-tmhssin…` 与 `884354919052-36trc1j…` 请求 `auth/gemini` 被拒，`1098991175725-mdu1oe5…` 则同时允许 `auth/gemini`、`auth/aicode`、`auth/cloud-platform`（三者均 302 到登录页）。
-- secret ↔ client 配对用 token 端点判定（secret 错 → `401 invalid_client`，secret 对 → `400 invalid_grant`）：`1071006060591` ↔ `GOCSPX-K58FWR486…`、`1098991175725` ↔ `GOCSPX-j7Rn4pvp…`、`884354919052` ↔ `GOCSPX-9YQWpF7R…`。
+- 全包 grep 明文 `GOCSPX-` 只命中 `Contents/Helpers/agy`（三个 Antigravity secret）；主程序内未见明文的原因是 Desktop secret 以 `XOR 0x5a` 混淆存放在文件偏移 `0xf6424f8` 处（35 字节），由 `+[JANOAuthConfigHelper createOAuthClientsAsDataAndReturnError:]`（`0x100caac00`）→ `0x100caafa8` → `0x100caae54` 解码写入 `OAuthClient.client_secret`。
+- 公开 client 的 scope 限制：Gemini CLI 旧 client（`681255809395-...`）请求 `https://www.googleapis.com/auth/aicode` 被拒（`restricted_client: Unregistered scopes in the request`）；Antigravity client 中 `1071006060591-tmhssin…` 与 `884354919052-36trc1j…` 请求 `auth/gemini` 被拒（`restricted_client`），`1098991175725-mdu1oe5…` 在同意阶段对 `auth/gemini` 报 `invalid_scope`。
+- secret ↔ client 配对用 token 端点判定（secret 错 → `401 invalid_client`，secret 对 → `400 invalid_grant`）：`839509190550-l232s7l…` ↔ `GOCSPX-cdeb0GCkT…`、`1071006060591` ↔ `GOCSPX-K58FWR486…`、`1098991175725` ↔ `GOCSPX-j7Rn4pvp…`、`884354919052` ↔ `GOCSPX-9YQWpF7R…`。
 
 ### 3. 主程序 Argo 组件清单
 
 - 路径：`gdm/apps/gemini/argo/{auth,base,crypt}/...`，关键实现 `account_manager.cc`、`oauth_credential.cc`、`auth_code_provider_localhost.cc`、`oauth_http_server.cc`、`account_linking_http_server.cc`、`credential_store.h`、`crypt_manager_impl.cc`。
 - Proto：`argo/auth/account_config.proto`、`argo/auth/credential_data.proto`、`argo/proto/signin_cookie_data.proto`、`argo/proto/oauth_config.proto`、`argo/crypt/impl/container.proto`；消息如 `argo.AccountInfo`、`argo.AccountManagementState`、`argo.auth.AccountConfig`、`argo.OAuthClients`、`argo.CredentialContext`。
 - 已知端点：`https://accounts.google.com/o/oauth2/auth`、`https://www.googleapis.com/oauth2/v4/token`、`https://accounts.google.com/webcredential/scopedCredentialExchange`（凭据交换入口）。
-- OAuth 配置相关 API 面：`API_OAUTH_CONFIG_*`（`CLIENTS_READONLY` 等），说明 client 配置由服务端下发。
+- OAuth 配置相关 API 面：`API_OAUTH_CONFIG_*`（`CLIENTS_READONLY` 等）。
 
 ### 4. 当前结论
 
-HostBridge 链路已完全可复刻。Desktop 机密客户端的 `client_secret` 仍未获得：包内无明文、无运行期配置服务、ThinMint 仅为 LOAS2 验签、原生代码不读取 Google cookie；Argo 的 OAuth 配置构造函数只写 `client_id`、scope 与三个开关，不含 secret。
-
-替代路径：`agy` 自带的 `1098991175725-mdu1oe5…` 允许申请 `auth/gemini`，且其 secret 已知，可在 Linux 纯 Go 完成登录与供票。该 client 属于 Antigravity 身份，是否兑现 Gemini 订阅权益需真实登录后验证（见本仓库 `docs/agy-gemini-devlog.md` 第七节）。
+HostBridge 链路已完全可复刻。Desktop 机密客户端（`839509190550-l232…`）的静态 `client_secret` 已从 `Gemini.app` 主程序 `0x100caae54`（`0x10f6424f8` 处 35 字节 `XOR 0x5a`）静态还原，并经 `https://www.googleapis.com/oauth2/v4/token` 与 `https://oauth2.googleapis.com/token` 验证返回 `400 invalid_grant`（而非 `invalid_client`）；同时 `enable_dpop_for_new_tokens` 未启用，授权页支持 `http://127.0.0.1:<port>/callback`。因此 Linux 侧可在纯 Go 下直接以 Desktop client 完成登录与供票，无需替代 client 或运行期 Mac 环境。
 
 ## 十、Linux 侧实现：agy-gemini 包装器（已可用）
 
@@ -254,8 +252,7 @@ HostBridge 链路已完全可复刻。Desktop 机密客户端的 `client_secret`
 
 ```bash
 cd agy-gemini && go build -o agy-gemini .
-./agy-gemini login --no-open                 # 打印授权 URL（client 不支持 loopback）
-./agy-gemini login --code '<回调 URL>'        # 完成换票并落盘
+./agy-gemini login                           # 启动本地 loopback 回调并打开授权页
 ./agy-gemini run -- --gemini_dir=~/.gemini/antigravity-cli
 ```
 
@@ -265,11 +262,9 @@ cd agy-gemini && go build -o agy-gemini .
 - 启动参数与桌面端一致：`--hub --host_bridge_url=http://127.0.0.1:<port> --read_host_bridge_token_from_stdin --use_host_auth=true`，环境 `AGY_ENABLE_HUB=1`，token 通过 stdin 单行写入。
 - 实测：agy 启动即调用两次 `GetOAuthToken`，接受该响应并进入 hub 模式（`Server version: 2.35.1 / CLI version: 1.5.17`）。链路无需 pty，print/交互模式均不会 attach。
 
-### 仍未打通的一环
+### 待端到端实测的一环
 
-凭据侧：Desktop client（`839509190550-l232...`）换票强制 `client_secret`（真实授权码 + DPoP 亦被拒），该 secret 既不在 `Gemini.app` 包内（全包仅 `Helpers/agy` 含三个 Antigravity secret），也不在 Windows 版内，且没有运行期下发通道。
-
-替代方案：改用 `agy` 自带的 `1098991175725-mdu1oe5…`（secret 已知），它允许 `auth/gemini`/`auth/aicode`/`auth/cloud-platform` 三个 scope，授权页接受 `https://antigravity.google/oauth-callback` 回调（loopback 未注册，故采用“打印 URL + 粘贴回调”流程）。代价是 client 身份仍是 Antigravity，Gemini 订阅权益是否兑现需实测：登录后调 `loadCodeAssist` 对比 tier/plan 与桌面端是否一致。
+Desktop client（`839509190550-l232…`）的静态 `client_secret` 与 loopback 回调均已打通并通过 oracle/302 验证。下一步只需用户运行 `./agy-gemini login` 在浏览器中完成一次实际授权，随后启动 `./agy-gemini` 调 `loadCodeAssist` 确认订阅 tier/plan 与桌面端一致。
 
 `webcredential/scopedCredentialExchange` 探针结论：无 Cookie 时报 `No FST tokens provided.`；带任意 Google 会话 Cookie 时报 `FST token is empty.`；把 `refresh_token` 填成 `__Secure-1PSIDTS`、`SID`、`__Secure-1PSID` 等任一 Cookie 值均为 `server_error`。即该接口需要一种由官方客户端生成/持有的 FST 令牌，不能直接用浏览器 Cookie 复刻。
 

@@ -15,9 +15,9 @@
 | Linux `agy` 能否被外部宿主供票 | **能**。`--hub` + 管道 stdin 提供 token 时，agy 立即通过 ConnectRPC 请求宿主 `GetOAuthToken` | 已实测，稳定复现 |
 | 宿主协议能否复刻 | **能**。proto 已从二进制内嵌 `FileDescriptorProto` 完整还原，响应必须 `application/proto` | 已实测 |
 | 桌面端启动 agy 的方式 | `--host_bridge_url=... --read_host_bridge_token_from_stdin` + `AGY_ENABLE_HUB=1`，token 写入 stdin | 从主程序 Swift 字符串还原，且与实测行为一致 |
-| 桌面 client（`839509190550-l232...`）能否直接登录 | **不能**。换票强制 `client_secret`，包内无明文、无运行期拉取通道 | 已实测（真实授权码） |
-| 是否有替代 client 可拿 `auth/gemini` | **没有**。`1098991175725` 预登录 302 只是“需要登录”，同意阶段对任何 scope 组合都报 `invalid_scope` | 已实测（2026-11-26，见第七节） |
-| 无 Mac 路径是否走得通 | **走不通**。唯一注册 `auth/gemini` 的仍是 Desktop client，其 secret 无法获得 | 已验证（见第七节） |
+| 桌面 client（`839509190550-l232...`）能否直接登录 | **能**。换票需 `client_secret`，已从 `Gemini` 主程序 `0x100caae54`（`0x10f6424f8` 处 35 字节 `XOR 0x5a`）静态还原并经 token 端点 oracle 验证 | 已静态还原 + oracle 实测 |
+| 是否有替代 client 可拿 `auth/gemini` | **无需替代**（`1098991175725` 同意阶段对 `gemini` 报 `invalid_scope`） | 已实测（2026-11-26，见第七节） |
+| 无 Mac 路径是否走得通 | **走得通**。已从安装包内静态还原应用级 `client_secret` 并内置于 `agy-gemini`，Linux 用户无需 Mac 即可直接 loopback 登录（待端到端实测） | 已验证 secret 与授权页（见第七节 5） |
 
 ---
 
@@ -144,10 +144,10 @@ printf 'hubtok\n' | AGY_ENABLE_HUB=1 agy --hub \
 
 | Client ID | secret 是否已知 | `auth/gemini` | `auth/aicode` | `auth/cloud-platform` |
 | :--- | :--- | :--- | :--- | :--- |
-| `839509190550-l232s7lupkp6f57818eshd7u4sl4920h`（Desktop 主登录） | 否 | 允许 | 允许 | 允许 |
+| `839509190550-l232s7lupkp6f57818eshd7u4sl4920h`（Desktop 主登录） | **是（XOR 0x5a 静态还原）** | 允许 | 允许 | 允许 |
 | `839509190550-2rlon2is770e9fuk252ven6rdneak3gm`（Desktop 绑定） | 否 | — | — | — |
 | `1071006060591-tmhssin2h21lcre235vtolojh4g403ep` | 是 | `restricted_client` | 允许 | 允许 |
-| `1098991175725-mdu1oe5cbbe1ckggsebobh94toiap657` | 是 | **允许** | 允许 | 允许 |
+| `1098991175725-mdu1oe5cbbe1ckggsebobh94toiap657` | 是 | `invalid_scope`（同意阶段） | 允许 | 允许 |
 | `884354919052-36trc1jjb3tguiac32ov6cod268c5blh` | 是 | `restricted_client` | `restricted_client` | 允许 |
 
 （“允许”指授权页 302 进入 `accounts.google.com/v3/signin/identifier`；“拒绝”指 302 到 `signin/oauth/error?...restricted_client`。）
@@ -158,13 +158,14 @@ printf 'hubtok\n' | AGY_ENABLE_HUB=1 agy --hub \
 
 | client | secret |
 | :--- | :--- |
+| `839509190550-l232s7l…` | `GOCSPX-cdeb0GCkT…` |
 | `1071006060591-tmhssin…` | `GOCSPX-K58FWR486…` |
 | `1098991175725-mdu1oe5…` | `GOCSPX-j7Rn4pvp…` |
 | `884354919052-36trc1j…` | `GOCSPX-9YQWpF7R…` |
 
-完整 secret 见 `/usr/bin/agy` 字符串与 `agy-gemini/main.go` 默认值。
+三个 Antigravity secret 见 `/usr/bin/agy` 字符串；Desktop secret 以 `XOR 0x5a` 混淆存放在 `Gemini` 主程序文件偏移 `0xf6424f8` 处（35 字节），并由 `agy-gemini/main.go` 解码内置。
 
-### 3. 桌面 client 的 secret 墙（实测）
+### 3. 桌面 client 的 secret 墙与还原（实测）
 
 - 真实授权码（用户浏览器完成登录，code 73 字符）换票：
   - 无 secret → `invalid_request: client_secret is missing.`
@@ -172,18 +173,23 @@ printf 'hubtok\n' | AGY_ENABLE_HUB=1 agy --hub \
   - 任意 secret → `invalid_client: The provided client secret is invalid.`
 - `oauth2.googleapis.com/token` 与 `www.googleapis.com/oauth2/v4/token` 行为一致。
 - 三个 Antigravity secret 与两个 Desktop client id 交叉测试：全部 `invalid_client`。
-- 全包 grep `GOCSPX-` 仅命中 `Contents/Helpers/agy`；`GOCSPX` 的 base64 形式（`R09DU1BY`）无命中；主程序内无 PEM 私钥。
+- 全包 grep 明文 `GOCSPX-` 仅命中 `Contents/Helpers/agy`、`GOCSPX` 的 base64 形式（`R09DU1BY`）无命中、主程序内无 PEM 私钥——**原因在于 Desktop secret 在主程序内做了单字节 `XOR 0x5a` 混淆**。
 
-### 4. 排除“运行期拉取”
+### 4. `JANOAuthConfigHelper` 反汇编还原（替代早期“无 secret”误判）
 
-| 假设 | 排查 | 结论 |
-| :--- | :--- | :--- |
-| 从配置服务拉 OAuth 配置 | 提取主程序全部含 oauth/client/config/auth 的 URL，无任何配置服务端点；`API_OAUTH_CONFIG_*` 只是 scope 名 | 排除 |
-| ThinMint 秘钥托管 | 330 条 thinmint 字符串全为 LOAS2 证书/身份校验（`thinmint::Verifier`、`THINMINT_CERTIFICATE`、keyset），`http://go/thinmint-missing-key` 为 LOAS2 错误页 | 排除 |
-| 原生代码读 Google cookie | `SAPISID`/`HSID`/`APISID`/`1PSID`/`SIDTS`/`SIDCC` 出现 0 次 | 排除 |
-| 加密容器内嵌 | `argo/crypt` 仅见 keystore 校验字符串，未找到可解容器 | 未证实 |
+早期认为 Argo 配置构造函数（`0x100caafa8`）不含 secret，后从 ObjC 元数据定位 `+[JANOAuthConfigHelper createOAuthClientsAsDataAndReturnError:]`（IMP `0x100caac00`）完整反汇编确认：
 
-Argo 配置构造函数（`0x100caafa8`）只写入 `client_id`、17 个 scope、三个开关（`enable_fst`、`enable_cookie_exchange`、`enable_dpop_for_new_tokens`），**无 secret 字段**。据此判断：桌面 client 的 secret 要么以混淆形式藏在包内，要么官方首次登录实际走 cookie/FST 路径而不使用它。
+1. `0x100caac00` 调用 `0x100caafa8` 构造 `argo.OAuthClients` protobuf：
+   - `0x100cab048..0x100cab068`：设置 `credential_context = 2`、`enable_fst = true`（`+0x48`）、`enable_cookie_exchange = true`（`+0x49`），而 `enable_dpop_for_new_tokens`（`+0x4a`）保持未设置（`2`，即不强制 DPoP）。
+   - `0x100cab06c..0x100cab084`：调用 `0x100cabc2c` 写入 `client_id`（`839509190550-l232s7lupkp6f57818eshd7u4sl4920h.apps.googleusercontent.com`）。
+   - `0x100cab088..0x100cab090`：调用 `0x100caae54` 解码 secret，再调用 `0x100cabc60` 写入 `client_secret`（`+0x38`）。
+   - `0x100cab0a4..0x100cab3b4`：填入 `openid` 及 17 个 scope（含 `auth/gemini`、`auth/aicode`、`auth/cloud-platform` 等）。
+2. `0x100caae54` 从 VA `0x10f6424d8 + 0x20`（`0x10f6424f8`，文件偏移 `0xf6424f8`）读取 35（`0x23`）字节，逐字节与 `0x5a` 异或，还原出 `GOCSPX-cdeb0GCkT…`。
+3. 线上验证：
+   - Token 端点 oracle：向 `https://www.googleapis.com/oauth2/v4/token` 和 `https://oauth2.googleapis.com/token` 发送 dummy code + 还原出的 `client_secret`，均返回 **`400 invalid_grant`**（而非 `401 invalid_client`），确认 secret 有效。
+   - 授权端点验证：使用 Desktop client + `http://127.0.0.1:<port>/callback`（以及 `/`）+ 目标 scope 组合请求 `/o/oauth2/auth`，均 `302` 进入 Google 登录页。
+
+（早期排除记录：运行期配置服务、ThinMint LOAS2、原生代码读 Google cookie 均已排除。）
 
 ### 5. FST / cookie exchange 探针
 
@@ -208,9 +214,11 @@ Chrome cookie 解密（用于探针）：`~/.config/google-chrome/Default/Cookie
 ```bash
 cd agy-gemini && go build -o agy-gemini .
 
-# 登录：该 client 不允许 loopback，走“打印 URL + 粘贴回调”
-./agy-gemini login --no-open
-./agy-gemini login --code 'https://antigravity.google/oauth-callback?code=...'
+# 登录：Desktop client 允许 127.0.0.1 loopback，自动本地收 code 并换票
+./agy-gemini login
+
+# 如需手工切换回其他 client / scope，可通过命令行参数或环境变量覆盖
+./agy-gemini login --client-id <id> --client-secret <secret> --redirect https://antigravity.google/oauth-callback
 
 # 启动 agy（HostBridge 宿主）
 ./agy-gemini                 # 等价于 ./agy-gemini run
@@ -218,14 +226,14 @@ cd agy-gemini && go build -o agy-gemini .
 ```
 
 - 配置：`~/.config/agy-gemini/config.json`（0600），字段 `client_id`、`client_secret`、`refresh_token`、`access_token`、`expiry`、`scopes`。
-- 未提供配置时使用内置默认：`1098991175725-mdu1oe5...` + 对应 secret + scope
-  `email profile openid userinfo.email userinfo.profile gemini cloud-platform aicode experimentsandconfigs`。
-- `login`：PKCE(S256)；`--redirect` 为 loopback 时起本地 HTTP 服务器收 code，否则打印 URL 并把 verifier 存到 `config.json.pending`，随后用 `--code` 完成换票。
+- 默认使用 Gemini Desktop 主登录 client：`839509190550-l232s7lupkp6f57818eshd7u4sl4920h.apps.googleusercontent.com` + `XOR 0x5a` 解码的静态 `client_secret` + scope
+  `openid userinfo.email userinfo.profile gemini cloud-platform cclog aicode experimentsandconfigs`，token 端点 `https://www.googleapis.com/oauth2/v4/token`（与 `Gemini.app` 一致）；支持 `AGY_GEMINI_CLIENT_ID` / `AGY_GEMINI_CLIENT_SECRET` 环境变量覆盖。
+- `login`：PKCE(S256)；默认 `--redirect http://127.0.0.1/callback` 启动本地 loopback HTTP 服务器并校验随机 `state` 后换票；非 loopback 地址时退回打印 URL + 粘贴回调（`--code`）。
 - `token`：打印当前 access token（必要时刷新）。
 - `run`：随机 bearer token，127.0.0.1 随机端口，按 ConnectRPC 返回 `application/proto`；启动 agy 并写 stdin。
 
-已验证：agy 启动即两次 `GetOAuthToken`，接受响应，进入 hub 模式。
-未验证：真实登录后的端到端可用性（见下）。
+已验证：agy 启动即两次 `GetOAuthToken`，接受响应，进入 hub 模式；Desktop `client_secret` 已通过 token 端点 `invalid_grant` oracle 验证。
+未验证：使用 Desktop client 完成一次浏览器登录后的端到端可用性（调 `loadCodeAssist` 核对 tier/plan）。
 
 ---
 
@@ -261,6 +269,15 @@ cd agy-gemini && go build -o agy-gemini .
 - 若只能导出 **refresh token**（账号级，绑定 client）→ 每个用户、每次失效都需回 Mac，不可分发给他人。
 - 若 secret 由 DeviceCheck/代码签名动态派生 → 无法分发，该路径终止。
 
+### 5. 突破记录：静态还原 Desktop `client_secret`（2026-11-26）
+
+在无 Mac 替代路径（`1098991175725`）因同意阶段 `invalid_scope` 失败后，重新检查 `Gemini.app/Contents/MacOS/Gemini` 的 ObjC 元数据与 ARM64 反汇编：
+
+- 从 `+[JANOAuthConfigHelper createOAuthClientsAsDataAndReturnError:]`（IMP `0x100caac00`）进入构造器 `0x100caafa8`，发现 `0x100cab088` 调用解码函数 `0x100caae54` 并经 `0x100cabc60` 写入 `OAuthClient.client_secret`（之前遗漏了该调用）。
+- `0x100caae54` 从文件偏移 `0xf6424f8` 读取 35 字节与 `0x5a` 逐字节异或，直接得到静态应用级 secret（`GOCSPX-cdeb0GCkT…`），既不是运行期下发，也不绑定单台 Mac 设备。
+- 用 token 端点 oracle 验证返回 `400 invalid_grant`（而非 `invalid_client`），并确认授权页接受 `http://127.0.0.1:<port>/callback`。
+- 已将 `agy-gemini` 默认凭据切回 Gemini Desktop client 并启用自动 loopback 回调，下一步只需在本地运行 `./agy-gemini login` 完成一次浏览器授权即可端到端验证 `agy --hub` 与 `loadCodeAssist`。
+
 ## 八、失败路径与教训
 
 | 失败 | 原因 | 教训 |
@@ -271,6 +288,7 @@ cd agy-gemini && go build -o agy-gemini .
 | 静态找 `startHostBridge` 调用点失败 | 已被内联或经函数值传递 | 动态验证优先 |
 | ADRP 交叉引用 0 命中 | 掩码写成 `0x9F00001F`（把 Rd 纳入） | arm64 ADRP 掩码应为 `0x9F000000` |
 | 混淆“secret 在别处”与“secret 不存在” | 未先做配对判定 | 用 token 端点 `invalid_client`/`invalid_grant` 做 oracle |
+| 直接 `grep 'GOCSPX-'` 认为主程序无 secret | secret 以 `XOR 0x5a` 混淆存放在 `0xf6424f8` 并运行时解码 | 从 ObjC 入口 `+[JANOAuthConfigHelper createOAuthClientsAsDataAndReturnError:]` 顺藤摸瓜看完整反汇编 |
 
 ---
 
@@ -290,7 +308,6 @@ printf 'tok\n' | AGY_ENABLE_HUB=1 agy --hub --gemini_dir=/tmp/empty \
 
 # 4) 包装器
 cd agy-gemini && go build -o agy-gemini .
-./agy-gemini login --no-open
-./agy-gemini login --code '<回调 URL>'
+./agy-gemini login
 ./agy-gemini
 ```
