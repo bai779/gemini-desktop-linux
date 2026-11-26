@@ -28,13 +28,13 @@ const (
 	authEndpoint  = "https://accounts.google.com/o/oauth2/auth"
 	tokenEndpoint = "https://oauth2.googleapis.com/token"
 	redirectPath  = "/callback"
-	// agy 内置的 Antigravity client，支持 gemini/aicode/cloud-platform 三个 scope。
-	defClientID     = "1098991175725-mdu1oe5cbbe1ckggsebobh94toiap657.apps.googleusercontent.com"
-	defClientSecret = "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"
+	// agy 原生登录用的 Antigravity client（gemini scope 需 Desktop client，见 docs/agy-gemini-devlog.md）。
+	defClientID     = "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com"
+	defClientSecret = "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"
 	defRedirect     = "https://antigravity.google/oauth-callback"
-	defaultScopes = "email profile openid " +
+	defaultScopes   = "openid " +
 		"https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile " +
-		"https://www.googleapis.com/auth/gemini https://www.googleapis.com/auth/cloud-platform " +
+		"https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/cclog " +
 		"https://www.googleapis.com/auth/aicode https://www.googleapis.com/auth/experimentsandconfigs"
 )
 
@@ -214,7 +214,11 @@ func cmdLogin(args []string) error {
 	noOpen := fs.Bool("no-open", false, "只打印 URL，不自动打开浏览器")
 	redirect := fs.String("redirect", defRedirect, "回调地址；loopback 地址走本地服务器，否则手工粘贴")
 	code := fs.String("code", "", "授权后粘贴的 code 或完整回调 URL")
+	scopes := fs.String("scopes", "", "覆盖 scope（空则用配置）")
 	fs.Parse(args)
+	if *scopes != "" {
+		conf.Scopes = *scopes
+	}
 
 	verifier := randB64(32)
 

@@ -16,8 +16,8 @@
 | 宿主协议能否复刻 | **能**。proto 已从二进制内嵌 `FileDescriptorProto` 完整还原，响应必须 `application/proto` | 已实测 |
 | 桌面端启动 agy 的方式 | `--host_bridge_url=... --read_host_bridge_token_from_stdin` + `AGY_ENABLE_HUB=1`，token 写入 stdin | 从主程序 Swift 字符串还原，且与实测行为一致 |
 | 桌面 client（`839509190550-l232...`）能否直接登录 | **不能**。换票强制 `client_secret`，包内无明文、无运行期拉取通道 | 已实测（真实授权码） |
-| 是否有替代 client 可拿 `auth/gemini` | **有**。`1098991175725-mdu1oe5...`（agy 自带，secret 已知）授权页允许 `gemini` + `aicode` + `cloud-platform` | 已实测（302 到登录页 vs `restricted_client`） |
-| 该替代 client 是否等于「Gemini 渠道」 | **未验证**。它是 Antigravity 身份，只是申请了 Gemini 的 scope；权益是否按 client 校验未知 | 待验证（见第七节） |
+| 是否有替代 client 可拿 `auth/gemini` | **没有**。`1098991175725` 预登录 302 只是“需要登录”，同意阶段对任何 scope 组合都报 `invalid_scope` | 已实测（2026-11-26，见第七节） |
+| 无 Mac 路径是否走得通 | **走不通**。唯一注册 `auth/gemini` 的仍是 Desktop client，其 secret 无法获得 | 已验证（见第七节） |
 
 ---
 
@@ -229,19 +229,35 @@ cd agy-gemini && go build -o agy-gemini .
 
 ---
 
-## 七、待验证：是否真的是「Gemini 渠道」
+## 七、验证结果：无 Mac 路径失败（2026-11-26）
 
-`1098991175725` 是 Antigravity 身份，只是被允许申请 `auth/gemini`。服务端可能按 client 身份校验权益（token 的 `azp`），因此必须用真实登录验证：
+### 1. 过程
 
-1. `./agy-gemini login` 完成登录；
-2. 用拿到的 access token 调用 agy 自己使用的接口（如 `loadCodeAssist`、`fetchAvailableModels`、`listExperiments`），记录返回的 tier/plan 与可用模型；
-3. 与 Gemini Desktop 内显示的计划对比：
-   - 一致 → 该路径等效，可直接收尾；
-   - 不一致（例如只有 Code Assist 免费档）→ 说明必须使用 Desktop client，回到 secret/FST 两条线。
+用 `1098991175725-mdu1oe5…`（secret 已知）构造授权 URL，浏览器登录后依次得到：
 
-成功判据：`loadCodeAssist` 返回的 tier 与桌面端订阅档位一致，且 `fetchAvailableModels` 含 Gemini 订阅档模型。
+| scope 组合 | 结果 |
+| :--- | :--- |
+| `email profile openid userinfo.* gemini cloud-platform aicode experimentsandconfigs` | `400 invalid_scope` |
+| 仅去掉 `gemini`（其余不变） | `400 invalid_scope` |
+| agy 原生登录集（`openid userinfo.* cloud-platform cclog experimentsandconfigs aicode`） | `400 invalid_scope` |
+| `openid cloud-platform` | `400 invalid_scope` |
 
----
+### 2. 判读
+
+- 预登录阶段的 302 只表示“client 存在、需要登录”，**不代表 scope 已注册**；真正的注册校验发生在同意阶段，错误为 `invalid_scope`（与 `restricted_client` 是两道不同检查）。
+- `1098991175725` 连 agy 自己登录用的 scope 集都拒绝，说明它不是浏览器授权用的 client（应是 token 交换/企业流程用途），不能作为替代登录入口。
+- `1071006060591` 是 agy 原生登录 client，可正常登录，但对 `auth/gemini` 返回 `restricted_client`。
+- 唯一注册 `auth/gemini` 的是 Desktop client `839509190550-l232…`；其换票强制 `client_secret`，而该 secret 无法从包内或 Linux 侧获得。
+
+### 3. 结论
+
+无 Mac 路径在当前证据下**不可行**。包装器保留双 profile：默认使用 `1071006060591`（可用的 Antigravity 渠道），`--scopes` / 配置可切回 Desktop client，待 secret 到手再验证 Gemini 渠道。
+
+### 4. 若回到 Mac 路径，成本判定
+
+- 若能在 Mac 上导出**静态 client_secret**（应用级，同一版本内所有用户共用）→ 只需一台 Mac 一次，其他用户全程无需 Mac，各自浏览器登录、本机保存 refresh token。
+- 若只能导出 **refresh token**（账号级，绑定 client）→ 每个用户、每次失效都需回 Mac，不可分发给他人。
+- 若 secret 由 DeviceCheck/代码签名动态派生 → 无法分发，该路径终止。
 
 ## 八、失败路径与教训
 
