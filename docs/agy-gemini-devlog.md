@@ -240,12 +240,14 @@ cd agy-gemini && go build -o agy-gemini .
 | `email profile openid userinfo.* gemini cloud-platform aicode experimentsandconfigs` | `400 invalid_scope` |
 | 仅去掉 `gemini`（其余不变） | `400 invalid_scope` |
 | agy 原生登录集（`openid userinfo.* cloud-platform cclog experimentsandconfigs aicode`） | `400 invalid_scope` |
-| `openid cloud-platform` | `400 invalid_scope` |
+| `openid cloud-platform`（最小集） | **通过**：进入“应用未经验证”警告页，可继续授权并拿到 code |
+| 最小集 + `gemini` | `400 invalid_scope`（判定性实验） |
 
 ### 2. 判读
 
 - 预登录阶段的 302 只表示“client 存在、需要登录”，**不代表 scope 已注册**；真正的注册校验发生在同意阶段，错误为 `invalid_scope`（与 `restricted_client` 是两道不同检查）。
-- `1098991175725` 连 agy 自己登录用的 scope 集都拒绝，说明它不是浏览器授权用的 client（应是 token 交换/企业流程用途），不能作为替代登录入口。
+- 单变量判定：最小集 `openid cloud-platform` 能进入同意页，仅追加 `auth/gemini` 即 `invalid_scope` → **`gemini` 未注册在该 client 上**，这也是 8-scope 组合失败的原因（`email`/`profile` 亦未注册）。
+- `1098991175725` 的授权页属于项目 `pay-wallet-dev-mcp-support@google.com`，为 Google 内部测试 client（提示“未经验证的应用”），只注册了 cloud-platform 等基础 scope。
 - `1071006060591` 是 agy 原生登录 client，可正常登录，但对 `auth/gemini` 返回 `restricted_client`。
 - 唯一注册 `auth/gemini` 的是 Desktop client `839509190550-l232…`；其换票强制 `client_secret`，而该 secret 无法从包内或 Linux 侧获得。
 
