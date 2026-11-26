@@ -110,11 +110,12 @@
 `current/` 目录已在 `.gitignore` 中忽略（不提交大二进制到 Git 历史），本地保留以下文件与解包产物供后续开发与对照：
 
 - `current/Gemini.dmg`（171 MiB）：macOS `1.150.3.1601` 原始安装包。
-- `current/mac-1.150.3.1601/`：从 DMG 提取的轻量参考文件：
-  - `Info.plist`
-  - `Gemini-expanded.entitlements`
-  - `FirstPartyToolSchemas.bundle/*.json`（4 份工具定义 Schema）
-  - `janus_blender_bridge.py`
+- `current/mac-1.150.3.1601/Gemini.app/`（完整解包，659 MiB，含 3546 个文件）：
+  - `Contents/MacOS/Gemini`（302,509,184 B，Swift 主程序二进制）
+  - `Contents/Helpers/agy`（211,051,120 B，Go Antigravity 引擎）、5 个 `*_mcp_server`、`crashpad_handler` 与 `GeminiAppLauncher.app`
+  - `Contents/Frameworks/libswiftCompatibilitySpan.dylib`
+  - `Contents/XPCServices/backup_manager.xpc` 与 `Contents/PlugIns/{FinderSyncExtension,GeminiWidgetExtension}.appex`
+  - `Contents/Info.plist`、`Contents/Resources/Gemini-expanded.entitlements`、`Contents/Resources/FirstPartyToolSchemas.bundle/*.json` 与 `Contents/Resources/janus_blender_bridge.py`
 - `current/GeminiSetup.exe`（13 MiB）：Windows Omaha4 在线引导器。
 - `current/win-1.21.1/`：通过 Omaha API 拉取校验后的 Windows `1.21.1` 完整包与核心解包内容：
   - `GeminiSetup-1.21.1_uncompressed.exe`（390,710,296 B，完整 NSIS 安装包）
