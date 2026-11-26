@@ -113,6 +113,24 @@ func TestParseGlobalArgs(t *testing.T) {
 			wantSub: "cookies",
 			want:    []string{},
 		},
+		{
+			name:    "help subcommand",
+			args:    []string{"help"},
+			wantSub: "help",
+			want:    []string{},
+		},
+		{
+			name:    "help short and long flags",
+			args:    []string{"--help"},
+			wantSub: "help",
+			want:    []string{},
+		},
+		{
+			name:    "subcommand help passes through",
+			args:    []string{"login", "--help"},
+			wantSub: "login",
+			want:    []string{"--help"},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -384,5 +402,20 @@ func TestAccountStoreLifecycle(t *testing.T) {
 	}
 	if got := readActiveAccount(base); got != "alice@gmail.com" {
 		t.Fatalf("expected active fallback to alice@gmail.com, got %q", got)
+	}
+}
+
+func TestPrintHelp(t *testing.T) {
+	var buf bytes.Buffer
+	printHelp(&buf)
+	out := buf.String()
+	for _, want := range []string{
+		"--account", "--config", "cli", "hub", "login", "accounts", "use", "remove",
+		"token", "cookies", "help", "--no-cookie-exchange", "AGY_GEMINI_ACCOUNT",
+		"accounts/<name>/gemini/", "--hub-port 4401",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("help output missing %q", want)
+		}
 	}
 }

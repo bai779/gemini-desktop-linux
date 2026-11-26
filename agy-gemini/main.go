@@ -887,6 +887,8 @@ func parseGlobalArgs(args []string) (cfgFlag, accountFlag, sub string, rest []st
 			sub, rest = "use", rest[1:]
 		case "rm", "logout":
 			sub, rest = "remove", rest[1:]
+		case "help", "-h", "--help":
+			sub, rest = "help", rest[1:]
 		}
 	}
 	return cfgFlag, accountFlag, sub, rest, nil
@@ -1330,6 +1332,70 @@ func cmdRemove(args []string) error {
 	return nil
 }
 
+func printHelp(w io.Writer) {
+	const helpText = `agy-gemini - 使用 Gemini Desktop 登录身份在 Linux 上驱动原生 agy
+
+用法:
+  agy-gemini [全局选项] [子命令] [参数...]
+
+全局选项:
+  -a, --account <name>   指定使用的账号名称（覆盖 active 与 AGY_GEMINI_ACCOUNT）
+      --config <path>    使用指定单文件配置路径（关闭多账号自动分目录模式）
+
+子命令:
+  cli [agy参数...]       默认子命令，直接拉起原生 agy CLI（TUI / -p / models 等；别名: run）
+  hub [agy参数...]       拉起 agy --hub WebUI（通过本地 HostBridge ConnectRPC 供票）
+  login [登录选项]       走 Gemini Desktop 完整 19-scope FST 登录并交换登录 Cookie
+  accounts               列出所有已保存账号（别名: account, ls）
+  use <name>             切换默认激活账号（别名: switch）
+  remove [name]          删除指定或当前账号及其隔离数据目录（别名: rm, logout）
+  token                  打印当前账号有效 access_token（过期自动刷新）
+  cookies                刷新并查看当前账号的登录 Cookie 脱敏摘要
+  help, -h, --help       显示本帮助信息
+
+cli / hub 包装器选项:
+  --agy <path>           指定 agy 可执行文件路径（默认 "agy"）
+  --port <port>          仅 hub 模式：HostBridge 监听端口（默认随机）
+  --                     后续所有参数原样透传给 agy（未识别参数也会自动透传，如 --hub-port 4401）
+
+login 选项:
+  --port <port>          loopback 监听端口（默认随机）
+  --no-open              只打印授权 URL，不自动调用 xdg-open
+  --redirect <uri>       回调地址（默认 http://127.0.0.1；非 loopback 时走粘贴回调）
+  --code <url|code>      粘贴模式下的回调 URL 或授权码
+  --scopes <scopes>      覆盖请求的 OAuth scope（默认完整 19 个 Gemini Desktop scope）
+  --client-id <id>       覆盖 OAuth client_id
+  --client-secret <sec>  覆盖 OAuth client_secret
+  --hl <lang>            Google 登录页语言代码
+  --login-hint <email>   预设 Google 登录邮箱提示
+  --no-cookie-exchange   仅换取 OAuth token，跳过 scopedCredentialExchange
+
+环境变量:
+  AGY_GEMINI_ACCOUNT        默认账号名（优先级低于 -a/--account，高于 active 文件）
+  AGY_GEMINI_CLIENT_ID      覆盖配置中的 OAuth client_id
+  AGY_GEMINI_CLIENT_SECRET  覆盖配置中的 OAuth client_secret
+
+多账号存储与隔离（默认根目录 ~/.config/agy-gemini）:
+  active                          当前默认激活账号名
+  accounts/<name>/config.json     账号独立 OAuth/FST/Cookie 凭据（0600，原子写入）
+  accounts/<name>/gemini/         账号专属 --gemini_dir，支持多账号同时并发运行而不冲突
+  config.json + gemini/           兼容旧版单账号配置（识别为 default，不与 ~/.gemini 冲突）
+
+常用示例:
+  agy-gemini login                          # 浏览器登录并按 email 自动保存为独立账号
+  agy-gemini -a work login                  # 显式保存为 work 账号并设为默认
+  agy-gemini accounts                       # 查看所有已登录账号（* 为当前默认）
+  agy-gemini use work                       # 切换默认账号为 work
+  agy-gemini                                # 直接进入当前默认账号的 agy TUI
+  agy-gemini -p "hi"                        # 非交互单次提问
+  agy-gemini models                         # 查看可用模型列表
+  agy-gemini -a work -p "hi"                # 临时指定 work 账号运行（可多终端并行）
+  agy-gemini -a work hub --hub-port 4401    # 为 work 账号启动独立端口的 WebUI Hub
+  agy-gemini remove work                    # 删除 work 账号
+`
+	io.WriteString(w, helpText)
+}
+
 func randB64(n int) string {
 	b := make([]byte, n)
 	rand.Read(b)
@@ -1343,6 +1409,10 @@ func main() {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(1)
+	}
+	if sub == "help" {
+		printHelp(os.Stdout)
+		return
 	}
 	explicitConfig = cfgFlag != ""
 	explicitAccount = accountFlag != ""

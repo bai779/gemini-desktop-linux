@@ -349,6 +349,18 @@ printf 'tok\n' | AGY_ENABLE_HUB=1 agy --hub --gemini_dir=/tmp/empty \
 
 # 4) 包装器
 cd agy-gemini && go build -o agy-gemini .
+./agy-gemini help
 ./agy-gemini login
+./agy-gemini accounts
 ./agy-gemini
 ```
+
+---
+
+## 十、工作进展里程碑（2026-11-26）
+
+1. **静态还原 Gemini Desktop `client_secret`（`05d6ef4`）**：从 `Gemini.app` 主程序 `+[JANOAuthConfigHelper createOAuthClientsAsDataAndReturnError:]`（`0x100caac00`）→ `0x100caafa8` → `0x100caae54` 发现 `0x10f6424f8` 处 35 字节 `XOR 0x5a` 混淆的静态 `client_secret`，经 token 端点 `400 invalid_grant` oracle 验证并切回 Desktop client + loopback 登录。
+2. **参数透传与进程生命周期修复（`5d8fb40`）**：实现未知 CLI 参数透传（如 `--hub-port 4401`）和 `Pdeathsig: syscall.SIGTERM`，清理测试残留孤儿进程并完成 `tokeninfo`、`loadCodeAssist`（`200` / `standard-tier`）与 `--hub` 端到端实测。
+3. **默认拉起原生 `agy` CLI（`32407ac`）**：验证并接入 `cliFileTokenStorage` 文件回退通道（`antigravity-keyring-unavailable` + `antigravity-oauth-token`），在不触碰 `~/.gemini` 与系统 keyring 的前提下默认直接拉起终端 `agy` TUI / `-p` / `models`。
+4. **完整 19-scope FST 登录与内嵌资源（`ae1e48c`）**：补全 `flexible-api`（19 个 scope）、`http://127.0.0.1` 根路径回调、`scopedCredentialExchange`（`cookies` 子命令）、`id_token` 解析与 `//go:embed` 内嵌资源（`auth_completion.html`、`sparkle.svg`、`antigravity_state.pbtxt`），并完整对齐 `JetskiServerManager` 启动参数（`--use_host_auth`、`--app_data_dir=antigravity`）。
+5. **多账号并发隔离与完整帮助文档（`c5caa35` 及本次提交）**：实现 `accounts/<name>/{config.json,gemini/}` 独立存储、按 `email` 自动分账号保存、`accounts`/`use`/`remove` 管理命令、旧版 `config.json` 兼容、双账号并发运行验证，以及完整的 `help` / `-h` / `--help` 内置说明。
