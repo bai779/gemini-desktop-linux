@@ -125,3 +125,122 @@
   - `extracted/GeminiAppLauncher.exe`（后台托盘/热键守护进程，1,400,472 B）与 `extracted/launcher_stub/GeminiAppLauncher.exe`（419,056 B）
   - `extracted/resources/app.asar` 及 `extracted/resources/app.asar.unpacked/`（含 `src/gemini_native.node`、字体、图标与 `_locales`）
   - `extracted/app_src/`（已通过 `asar extract` 解包，含 `package.json`、`src/main.js`、`src/preload.js` 及各子窗口源码）
+
+---
+
+## 八、HostBridgeService 协议逆向与 Linux 实测
+
+### 1. 协议定义
+
+从 `/usr/bin/agy`（1.5.17）与 `Gemini.app/Contents/Helpers/agy` 内嵌的 `FileDescriptorProto` 中还原出完整定义（package `exa.host_bridge_pb`，依赖 `google/protobuf/timestamp.proto`）：
+
+```protobuf
+service HostBridgeService {
+  rpc GetUpdateStatus(GetUpdateStatusRequest) returns (GetUpdateStatusResponse);
+  rpc ApplyUpdate(ApplyUpdateRequest) returns (ApplyUpdateResponse);
+  rpc GetOAuthToken(GetOAuthTokenRequest) returns (GetOAuthTokenResponse);
+}
+
+message GetUpdateStatusRequest {}
+message GetUpdateStatusResponse { UpdateStatus status = 1; }
+message UpdateStatus {
+  string current_version = 1;
+  string latest_version = 2;
+  bool update_available = 3;
+}
+message ApplyUpdateRequest {}
+message ApplyUpdateResponse { bool accepted = 1; }
+message GetOAuthTokenRequest {}
+message GetOAuthTokenResponse { OAuthTokenInfo token_info = 1; }
+message OAuthTokenInfo {
+  string access_token = 1;
+  string token_type = 2;
+  string refresh_token = 3;
+  google.protobuf.Timestamp expiry = 4;
+  bool is_gcp_tos = 6;
+}
+```
+
+传输为 ConnectRPC unary 协议（`connect-go/1.21.0`），路径 `/exa.host_bridge_pb.HostBridgeService/<Method>`。
+
+### 2. agy 侧触发条件（实测）
+
+`--host_bridge_url`、`--read_host_bridge_token_from_stdin`、`--use_host_auth`、`--hub` 都是隐藏 flag，不出现在 `agy --help` 中；`--host_bridge_token` 在 1.5.17 已移除（旧版存在）。
+
+| 启动方式 | 是否 attach host bridge |
+| :--- | :--- |
+| `agy --print hi` + bridge flag | 否（先走本地凭据/原生登录，未构造 bridge） |
+| 交互 TUI（pty）+ bridge flag | 否（显示登录方式选择） |
+| `agy --hub` + pty stdin | 否，日志：`host_bridge_url was passed without host_bridge_token; not attaching a host bridge` |
+| `AGY_ENABLE_HUB=1 agy --hub` + **管道 stdin** | **是**，立即请求 `GetOAuthToken`，且所有云端调用都改由宿主 token 驱动 |
+
+最小复现（token 从 stdin 读一行）：
+
+```bash
+printf 'hubtok\n' | AGY_ENABLE_HUB=1 agy --hub \
+  --host_bridge_url=http://127.0.0.1:18766 \
+  --read_host_bridge_token_from_stdin \
+  --gemini_dir=<空目录>
+```
+
+宿主端收到的请求头（实测）：
+
+```
+POST /exa.host_bridge_pb.HostBridgeService/GetOAuthToken
+Authorization: Bearer hubtok
+Connect-Protocol-Version: 1
+Connect-Timeout-Ms: 29999
+Content-Type: application/proto
+Content-Length: 0
+User-Agent: connect-go/1.21.0 (go1.28-...)
+```
+
+若宿主返回 `application/json`，agy 报 `host bridge error: failed to ask the host for its oauth token: internal: invalid content-type: "application/json"; expecting application/proto`；因此响应必须是 `Content-Type: application/proto` 的 `GetOAuthTokenResponse` 序列化字节。
+
+补充事实：
+
+- 启动后 agy 会以约 30s 超时反复轮询 `GetOAuthToken`（`loadCodeAssist`、`userInfo`、`availableModels`、`ListExperiments` 均依赖它）。
+- bridge 模式下 agy **不再使用**本地 keyring/文件凭据；桥断则所有请求失败。
+- `--hub` 无 TTY 也能运行服务，输出 `Antigravity server is running. Server version: 2.35.1 / CLI version: 1.5.17 / http://localhost:4400/#t=<token>`；只有 stdin 为管道时 token 才会被正确读取（pty 下 token 被终端行规程吞掉/回显，导致 attach 被跳过）。
+
+### 3. `Gemini.app` 宿主侧实现（Swift 字符串还原）
+
+- `JetskiServerManager.swift` 负责拉起 `Contents/Helpers/agy`，参数仅 `--host_bridge_url=http://127.0.0.1:<port>` 与 `--read_host_bridge_token_from_stdin`，并注入环境变量 `AGY_ENABLE_HUB=1`，预写 onboarding 状态到 `jetski_state.pbtxt`，spawn 后把随机 bearer token 写入 stdin，等待 `[JetskiServer] Server is READY at`。
+- `HostServer.swift` 在 127.0.0.1 上实现 `HostBridgeService`，仅接受 `application/proto`，校验 `Authorization`（401/403），支持 keep-alive，状态码覆盖 200/400/401/403/404/405/413/500。
+- 相关错误串：`[JetskiServer] Failed to write token to stdin:`、`Failed to pass auth token to Antigravity server:`。
+
+## 九、Gemini Desktop 登录（Argo）分析进展
+
+### 1. OAuth Client 与 Scope
+
+| Client ID | 用途 | 位置 |
+| :--- | :--- | :--- |
+| `839509190550-l232s7lupkp6f57818eshd7u4sl4920h` | 主登录（`JANOAuthConfigHelper`） | 仅 `Contents/MacOS/Gemini` |
+| `839509190550-2rlon2is770e9fuk252ven6rdneak3gm` | Account Linking | 仅 `Contents/MacOS/Gemini` |
+| `1071006060591-tmhssin2h21lcre235vtolojh4g403ep` | Antigravity CLI 主 client | 两个 `agy` |
+| `1098991175725-mdu1oe5cbbe1ckggsebobh94toiap657` | Antigravity 备用 client | 两个 `agy` |
+| `884354919052-36trc1jjb3tguiac32ov6cod268c5blh` | Antigravity 备用 client | 两个 `agy` |
+
+Desktop 主 client 请求的 scope（顺序）：`userinfo.email`、`userinfo.profile`、`assistant`、`client_channel`、`gemini`、`calendar`、`drive`、`photos.image.readonly`、`photospicker.mediaitems.readonly`、`oauth_integrations`、`experimentsandconfigs`、`cclog`、`supportcontent`、`mobile_user_preferences`、`notifications`、`cloud-platform`、`aicode`。
+
+Endpoint：授权 `https://accounts.google.com/o/oauth2/auth`，换票 `https://www.googleapis.com/oauth2/v4/token`；PKCE(S256) + loopback 动态端口；scheme `com.google.GeminiMacOS` / `com.google.GeminiApp` / `googleapp://gemini`；Keychain 项 `Gemini Safe Storage` / `Gemini Keys`。
+
+### 2. 机密客户端限制（实测）
+
+- 用两个 Desktop client 构造标准授权 URL：均 302 进入 Google 登录页，说明 client 与 loopback redirect 均被接受。
+- 换票（bogus code）返回：
+  - 不传 secret：`invalid_request: client_secret is missing.`
+  - 传任意 secret：`invalid_client: The provided client secret is invalid.`
+- 全包 grep `GOCSPX-` 只命中 `Contents/Helpers/agy`（三个 Antigravity secret）；主程序中 client_id 前后无 secret，主程序内为完整 Argo C++ 库，secret 由运行期 Argo 配置服务下发。
+- 公开 client 的 scope 限制：Gemini CLI 旧 client（`681255809395-...`）请求 `https://www.googleapis.com/auth/aicode` 被拒（`restricted_client: Unregistered scopes in the request`）；Antigravity client 请求同一 scope 可正常进入登录页。
+
+### 3. 主程序 Argo 组件清单
+
+- 路径：`gdm/apps/gemini/argo/{auth,base,crypt}/...`，关键实现 `account_manager.cc`、`oauth_credential.cc`、`auth_code_provider_localhost.cc`、`oauth_http_server.cc`、`account_linking_http_server.cc`、`credential_store.h`、`crypt_manager_impl.cc`。
+- Proto：`argo/auth/account_config.proto`、`argo/auth/credential_data.proto`、`argo/proto/signin_cookie_data.proto`、`argo/proto/oauth_config.proto`、`argo/crypt/impl/container.proto`；消息如 `argo.AccountInfo`、`argo.AccountManagementState`、`argo.auth.AccountConfig`、`argo.OAuthClients`、`argo.CredentialContext`。
+- 已知端点：`https://accounts.google.com/o/oauth2/auth`、`https://www.googleapis.com/oauth2/v4/token`、`https://accounts.google.com/webcredential/scopedCredentialExchange`（凭据交换入口）。
+- OAuth 配置相关 API 面：`API_OAUTH_CONFIG_*`（`CLIENTS_READONLY` 等），说明 client 配置由服务端下发。
+
+### 4. 当前结论
+
+HostBridge 链路已完全可复刻；缺的是 Desktop 机密客户端的 `client_secret`（或其运行时获取方式）。下一步围绕 `webcredential/scopedCredentialExchange`、Argo `credential_data.proto` / `signin_cookie_data.proto` 的字段与主程序内的请求构造代码继续还原，目标是不依赖 secret 直接完成账号登录与供票。
