@@ -102,10 +102,160 @@ type Config struct {
 }
 
 var (
-	mu   sync.Mutex
-	conf Config
-	path string
+	mu               sync.Mutex
+	conf             Config
+	path             string
+	baseDir          string
+	activeAccount    string
+	defaultGeminiDir string
+	explicitConfig   bool
+	explicitAccount  bool
 )
+
+func fileExists(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
+}
+
+func writeFileAtomic(target string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(target)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, filepath.Base(target)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	cleanup := func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+	}
+	if err := os.Chmod(tmpName, perm); err != nil {
+		cleanup()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		cleanup()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return os.Rename(tmpName, target)
+}
+
+func validateAccountName(name string) error {
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\ \t\r\n") {
+		return fmt.Errorf("无效账号名 %q", name)
+	}
+	return nil
+}
+
+func legacyConfigPath(base string) string {
+	return filepath.Join(base, "config.json")
+}
+
+func hasLegacyConfigOnly(base, name string) bool {
+	if name != "default" {
+		return false
+	}
+	accCfg := filepath.Join(base, "accounts", "default", "config.json")
+	return !fileExists(accCfg) && fileExists(legacyConfigPath(base))
+}
+
+func accountConfigPath(base, name string) string {
+	if hasLegacyConfigOnly(base, name) {
+		return legacyConfigPath(base)
+	}
+	return filepath.Join(base, "accounts", name, "config.json")
+}
+
+func accountGeminiDir(base, name string) string {
+	if hasLegacyConfigOnly(base, name) {
+		return filepath.Join(base, "gemini")
+	}
+	return filepath.Join(base, "accounts", name, "gemini")
+}
+
+func activeFilePath(base string) string {
+	return filepath.Join(base, "active")
+}
+
+func readActiveAccount(base string) string {
+	b, err := os.ReadFile(activeFilePath(base))
+	if err != nil {
+		return ""
+	}
+	name := strings.TrimSpace(string(b))
+	if validateAccountName(name) != nil {
+		return ""
+	}
+	return name
+}
+
+func writeActiveAccount(base, name string) error {
+	if err := validateAccountName(name); err != nil {
+		return err
+	}
+	return writeFileAtomic(activeFilePath(base), []byte(name+"\n"), 0o600)
+}
+
+func listAccountNames(base string) ([]string, error) {
+	seen := map[string]struct{}{}
+	accRoot := filepath.Join(base, "accounts")
+	entries, err := os.ReadDir(accRoot)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		if validateAccountName(name) != nil {
+			continue
+		}
+		if fileExists(filepath.Join(accRoot, name, "config.json")) {
+			seen[name] = struct{}{}
+		}
+	}
+	if fileExists(legacyConfigPath(base)) {
+		if _, ok := seen["default"]; !ok {
+			seen["default"] = struct{}{}
+		}
+	}
+	names := make([]string, 0, len(seen))
+	for n := range seen {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	return names, nil
+}
+
+func resolveTarget(base, cfgFlag, accountFlag string) (accountName, cfgPath, geminiDir string, err error) {
+	if cfgFlag != "" {
+		return "", cfgFlag, filepath.Join(filepath.Dir(cfgFlag), "gemini"), nil
+	}
+	name := accountFlag
+	if name == "" {
+		name = os.Getenv("AGY_GEMINI_ACCOUNT")
+	}
+	if name == "" {
+		name = readActiveAccount(base)
+	}
+	if name != "" {
+		if err := validateAccountName(name); err != nil {
+			return "", "", "", err
+		}
+		return name, accountConfigPath(base, name), accountGeminiDir(base, name), nil
+	}
+	if fileExists(legacyConfigPath(base)) {
+		return "default", legacyConfigPath(base), filepath.Join(base, "gemini"), nil
+	}
+	return "", legacyConfigPath(base), filepath.Join(base, "gemini"), nil
+}
 
 func loadConfig(p string) error {
 	path = p
@@ -124,12 +274,10 @@ func loadConfig(p string) error {
 
 func saveConfig() error {
 	mu.Lock()
-	defer mu.Unlock()
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
+	target := path
 	b, _ := json.MarshalIndent(conf, "", "  ")
-	return os.WriteFile(path, b, 0o600)
+	mu.Unlock()
+	return writeFileAtomic(target, b, 0o600)
 }
 
 func tokenExpiredWithin(margin time.Duration) bool {
@@ -327,6 +475,25 @@ func renderCompletionPage(ok bool, title, message string) string {
 	return r.Replace(authCompletionHTML)
 }
 
+func resetLoginConfig() {
+	mu.Lock()
+	defer mu.Unlock()
+	conf = Config{ClientID: defClientID, ClientSecret: defaultClientSecret(), Scopes: defaultScopes}
+	if v := os.Getenv("AGY_GEMINI_CLIENT_ID"); v != "" {
+		conf.ClientID = v
+	}
+	if v := os.Getenv("AGY_GEMINI_CLIENT_SECRET"); v != "" {
+		conf.ClientSecret = v
+	}
+}
+
+func pendingPath() string {
+	if !explicitConfig && !explicitAccount && baseDir != "" {
+		return filepath.Join(baseDir, "login.pending")
+	}
+	return path + ".pending"
+}
+
 func cmdLogin(args []string) error {
 	fs := flag.NewFlagSet("login", flag.ExitOnError)
 	port := fs.Int("port", 0, "loopback 端口，0 为随机")
@@ -340,6 +507,10 @@ func cmdLogin(args []string) error {
 	loginHint := fs.String("login-hint", "", "预设登录邮箱提示（可选）")
 	noCookieExchange := fs.Bool("no-cookie-exchange", false, "跳过 scopedCredentialExchange")
 	fs.Parse(args)
+
+	if !explicitConfig && !explicitAccount && baseDir != "" {
+		resetLoginConfig()
+	}
 	if *scopes != "" {
 		conf.Scopes = *scopes
 	} else {
@@ -383,9 +554,10 @@ func cmdLogin(args []string) error {
 // loginPaste 用于应用型 redirect（无法本地接收），由用户粘贴回调 URL 或 code。
 // 首次调用只打印 URL 并把 verifier 存盘，带 --code 再次调用即可完成换票。
 func loginPaste(redir, verifier, hl, loginHint string, noOpen bool, code string, cookieEx bool) error {
+	pend := pendingPath()
 	if code == "" {
 		var st struct{ Verifier, Redirect string }
-		if b, err := os.ReadFile(path + ".pending"); err == nil && json.Unmarshal(b, &st) == nil && st.Verifier != "" {
+		if b, err := os.ReadFile(pend); err == nil && json.Unmarshal(b, &st) == nil && st.Verifier != "" {
 			verifier = st.Verifier
 		}
 	}
@@ -393,8 +565,7 @@ func loginPaste(redir, verifier, hl, loginHint string, noOpen bool, code string,
 	fmt.Println(authURL)
 	if code == "" {
 		b, _ := json.Marshal(struct{ Verifier, Redirect string }{verifier, redir})
-		_ = os.MkdirAll(filepath.Dir(path), 0o700)
-		_ = os.WriteFile(path+".pending", b, 0o600)
+		_ = writeFileAtomic(pend, b, 0o600)
 		if !noOpen {
 			_ = exec.Command("xdg-open", authURL).Start()
 		}
@@ -415,7 +586,7 @@ func loginPaste(redir, verifier, hl, loginHint string, noOpen bool, code string,
 	if err := exchangeCode(code, redir, verifier, cookieEx); err != nil {
 		return err
 	}
-	_ = os.Remove(path + ".pending")
+	_ = os.Remove(pend)
 	return nil
 }
 
@@ -614,12 +785,36 @@ func exchangeCode(code, redir, verifier string, cookieEx bool) error {
 	if hd != "" {
 		conf.HostedDomain = hd
 	}
+	targetName := activeAccount
+	if !explicitConfig && baseDir != "" {
+		if !explicitAccount {
+			if conf.Email != "" && validateAccountName(conf.Email) == nil {
+				targetName = conf.Email
+			} else {
+				targetName = "default"
+			}
+			activeAccount = targetName
+			path = filepath.Join(baseDir, "accounts", targetName, "config.json")
+			defaultGeminiDir = filepath.Join(baseDir, "accounts", targetName, "gemini")
+		} else if targetName != "" {
+			path = accountConfigPath(baseDir, targetName)
+			defaultGeminiDir = accountGeminiDir(baseDir, targetName)
+		}
+	}
+	savedPath := path
 	mu.Unlock()
 
 	if err := saveConfig(); err != nil {
 		return err
 	}
-	fmt.Printf("已保存凭据到 %s\n", path)
+	if !explicitConfig && baseDir != "" && targetName != "" {
+		if err := writeActiveAccount(baseDir, targetName); err != nil {
+			return err
+		}
+		fmt.Printf("已保存账号 %s 凭据到 %s\n", targetName, savedPath)
+	} else {
+		fmt.Printf("已保存凭据到 %s\n", savedPath)
+	}
 
 	if cookieEx && conf.RefreshToken != "" {
 		if n, domains, err := exchangeSigninCookies(); err != nil {
@@ -649,28 +844,52 @@ func matchFlagOpt(args []string, i int, name string) (val string, next int, matc
 	}
 }
 
-func parseGlobalArgs(args []string, defCfg string) (cfg, sub string, rest []string) {
-	cfg = defCfg
+func parseGlobalArgs(args []string) (cfgFlag, accountFlag, sub string, rest []string, err error) {
 	i := 0
 	for i < len(args) {
-		val, next, ok, err := matchFlagOpt(args, i, "config")
-		if !ok || err != nil {
-			break
+		if val, next, ok, ferr := matchFlagOpt(args, i, "config"); ok {
+			if ferr != nil {
+				return "", "", "", nil, ferr
+			}
+			cfgFlag = val
+			i = next + 1
+			continue
 		}
-		cfg = val
-		i = next + 1
+		if val, next, ok, ferr := matchFlagOpt(args, i, "account"); ok {
+			if ferr != nil {
+				return "", "", "", nil, ferr
+			}
+			accountFlag = val
+			i = next + 1
+			continue
+		}
+		if val, next, ok, ferr := matchFlagOpt(args, i, "a"); ok {
+			if ferr != nil {
+				return "", "", "", nil, ferr
+			}
+			accountFlag = val
+			i = next + 1
+			continue
+		}
+		break
 	}
 	rest = append([]string(nil), args[i:]...)
 	sub = "cli"
 	if len(rest) > 0 {
 		switch rest[0] {
-		case "login", "cli", "hub", "token", "cookies":
+		case "login", "cli", "hub", "token", "cookies", "accounts", "use", "remove":
 			sub, rest = rest[0], rest[1:]
 		case "run":
 			sub, rest = "cli", rest[1:]
+		case "account", "ls":
+			sub, rest = "accounts", rest[1:]
+		case "switch":
+			sub, rest = "use", rest[1:]
+		case "rm", "logout":
+			sub, rest = "remove", rest[1:]
 		}
 	}
-	return cfg, sub, rest
+	return cfgFlag, accountFlag, sub, rest, nil
 }
 
 func parseRunArgs(args []string) (agyBin string, port int, extra []string, err error) {
@@ -787,28 +1006,7 @@ func syncCLITokenFiles(geminiDir, access, refresh string, expiry int64, email st
 		return err
 	}
 
-	tmp, err := os.CreateTemp(cliDir, "antigravity-oauth-token.*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	cleanup := func() {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-	}
-	if err := os.Chmod(tmpName, 0o600); err != nil {
-		cleanup()
-		return err
-	}
-	if _, err := tmp.Write(data); err != nil {
-		cleanup()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpName)
-		return err
-	}
-	return os.Rename(tmpName, filepath.Join(cliDir, "antigravity-oauth-token"))
+	return writeFileAtomic(filepath.Join(cliDir, "antigravity-oauth-token"), data, 0o600)
 }
 
 func waitProcess(cmd *exec.Cmd, ignoreSIGINT bool) error {
@@ -847,6 +1045,15 @@ func snapshotCreds() (access, refresh string, expiry int64, email string) {
 	return conf.AccessToken, conf.RefreshToken, conf.Expiry, conf.Email
 }
 
+func currentGeminiDir() string {
+	mu.Lock()
+	defer mu.Unlock()
+	if defaultGeminiDir != "" {
+		return defaultGeminiDir
+	}
+	return filepath.Join(filepath.Dir(path), "gemini")
+}
+
 func cmdCLI(args []string) error {
 	agy, _, extra, err := parseRunArgs(args)
 	if err != nil {
@@ -862,7 +1069,7 @@ func cmdCLI(args []string) error {
 	geminiDir, hasDir := extractGeminiDir(extra)
 	var cmdArgs []string
 	if !hasDir {
-		geminiDir = filepath.Join(filepath.Dir(path), "gemini")
+		geminiDir = currentGeminiDir()
 		cmdArgs = append(cmdArgs, "--gemini_dir="+geminiDir)
 	}
 	cmdArgs = append(cmdArgs, extra...)
@@ -930,7 +1137,7 @@ func cmdHub(args []string) error {
 
 	geminiDir, hasDir := extractGeminiDir(extra)
 	if !hasDir {
-		geminiDir = filepath.Join(filepath.Dir(path), "gemini")
+		geminiDir = currentGeminiDir()
 	}
 	if err := seedOnboardingState(filepath.Join(geminiDir, "antigravity", "antigravity_state.pbtxt")); err != nil {
 		return err
@@ -996,6 +1203,133 @@ func cmdCookies() error {
 	return nil
 }
 
+func tokenStatusLabel(c Config) string {
+	if c.RefreshToken == "" && c.AccessToken == "" {
+		return "empty"
+	}
+	if c.AccessToken != "" && time.Now().Unix() < c.Expiry {
+		return "valid"
+	}
+	if c.RefreshToken != "" {
+		return "refreshable"
+	}
+	return "expired"
+}
+
+func cmdAccounts() error {
+	if explicitConfig {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		var c Config
+		if err := json.Unmarshal(b, &c); err != nil {
+			return err
+		}
+		fmt.Printf("* %s\temail=%s\tfst=%v\tstatus=%s\n", path, c.Email, c.IsFST, tokenStatusLabel(c))
+		return nil
+	}
+	names, err := listAccountNames(baseDir)
+	if err != nil {
+		return err
+	}
+	if len(names) == 0 {
+		fmt.Println("暂无已保存账号，请运行 `agy-gemini login` 登录")
+		return nil
+	}
+	cur := activeAccount
+	if cur == "" {
+		cur = readActiveAccount(baseDir)
+	}
+	if cur == "" && fileExists(legacyConfigPath(baseDir)) {
+		cur = "default"
+	}
+	for _, name := range names {
+		p := accountConfigPath(baseDir, name)
+		var c Config
+		if b, err := os.ReadFile(p); err == nil {
+			_ = json.Unmarshal(b, &c)
+		}
+		mark := " "
+		if name == cur {
+			mark = "*"
+		}
+		email := c.Email
+		if email == "" {
+			email = "-"
+		}
+		fmt.Printf("%s %s\temail=%s\tfst=%v\tstatus=%s\n", mark, name, email, c.IsFST, tokenStatusLabel(c))
+	}
+	return nil
+}
+
+func cmdUse(args []string) error {
+	if explicitConfig {
+		return errors.New("指定了 --config 时不支持切换账号")
+	}
+	target := ""
+	if len(args) > 0 {
+		target = args[0]
+	} else if explicitAccount {
+		target = activeAccount
+	}
+	if err := validateAccountName(target); err != nil {
+		return fmt.Errorf("请指定要切换的账号名: %w", err)
+	}
+	if !fileExists(accountConfigPath(baseDir, target)) {
+		return fmt.Errorf("账号 %q 不存在", target)
+	}
+	if err := writeActiveAccount(baseDir, target); err != nil {
+		return err
+	}
+	fmt.Printf("已切换默认账号为: %s\n", target)
+	return nil
+}
+
+func cmdRemove(args []string) error {
+	if explicitConfig {
+		if err := os.Remove(path); err != nil {
+			return err
+		}
+		fmt.Printf("已删除配置文件 %s\n", path)
+		return nil
+	}
+	target := ""
+	if len(args) > 0 {
+		target = args[0]
+	} else {
+		target = activeAccount
+	}
+	if err := validateAccountName(target); err != nil {
+		return fmt.Errorf("请指定要删除的账号名: %w", err)
+	}
+
+	cfgPath := accountConfigPath(baseDir, target)
+	if !fileExists(cfgPath) {
+		return fmt.Errorf("账号 %q 不存在", target)
+	}
+	if cfgPath == legacyConfigPath(baseDir) {
+		if err := os.Remove(cfgPath); err != nil {
+			return err
+		}
+	} else {
+		if err := os.RemoveAll(filepath.Join(baseDir, "accounts", target)); err != nil {
+			return err
+		}
+	}
+
+	if readActiveAccount(baseDir) == target {
+		names, err := listAccountNames(baseDir)
+		if err == nil && len(names) > 0 {
+			_ = writeActiveAccount(baseDir, names[0])
+		} else {
+			_ = os.Remove(activeFilePath(baseDir))
+		}
+	}
+	fmt.Printf("已删除账号: %s\n", target)
+	return nil
+}
+
 func randB64(n int) string {
 	b := make([]byte, n)
 	rand.Read(b)
@@ -1004,8 +1338,21 @@ func randB64(n int) string {
 
 func main() {
 	home, _ := os.UserHomeDir()
-	defPath := filepath.Join(home, ".config", "agy-gemini", "config.json")
-	cfgPath, sub, rest := parseGlobalArgs(os.Args[1:], defPath)
+	baseDir = filepath.Join(home, ".config", "agy-gemini")
+	cfgFlag, accountFlag, sub, rest, err := parseGlobalArgs(os.Args[1:])
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(1)
+	}
+	explicitConfig = cfgFlag != ""
+	explicitAccount = accountFlag != ""
+
+	var cfgPath string
+	activeAccount, cfgPath, defaultGeminiDir, err = resolveTarget(baseDir, cfgFlag, accountFlag)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(1)
+	}
 
 	if err := loadConfig(cfgPath); err != nil {
 		conf = Config{ClientID: defClientID, ClientSecret: defaultClientSecret(), Scopes: defaultScopes}
@@ -1018,7 +1365,6 @@ func main() {
 		conf.ClientSecret = v
 	}
 
-	var err error
 	switch sub {
 	case "login":
 		err = cmdLogin(rest)
@@ -1030,6 +1376,12 @@ func main() {
 		}
 	case "cookies":
 		err = cmdCookies()
+	case "accounts":
+		err = cmdAccounts()
+	case "use":
+		err = cmdUse(rest)
+	case "remove":
+		err = cmdRemove(rest)
 	case "hub":
 		err = cmdHub(rest)
 	default:

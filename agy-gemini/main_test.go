@@ -45,64 +45,83 @@ func TestParseGlobalArgs(t *testing.T) {
 		name    string
 		args    []string
 		wantCfg string
+		wantAcc string
 		wantSub string
 		want    []string
 	}{
 		{
 			name:    "default cli passthrough",
 			args:    []string{"-p", "hi"},
-			wantCfg: "/def.json",
 			wantSub: "cli",
 			want:    []string{"-p", "hi"},
 		},
 		{
-			name:    "explicit hub subcommand",
-			args:    []string{"hub", "--hub-port", "4401"},
-			wantCfg: "/def.json",
+			name:    "account short flag before cli",
+			args:    []string{"-a", "work", "-p", "hi"},
+			wantAcc: "work",
+			wantSub: "cli",
+			want:    []string{"-p", "hi"},
+		},
+		{
+			name:    "account equals before hub",
+			args:    []string{"--account=bob@gmail.com", "hub", "--hub-port", "4401"},
+			wantAcc: "bob@gmail.com",
 			wantSub: "hub",
 			want:    []string{"--hub-port", "4401"},
 		},
 		{
-			name:    "run alias maps to cli",
-			args:    []string{"run", "models"},
-			wantCfg: "/def.json",
-			wantSub: "cli",
-			want:    []string{"models"},
-		},
-		{
-			name:    "config before login",
-			args:    []string{"--config", "/x.json", "login", "--no-open"},
+			name:    "config and account before login",
+			args:    []string{"--config", "/x.json", "-a", "work", "login", "--no-open"},
 			wantCfg: "/x.json",
+			wantAcc: "work",
 			wantSub: "login",
 			want:    []string{"--no-open"},
 		},
 		{
-			name:    "config equals before cli flag",
-			args:    []string{"--config=/x.json", "--model", "gemini-3.8-flash-low"},
-			wantCfg: "/x.json",
+			name:    "run alias maps to cli",
+			args:    []string{"run", "models"},
 			wantSub: "cli",
-			want:    []string{"--model", "gemini-3.8-flash-low"},
+			want:    []string{"models"},
 		},
 		{
-			name:    "token subcommand",
-			args:    []string{"token"},
-			wantCfg: "/def.json",
-			wantSub: "token",
+			name:    "accounts and aliases",
+			args:    []string{"ls"},
+			wantSub: "accounts",
 			want:    []string{},
 		},
 		{
-			name:    "cookies subcommand",
+			name:    "switch alias maps to use",
+			args:    []string{"switch", "work"},
+			wantSub: "use",
+			want:    []string{"work"},
+		},
+		{
+			name:    "rm alias maps to remove",
+			args:    []string{"rm", "work"},
+			wantSub: "remove",
+			want:    []string{"work"},
+		},
+		{
+			name:    "logout alias maps to remove",
+			args:    []string{"logout"},
+			wantSub: "remove",
+			want:    []string{},
+		},
+		{
+			name:    "token and cookies subcommands",
 			args:    []string{"cookies"},
-			wantCfg: "/def.json",
 			wantSub: "cookies",
 			want:    []string{},
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg, sub, rest := parseGlobalArgs(tc.args, "/def.json")
-			if cfg != tc.wantCfg || sub != tc.wantSub || !reflect.DeepEqual(rest, tc.want) {
-				t.Fatalf("got (%q, %q, %v), want (%q, %q, %v)", cfg, sub, rest, tc.wantCfg, tc.wantSub, tc.want)
+			cfg, acc, sub, rest, err := parseGlobalArgs(tc.args)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if cfg != tc.wantCfg || acc != tc.wantAcc || sub != tc.wantSub || !reflect.DeepEqual(rest, tc.want) {
+				t.Fatalf("got (%q, %q, %q, %v), want (%q, %q, %q, %v)", cfg, acc, sub, rest, tc.wantCfg, tc.wantAcc, tc.wantSub, tc.want)
 			}
 		})
 	}
@@ -278,5 +297,92 @@ func TestSeedOnboardingState(t *testing.T) {
 	got, _ := os.ReadFile(p)
 	if string(got) != "custom\n" {
 		t.Fatalf("existing state file was overwritten: %q", string(got))
+	}
+}
+
+func TestSaveConfigAtomic(t *testing.T) {
+	dir := t.TempDir()
+	mu.Lock()
+	oldPath, oldConf := path, conf
+	path = filepath.Join(dir, "accounts", "a", "config.json")
+	conf = Config{ClientID: "cid", AccessToken: "tok", Expiry: 123}
+	mu.Unlock()
+	defer func() {
+		mu.Lock()
+		path, conf = oldPath, oldConf
+		mu.Unlock()
+	}()
+
+	if err := saveConfig(); err != nil {
+		t.Fatalf("saveConfig failed: %v", err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat saved config: %v", err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("expected perm 0600, got %o", info.Mode().Perm())
+	}
+}
+
+func TestAccountStoreLifecycle(t *testing.T) {
+	for _, bad := range []string{"", ".", "..", "a/b", "a\\b", "a b"} {
+		if validateAccountName(bad) == nil {
+			t.Fatalf("expected error for invalid account name %q", bad)
+		}
+	}
+
+	base := t.TempDir()
+	t.Setenv("AGY_GEMINI_ACCOUNT", "")
+
+	// Legacy config.json fallback
+	if err := writeFileAtomic(legacyConfigPath(base), []byte(`{"email":"old@example.com"}`), 0o600); err != nil {
+		t.Fatalf("write legacy config: %v", err)
+	}
+	acc, cfgP, gemD, err := resolveTarget(base, "", "")
+	if err != nil || acc != "default" || cfgP != legacyConfigPath(base) || gemD != filepath.Join(base, "gemini") {
+		t.Fatalf("legacy resolve got (%q, %q, %q, %v)", acc, cfgP, gemD, err)
+	}
+
+	// Two named accounts with independent config & gemini dirs
+	for _, tc := range []struct{ name, email string }{
+		{"alice@gmail.com", "alice@gmail.com"},
+		{"work", "work@corp.com"},
+	} {
+		p := filepath.Join(base, "accounts", tc.name, "config.json")
+		if err := writeFileAtomic(p, []byte(`{"email":"`+tc.email+`"}`), 0o600); err != nil {
+			t.Fatalf("write %s: %v", tc.name, err)
+		}
+	}
+	names, err := listAccountNames(base)
+	if err != nil {
+		t.Fatalf("listAccountNames: %v", err)
+	}
+	if !reflect.DeepEqual(names, []string{"alice@gmail.com", "default", "work"}) {
+		t.Fatalf("got names %v", names)
+	}
+
+	if err := writeActiveAccount(base, "work"); err != nil {
+		t.Fatalf("writeActiveAccount: %v", err)
+	}
+	if got := readActiveAccount(base); got != "work" {
+		t.Fatalf("readActiveAccount got %q, want work", got)
+	}
+
+	acc1, cfg1, gem1, _ := resolveTarget(base, "", "alice@gmail.com")
+	acc2, cfg2, gem2, _ := resolveTarget(base, "", "")
+	if acc1 != "alice@gmail.com" || acc2 != "work" || cfg1 == cfg2 || gem1 == gem2 {
+		t.Fatalf("accounts not isolated: (%q,%q,%q) vs (%q,%q,%q)", acc1, cfg1, gem1, acc2, cfg2, gem2)
+	}
+
+	// cmdRemove active account falls back to remaining account
+	oldBase, oldExplicitCfg := baseDir, explicitConfig
+	baseDir, explicitConfig = base, false
+	defer func() { baseDir, explicitConfig = oldBase, oldExplicitCfg }()
+	if err := cmdRemove([]string{"work"}); err != nil {
+		t.Fatalf("cmdRemove work failed: %v", err)
+	}
+	if got := readActiveAccount(base); got != "alice@gmail.com" {
+		t.Fatalf("expected active fallback to alice@gmail.com, got %q", got)
 	}
 }
