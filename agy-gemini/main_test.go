@@ -2,6 +2,9 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -45,11 +48,25 @@ func TestParseGlobalArgs(t *testing.T) {
 		want    []string
 	}{
 		{
-			name:    "passthrough hub-port",
-			args:    []string{"--hub-port", "4401"},
+			name:    "default cli passthrough",
+			args:    []string{"-p", "hi"},
 			wantCfg: "/def.json",
-			wantSub: "run",
+			wantSub: "cli",
+			want:    []string{"-p", "hi"},
+		},
+		{
+			name:    "explicit hub subcommand",
+			args:    []string{"hub", "--hub-port", "4401"},
+			wantCfg: "/def.json",
+			wantSub: "hub",
 			want:    []string{"--hub-port", "4401"},
+		},
+		{
+			name:    "run alias maps to cli",
+			args:    []string{"run", "models"},
+			wantCfg: "/def.json",
+			wantSub: "cli",
+			want:    []string{"models"},
 		},
 		{
 			name:    "config before login",
@@ -59,11 +76,11 @@ func TestParseGlobalArgs(t *testing.T) {
 			want:    []string{"--no-open"},
 		},
 		{
-			name:    "config equals before hub-port",
-			args:    []string{"--config=/x.json", "--hub-port", "4401"},
+			name:    "config equals before cli flag",
+			args:    []string{"--config=/x.json", "--model", "gemini-3.8-flash-low"},
 			wantCfg: "/x.json",
-			wantSub: "run",
-			want:    []string{"--hub-port", "4401"},
+			wantSub: "cli",
+			want:    []string{"--model", "gemini-3.8-flash-low"},
 		},
 		{
 			name:    "token subcommand",
@@ -123,5 +140,58 @@ func TestParseRunArgs(t *testing.T) {
 				t.Fatalf("got (%q, %d, %v), want (%q, %d, %v)", agy, port, extra, tc.wantAgy, tc.wantPort, tc.wantExtra)
 			}
 		})
+	}
+}
+
+func TestExtractGeminiDir(t *testing.T) {
+	if d, ok := extractGeminiDir([]string{"--gemini_dir=/a/b", "-p", "hi"}); !ok || d != "/a/b" {
+		t.Fatalf("got (%q, %v), want (/a/b, true)", d, ok)
+	}
+	if d, ok := extractGeminiDir([]string{"--gemini_dir", "/c/d", "models"}); !ok || d != "/c/d" {
+		t.Fatalf("got (%q, %v), want (/c/d, true)", d, ok)
+	}
+	if d, ok := extractGeminiDir([]string{"models"}); ok || d != "" {
+		t.Fatalf("got (%q, %v), want (\"\", false)", d, ok)
+	}
+}
+
+func TestSyncCLITokenFiles(t *testing.T) {
+	dir := t.TempDir()
+	if err := syncCLITokenFiles(dir, "acc-1", "ref-1", 1700000000); err != nil {
+		t.Fatalf("syncCLITokenFiles failed: %v", err)
+	}
+
+	marker := filepath.Join(dir, "antigravity-cli", "cache", "antigravity-keyring-unavailable")
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("expected keyring marker at %s: %v", marker, err)
+	}
+
+	tokPath := filepath.Join(dir, "antigravity-cli", "antigravity-oauth-token")
+	info, err := os.Stat(tokPath)
+	if err != nil {
+		t.Fatalf("expected token file at %s: %v", tokPath, err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("expected perm 0600, got %o", info.Mode().Perm())
+	}
+
+	raw, err := os.ReadFile(tokPath)
+	if err != nil {
+		t.Fatalf("read token file: %v", err)
+	}
+	var got struct {
+		Token struct {
+			AccessToken  string `json:"access_token"`
+			TokenType    string `json:"token_type"`
+			RefreshToken string `json:"refresh_token"`
+			Expiry       string `json:"expiry"`
+		} `json:"token"`
+		AuthMethod string `json:"auth_method"`
+	}
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatalf("unmarshal token file: %v", err)
+	}
+	if got.AuthMethod != "consumer" || got.Token.AccessToken != "acc-1" || got.Token.RefreshToken != "ref-1" || got.Token.TokenType != "Bearer" || got.Token.Expiry != "2023-11-14T22:13:20Z" {
+		t.Fatalf("unexpected token json: %+v", got)
 	}
 }

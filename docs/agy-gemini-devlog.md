@@ -220,9 +220,13 @@ cd agy-gemini && go build -o agy-gemini .
 # 如需手工切换回其他 client / scope，可通过命令行参数或环境变量覆盖
 ./agy-gemini login --client-id <id> --client-secret <secret> --redirect https://antigravity.google/oauth-callback
 
-# 启动 agy（HostBridge 宿主）
-./agy-gemini                 # 等价于 ./agy-gemini run
-./agy-gemini run -- --gemini_dir=~/.gemini/antigravity-cli
+# 启动原生 agy CLI（TUI / -p / models，默认模式；未登录时自动触发浏览器登录）
+./agy-gemini
+./agy-gemini -p "hi"
+./agy-gemini models
+
+# 启动 agy --hub WebUI（HostBridge 宿主模式，保留供需要 WebUI 时使用）
+./agy-gemini hub --hub-port 4401
 ```
 
 - 配置：`~/.config/agy-gemini/config.json`（0600），字段 `client_id`、`client_secret`、`refresh_token`、`access_token`、`expiry`、`scopes`。
@@ -230,9 +234,17 @@ cd agy-gemini && go build -o agy-gemini .
   `openid userinfo.email userinfo.profile gemini cloud-platform cclog aicode experimentsandconfigs`，token 端点 `https://www.googleapis.com/oauth2/v4/token`（与 `Gemini.app` 一致）；支持 `AGY_GEMINI_CLIENT_ID` / `AGY_GEMINI_CLIENT_SECRET` 环境变量覆盖。
 - `login`：PKCE(S256)；默认 `--redirect http://127.0.0.1/callback` 启动本地 loopback HTTP 服务器并校验随机 `state` 后换票；非 loopback 地址时退回打印 URL + 粘贴回调（`--code`）。
 - `token`：打印当前 access token（必要时刷新）。
-- `run`：随机 bearer token，127.0.0.1 随机端口，按 ConnectRPC 返回 `application/proto`；透传未知 CLI 参数（如 `--hub-port 4401`）给 `agy`，设置 `Pdeathsig: syscall.SIGTERM` 避免父进程退出后留下孤儿进程。
+- `cli`（默认，含 `run` 别名）：走原生 `cliFileTokenStorage` 文件凭据回退通道直接拉起交互 `agy` CLI（TUI / `-p` / 子命令）：
+  - 未登录时自动先执行 `login`；
+  - 若未显式传入 `--gemini_dir`，默认使用 `~/.config/agy-gemini/gemini`（隔离用户原有 `~/.gemini`）；
+  - 创建/刷新 `<geminiDir>/antigravity-cli/cache/antigravity-keyring-unavailable`（mtime 1 小时内 `agy` 自动跳过系统 keyring），并原子写入 `<geminiDir>/antigravity-cli/antigravity-oauth-token`（`0600`，`{"token":{...},"auth_method":"consumer"}`）；
+  - 后台 goroutine 定时续刷新 token 与标记文件 mtime，透传标准输入输出并忽略父进程 `SIGINT`（避免误杀 `agy` TUI），设置 `Pdeathsig: syscall.SIGTERM`。
+- `hub`：随机 bearer token，127.0.0.1 随机端口，按 ConnectRPC 返回 `application/proto`；透传未知 CLI 参数（如 `--hub-port 4401`）给 `agy --hub`，设置 `Pdeathsig: syscall.SIGTERM` 避免父进程退出后留下孤儿进程。
 
-已验证：Desktop client 真实 loopback 登录、`tokeninfo` 获批全套 scope、`loadCodeAssist` 返回 `200`（`allowedTiers: standard-tier`）、`agy --hub --hub-port 4401` 接受 `GetOAuthToken` 进入 hub 模式，以及退出后端口自动释放。
+已验证：
+- Desktop client 真实 loopback 登录、`tokeninfo` 获批全套 scope、`loadCodeAssist` 返回 `200`（`allowedTiers: standard-tier`）。
+- 原生 CLI 模式（`./agy-gemini --gemini_dir=... models` 列出 27 个模型且 exit 0；`./agy-gemini --gemini_dir=... --model gemini-3.8-flash-low -p "Reply with ONLY the word OK"` 输出 `OK` 且 exit 0）。
+- Hub 模式（`./agy-gemini hub --hub-port 4401` 接受 `GetOAuthToken` 进入 hub，退出后端口自动释放）。
 
 ---
 
@@ -280,6 +292,7 @@ cd agy-gemini && go build -o agy-gemini .
   - `tokeninfo` 确认 `azp`/`aud` 为 Desktop client，获批 scope 含 `gemini`、`aicode`、`cloud-platform`、`cclog`、`experimentsandconfigs`、`userinfo.email`、`userinfo.profile`、`openid`。
   - `POST https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist` 返回 `200`（`allowedTiers` 包含 `standard-tier`，`ineligibleTiers` 中 `free-tier` 提示 `UNSUPPORTED_CLIENT`）。
   - `./agy-gemini --hub-port 4401 --gemini_dir=.tmp/e2e_hub` 成功透传 `--hub-port 4401`，多次 `[bridge] GetOAuthToken -> 258 bytes token`，`agy` 正常启动（`Server version: 2.35.1 / CLI version: 1.5.17`，监听 `localhost:4401`）；`SIGTERM` 退出后 `4401` 端口与子进程全部清理。
+  - 原生 CLI 模式（`cliFileTokenStorage` 通道）：验证 `<gemini_dir>/antigravity-cli/cache/antigravity-keyring-unavailable` + `<gemini_dir>/antigravity-cli/antigravity-oauth-token`（`{"token":{...},"auth_method":"consumer"}`）可直接在保留系统 DBus / `XDG_CONFIG_HOME` 下跳过原生登录门禁；`./agy-gemini --gemini_dir=... models` 列出 27 个模型、`./agy-gemini --gemini_dir=... --model gemini-3.8-flash-low -p "Reply with ONLY the word OK"` 返回 `OK`（均为 exit 0）。
 
 ## 八、失败路径与教训
 

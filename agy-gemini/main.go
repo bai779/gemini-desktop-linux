@@ -97,8 +97,12 @@ func saveConfig() error {
 	return os.WriteFile(path, b, 0o600)
 }
 
+func tokenExpiredWithin(margin time.Duration) bool {
+	return conf.AccessToken == "" || time.Now().Add(margin).Unix() >= conf.Expiry
+}
+
 func tokenExpired() bool {
-	return conf.AccessToken == "" || time.Now().Add(60*time.Second).Unix() >= conf.Expiry
+	return tokenExpiredWithin(60 * time.Second)
 }
 
 func refreshToken() error {
@@ -138,9 +142,9 @@ func refreshToken() error {
 	return saveConfig()
 }
 
-func ensureToken() (string, error) {
+func ensureTokenWithMargin(margin time.Duration) (string, error) {
 	mu.Lock()
-	ok := !tokenExpired()
+	ok := !tokenExpiredWithin(margin)
 	tok := conf.AccessToken
 	mu.Unlock()
 	if ok {
@@ -152,6 +156,20 @@ func ensureToken() (string, error) {
 	mu.Lock()
 	defer mu.Unlock()
 	return conf.AccessToken, nil
+}
+
+func ensureToken() (string, error) {
+	return ensureTokenWithMargin(60 * time.Second)
+}
+
+func ensureLoggedIn() error {
+	mu.Lock()
+	empty := conf.RefreshToken == "" && conf.AccessToken == ""
+	mu.Unlock()
+	if empty {
+		return cmdLogin(nil)
+	}
+	return nil
 }
 
 // ---- protobuf（手写，够用即可） ----
@@ -434,9 +452,14 @@ func parseGlobalArgs(args []string, defCfg string) (cfg, sub string, rest []stri
 		i = next + 1
 	}
 	rest = append([]string(nil), args[i:]...)
-	sub = "run"
-	if len(rest) > 0 && (rest[0] == "login" || rest[0] == "run" || rest[0] == "token") {
-		sub, rest = rest[0], rest[1:]
+	sub = "cli"
+	if len(rest) > 0 {
+		switch rest[0] {
+		case "login", "cli", "hub", "token":
+			sub, rest = rest[0], rest[1:]
+		case "run":
+			sub, rest = "cli", rest[1:]
+		}
 	}
 	return cfg, sub, rest
 }
@@ -473,9 +496,193 @@ func parseRunArgs(args []string) (agyBin string, port int, extra []string, err e
 	return agyBin, port, extra, nil
 }
 
-func cmdRun(args []string) error {
+func extractGeminiDir(args []string) (dir string, found bool) {
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--" {
+			break
+		}
+		if val, next, ok, err := matchFlagOpt(args, i, "gemini_dir"); ok {
+			if err == nil {
+				dir, found = val, true
+				i = next
+			}
+		}
+	}
+	return dir, found
+}
+
+func syncCLITokenFiles(geminiDir, access, refresh string, expiry int64) error {
+	cliDir := filepath.Join(geminiDir, "antigravity-cli")
+	cacheDir := filepath.Join(cliDir, "cache")
+	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
+		return err
+	}
+
+	marker := filepath.Join(cacheDir, "antigravity-keyring-unavailable")
+	if _, err := os.Stat(marker); errors.Is(err, os.ErrNotExist) {
+		if err := os.WriteFile(marker, nil, 0o600); err != nil {
+			return err
+		}
+	}
+	now := time.Now()
+	if err := os.Chtimes(marker, now, now); err != nil {
+		return err
+	}
+
+	var payload struct {
+		Token struct {
+			AccessToken  string `json:"access_token"`
+			TokenType    string `json:"token_type"`
+			RefreshToken string `json:"refresh_token"`
+			Expiry       string `json:"expiry"`
+		} `json:"token"`
+		AuthMethod string `json:"auth_method"`
+	}
+	payload.Token.AccessToken = access
+	payload.Token.TokenType = "Bearer"
+	payload.Token.RefreshToken = refresh
+	payload.Token.Expiry = time.Unix(expiry, 0).UTC().Format(time.RFC3339)
+	payload.AuthMethod = "consumer"
+
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+
+	tmp, err := os.CreateTemp(cliDir, "antigravity-oauth-token.*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	cleanup := func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+	}
+	if err := os.Chmod(tmpName, 0o600); err != nil {
+		cleanup()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		cleanup()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return os.Rename(tmpName, filepath.Join(cliDir, "antigravity-oauth-token"))
+}
+
+func waitProcess(cmd *exec.Cmd, ignoreSIGINT bool) error {
+	sig := make(chan os.Signal, 1)
+	if ignoreSIGINT {
+		signal.Ignore(syscall.SIGINT)
+		signal.Notify(sig, syscall.SIGTERM)
+	} else {
+		signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
+	}
+	defer signal.Stop(sig)
+
+	done := make(chan error, 1)
+	go func() {
+		done <- cmd.Wait()
+	}()
+
+	select {
+	case err := <-done:
+		return err
+	case <-sig:
+		_ = cmd.Process.Signal(syscall.SIGTERM)
+		select {
+		case err := <-done:
+			return err
+		case <-time.After(2 * time.Second):
+			_ = cmd.Process.Kill()
+			return <-done
+		}
+	}
+}
+
+func snapshotCreds() (access, refresh string, expiry int64) {
+	mu.Lock()
+	defer mu.Unlock()
+	return conf.AccessToken, conf.RefreshToken, conf.Expiry
+}
+
+func cmdCLI(args []string) error {
+	agy, _, extra, err := parseRunArgs(args)
+	if err != nil {
+		return err
+	}
+	if err := ensureLoggedIn(); err != nil {
+		return err
+	}
+	if _, err := ensureTokenWithMargin(10 * time.Minute); err != nil {
+		return err
+	}
+
+	geminiDir, hasDir := extractGeminiDir(extra)
+	var cmdArgs []string
+	if !hasDir {
+		geminiDir = filepath.Join(filepath.Dir(path), "gemini")
+		cmdArgs = append(cmdArgs, "--gemini_dir="+geminiDir)
+	}
+	cmdArgs = append(cmdArgs, extra...)
+
+	access, refresh, expiry := snapshotCreds()
+	if err := syncCLITokenFiles(geminiDir, access, refresh, expiry); err != nil {
+		return err
+	}
+
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() {
+		ticker := time.NewTicker(1 * time.Minute)
+		defer ticker.Stop()
+		lastSync := time.Now()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+				mu.Lock()
+				needRefresh := tokenExpiredWithin(5 * time.Minute)
+				mu.Unlock()
+				if needRefresh {
+					if _, err := ensureTokenWithMargin(5 * time.Minute); err != nil {
+						continue
+					}
+					a, r, e := snapshotCreds()
+					if err := syncCLITokenFiles(geminiDir, a, r, e); err == nil {
+						lastSync = time.Now()
+					}
+					continue
+				}
+				if time.Since(lastSync) >= 15*time.Minute {
+					a, r, e := snapshotCreds()
+					if err := syncCLITokenFiles(geminiDir, a, r, e); err == nil {
+						lastSync = time.Now()
+					}
+				}
+			}
+		}
+	}()
+
+	cmd := exec.Command(agy, cmdArgs...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGTERM}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	return waitProcess(cmd, true)
+}
+
+func cmdHub(args []string) error {
 	agy, port, extra, err := parseRunArgs(args)
 	if err != nil {
+		return err
+	}
+	if err := ensureLoggedIn(); err != nil {
 		return err
 	}
 
@@ -514,28 +721,7 @@ func cmdRun(args []string) error {
 	io.WriteString(stdin, bridgeToken+"\n")
 	stdin.Close()
 
-	sig := make(chan os.Signal, 1)
-	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
-	defer signal.Stop(sig)
-
-	done := make(chan error, 1)
-	go func() {
-		done <- cmd.Wait()
-	}()
-
-	select {
-	case err := <-done:
-		return err
-	case <-sig:
-		_ = cmd.Process.Signal(syscall.SIGTERM)
-		select {
-		case err := <-done:
-			return err
-		case <-time.After(2 * time.Second):
-			_ = cmd.Process.Kill()
-			return <-done
-		}
-	}
+	return waitProcess(cmd, false)
 }
 
 func randB64(n int) string {
@@ -570,8 +756,10 @@ func main() {
 		if err == nil {
 			fmt.Println(t)
 		}
+	case "hub":
+		err = cmdHub(rest)
 	default:
-		err = cmdRun(rest)
+		err = cmdCLI(rest)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
