@@ -244,3 +244,27 @@ Endpoint：授权 `https://accounts.google.com/o/oauth2/auth`，换票 `https://
 ### 4. 当前结论
 
 HostBridge 链路已完全可复刻；缺的是 Desktop 机密客户端的 `client_secret`（或其运行时获取方式）。下一步围绕 `webcredential/scopedCredentialExchange`、Argo `credential_data.proto` / `signin_cookie_data.proto` 的字段与主程序内的请求构造代码继续还原，目标是不依赖 secret 直接完成账号登录与供票。
+
+## 十、Linux 侧实现：agy-gemini 包装器（已可用）
+
+`agy-gemini/` 是一个零依赖 Go 程序（stdlib only），实现宿主侧 HostBridgeService 并拉起 `agy --hub`：
+
+```bash
+cd agy-gemini && go build -o agy-gemini .
+./agy-gemini login                  # PKCE + loopback，需要 config 里的 client_secret
+./agy-gemini run -- --gemini_dir=~/.gemini/antigravity-cli
+```
+
+- 配置：`~/.config/agy-gemini/config.json`（0600），字段 `client_id`、`client_secret`、`refresh_token`、`access_token`、`expiry`、`scopes`。
+- `run` 生成随机 bearer token，监听 127.0.0.1 随机端口，按 `ConnectRPC` 返回
+  `application/proto` 编码的 `GetOAuthTokenResponse`（`access_token=1`、`token_type=2`、`refresh_token=3`、`expiry=4{seconds}`、`is_gcp_tos=6`），并校验 `Authorization: Bearer <token>`。
+- 启动参数与桌面端一致：`--hub --host_bridge_url=http://127.0.0.1:<port> --read_host_bridge_token_from_stdin --use_host_auth=true`，环境 `AGY_ENABLE_HUB=1`，token 通过 stdin 单行写入。
+- 实测：agy 启动即调用两次 `GetOAuthToken`，接受该响应并进入 hub 模式（`Server version: 2.35.1 / CLI version: 1.5.17`）。链路无需 pty，print/交互模式均不会 attach。
+
+### 仍未打通的一环
+
+`gemini` scope 只在 Desktop client（`839509190550-l232...`）注册；Antigravity / Gemini CLI 的 client 请求该 scope 均被 `restricted_client` 拒绝。而 Desktop client 换票强制要求 `client_secret`（真实授权码 + DPoP 亦被拒），该 secret 既不在 `Gemini.app` 包内（全包仅 `Helpers/agy` 含三个 Antigravity secret），也不在 Windows 版内，且客户端配置构造函数只写入 `client_id`、17 个 scope 与 `enable_fst/enable_cookie_exchange/enable_dpop_for_new_tokens` 三个开关。
+
+`webcredential/scopedCredentialExchange` 探针结论：无 Cookie 时报 `No FST tokens provided.`；带任意 Google 会话 Cookie 时报 `FST token is empty.`；把 `refresh_token` 填成 `__Secure-1PSIDTS`、`SID`、`__Secure-1PSID` 等任一 Cookie 值均为 `server_error`。即该接口需要一种由官方客户端生成/持有的 FST 令牌，不能直接用浏览器 Cookie 复刻。
+
+因此包装器只差一份有效凭据：拿到 Desktop client 的 `client_secret`（或一份该 client 的 refresh token）后，`login`/`run` 即可直接工作。
