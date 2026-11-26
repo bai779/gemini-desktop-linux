@@ -25,7 +25,9 @@
 
 | 路径 | 说明 |
 | :--- | :--- |
-| `agy-gemini/main.go` | 包装器实现（`login` / `token` / `run`） |
+| `agy-gemini/main.go` | 包装器实现（`login` / `cli` / `hub` / `token` / `cookies`，内嵌 `assets/`） |
+| `agy-gemini/main_test.go` | 单元测试（密钥还原、协议编码、参数解析、内嵌资源与状态预置） |
+| `agy-gemini/assets/` | 从 `Gemini.app` 提取并 `//go:embed` 打包的 `auth_completion.html`、`sparkle.svg` 与 `antigravity_state.pbtxt` |
 | `agy-gemini/go.mod` | module `agy-gemini`，go 1.27，无第三方依赖 |
 | `docs/gemini-desktop-linux-research.md` | 逆向总结（第八节 HostBridge、第九节 Argo、第十节实现） |
 | `.tmp/agy-linux.strings` | `/usr/bin/agy` 的 `strings -n 8` 结果 |
@@ -214,8 +216,11 @@ Chrome cookie 解密（用于探针）：`~/.config/google-chrome/Default/Cookie
 ```bash
 cd agy-gemini && go build -o agy-gemini .
 
-# 登录：Desktop client 允许 127.0.0.1 loopback，自动本地收 code 并换票
+# 登录：与 Gemini Desktop 一致的完整 19-scope FST 登录（含 scopedCredentialExchange）
 ./agy-gemini login
+
+# 单独刷新/查看登录 Cookie（脱敏摘要）
+./agy-gemini cookies
 
 # 如需手工切换回其他 client / scope，可通过命令行参数或环境变量覆盖
 ./agy-gemini login --client-id <id> --client-secret <secret> --redirect https://antigravity.google/oauth-callback
@@ -225,26 +230,32 @@ cd agy-gemini && go build -o agy-gemini .
 ./agy-gemini -p "hi"
 ./agy-gemini models
 
-# 启动 agy --hub WebUI（HostBridge 宿主模式，保留供需要 WebUI 时使用）
+# 启动 agy --hub WebUI（HostBridge 宿主模式，预置内嵌 antigravity_state.pbtxt 与完整参数）
 ./agy-gemini hub --hub-port 4401
 ```
 
-- 配置：`~/.config/agy-gemini/config.json`（0600），字段 `client_id`、`client_secret`、`refresh_token`、`access_token`、`expiry`、`scopes`。
-- 默认使用 Gemini Desktop 主登录 client：`839509190550-l232s7lupkp6f57818eshd7u4sl4920h.apps.googleusercontent.com` + `XOR 0x5a` 解码的静态 `client_secret` + scope
-  `openid userinfo.email userinfo.profile gemini cloud-platform cclog aicode experimentsandconfigs`，token 端点 `https://www.googleapis.com/oauth2/v4/token`（与 `Gemini.app` 一致）；支持 `AGY_GEMINI_CLIENT_ID` / `AGY_GEMINI_CLIENT_SECRET` 环境变量覆盖。
-- `login`：PKCE(S256)；默认 `--redirect http://127.0.0.1/callback` 启动本地 loopback HTTP 服务器并校验随机 `state` 后换票；非 loopback 地址时退回打印 URL + 粘贴回调（`--code`）。
+- 配置：`~/.config/agy-gemini/config.json`（0600），字段 `client_id`、`client_secret`、`refresh_token`、`access_token`、`expiry`、`scopes`、`email`、`gaia_id`、`hosted_domain`、`granted_scopes`、`is_fst`、`signin_cookies`、`signin_cookies_expiry`。
+- 默认使用与 `Gemini.app` 完全一致的 Argo OAuth 配置：
+  - `client_id`：`839509190550-l232s7lupkp6f57818eshd7u4sl4920h.apps.googleusercontent.com` + `XOR 0x5a` 解码的静态 `client_secret`；
+  - 完整 19 个 scope（`JANOAuthConfigHelper` 原顺序 18 个 scope + `auth_code_provider_localhost.cc` 在 `enable_fst=true` 时追加的 `https://www.googleapis.com/auth/flexible-api`）；
+  - 端点：`https://accounts.google.com/o/oauth2/auth`、`https://www.googleapis.com/oauth2/v4/token`、`https://accounts.google.com/webcredential/scopedCredentialExchange`；支持 `AGY_GEMINI_CLIENT_ID` / `AGY_GEMINI_CLIENT_SECRET` 环境变量覆盖。
+- `//go:embed` 内嵌资源（[assets/](file:///home/xxnuo/projects/gemini-desktop-linux/agy-gemini/assets/)）：
+  - `auth_completion.html`（2547 B）与 `sparkle.svg`（11775 B）：提取自 `Gemini` 主程序偏移 `0xd9f5e20` 与 `0xd9f6815`，用于 loopback 登录完成页渲染；
+  - `antigravity_state.pbtxt`：`agent_onboarding_completed: AGENT_ONBOARDING_STATE_COMPLETED`，在目标状态文件不存在时自动预置。
+- `login`：PKCE(S256)；默认 `--redirect http://127.0.0.1`（对齐 `oauth_http_server.cc` 根路径回调）并校验随机 `state`，支持 `--hl`、`--login-hint`、`--no-cookie-exchange`；换票后解码 `id_token` 并向 `scopedCredentialExchange` 交换登录 Cookie（去掉 `)]}'` 前缀后落盘）。
 - `token`：打印当前 access token（必要时刷新）。
+- `cookies`：调用 `scopedCredentialExchange` 刷新并打印脱敏摘要（`is_fst`、cookie 数量与域名、过期时间）。
 - `cli`（默认，含 `run` 别名）：走原生 `cliFileTokenStorage` 文件凭据回退通道直接拉起交互 `agy` CLI（TUI / `-p` / 子命令）：
   - 未登录时自动先执行 `login`；
   - 若未显式传入 `--gemini_dir`，默认使用 `~/.config/agy-gemini/gemini`（隔离用户原有 `~/.gemini`）；
-  - 创建/刷新 `<geminiDir>/antigravity-cli/cache/antigravity-keyring-unavailable`（mtime 1 小时内 `agy` 自动跳过系统 keyring），并原子写入 `<geminiDir>/antigravity-cli/antigravity-oauth-token`（`0600`，`{"token":{...},"auth_method":"consumer"}`）；
+  - 预置 `<geminiDir>/antigravity-cli/antigravity_state.pbtxt`，创建/刷新 `<geminiDir>/antigravity-cli/cache/antigravity-keyring-unavailable`（mtime 1 小时内 `agy` 自动跳过系统 keyring），并原子写入 `<geminiDir>/antigravity-cli/antigravity-oauth-token`（`0600`，`{"token":{...},"auth_method":"consumer","id_token_email":...}`）；
   - 后台 goroutine 定时续刷新 token 与标记文件 mtime，透传标准输入输出并忽略父进程 `SIGINT`（避免误杀 `agy` TUI），设置 `Pdeathsig: syscall.SIGTERM`。
-- `hub`：随机 bearer token，127.0.0.1 随机端口，按 ConnectRPC 返回 `application/proto`；透传未知 CLI 参数（如 `--hub-port 4401`）给 `agy --hub`，设置 `Pdeathsig: syscall.SIGTERM` 避免父进程退出后留下孤儿进程。
+- `hub`：随机 bearer token，127.0.0.1 随机端口，按 ConnectRPC 返回 `application/proto`；对齐 `JetskiServerManager.swift`，启动前预置 `<geminiDir>/antigravity/antigravity_state.pbtxt`，并传入 `--hub --use_host_auth --host_bridge_url=http://127.0.0.1:<port> --read_host_bridge_token_from_stdin --app_data_dir=antigravity --gemini_dir=<dir>` + `AGY_ENABLE_HUB=1`，透传未知 CLI 参数（如 `--hub-port 4401`），设置 `Pdeathsig: syscall.SIGTERM`。
 
 已验证：
-- Desktop client 真实 loopback 登录、`tokeninfo` 获批全套 scope、`loadCodeAssist` 返回 `200`（`allowedTiers: standard-tier`）。
-- 原生 CLI 模式（`./agy-gemini --gemini_dir=... models` 列出 27 个模型且 exit 0；`./agy-gemini --gemini_dir=... --model gemini-3.8-flash-low -p "Reply with ONLY the word OK"` 输出 `OK` 且 exit 0）。
-- Hub 模式（`./agy-gemini hub --hub-port 4401` 接受 `GetOAuthToken` 进入 hub，退出后端口自动释放）。
+- Desktop client 真实 loopback 登录、`tokeninfo` 获批 scope、`loadCodeAssist` 返回 `200`（`allowedTiers: standard-tier`）；19-scope 授权 URL 返回 `302` 进入 Google 登录页；未带 `flexible-api` 的旧 refresh token 调 `scopedCredentialExchange` 实测返回 `400 Token is not an FST`（确认需重新 `./agy-gemini login` 升级为 19-scope FST 凭据）。
+- 原生 CLI 模式（`./agy-gemini --gemini_dir=... models` 列出 27 个模型且 exit 0，预置 `antigravity_state.pbtxt`；`./agy-gemini --gemini_dir=... --model gemini-3.8-flash-low -p "Reply with ONLY the word OK"` 输出 `OK` 且 exit 0）。
+- Hub 模式（`./agy-gemini hub --hub-port 4401 --gemini_dir=...` 预置 `antigravity/antigravity_state.pbtxt`、接受 `GetOAuthToken` 并启动 `localhost:4401`，`SIGTERM` 退出后端口自动释放）。
 
 ---
 

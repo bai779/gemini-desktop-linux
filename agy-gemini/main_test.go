@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -89,6 +90,13 @@ func TestParseGlobalArgs(t *testing.T) {
 			wantSub: "token",
 			want:    []string{},
 		},
+		{
+			name:    "cookies subcommand",
+			args:    []string{"cookies"},
+			wantCfg: "/def.json",
+			wantSub: "cookies",
+			want:    []string{},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -157,13 +165,22 @@ func TestExtractGeminiDir(t *testing.T) {
 
 func TestSyncCLITokenFiles(t *testing.T) {
 	dir := t.TempDir()
-	if err := syncCLITokenFiles(dir, "acc-1", "ref-1", 1700000000); err != nil {
+	if err := syncCLITokenFiles(dir, "acc-1", "ref-1", 1700000000, "u@example.com"); err != nil {
 		t.Fatalf("syncCLITokenFiles failed: %v", err)
 	}
 
 	marker := filepath.Join(dir, "antigravity-cli", "cache", "antigravity-keyring-unavailable")
 	if _, err := os.Stat(marker); err != nil {
 		t.Fatalf("expected keyring marker at %s: %v", marker, err)
+	}
+
+	statePath := filepath.Join(dir, "antigravity-cli", "antigravity_state.pbtxt")
+	stateRaw, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatalf("expected seeded state file at %s: %v", statePath, err)
+	}
+	if !bytes.Contains(stateRaw, []byte("AGENT_ONBOARDING_STATE_COMPLETED")) {
+		t.Fatalf("unexpected state file content: %q", string(stateRaw))
 	}
 
 	tokPath := filepath.Join(dir, "antigravity-cli", "antigravity-oauth-token")
@@ -186,12 +203,80 @@ func TestSyncCLITokenFiles(t *testing.T) {
 			RefreshToken string `json:"refresh_token"`
 			Expiry       string `json:"expiry"`
 		} `json:"token"`
-		AuthMethod string `json:"auth_method"`
+		AuthMethod   string `json:"auth_method"`
+		IDTokenEmail string `json:"id_token_email"`
 	}
 	if err := json.Unmarshal(raw, &got); err != nil {
 		t.Fatalf("unmarshal token file: %v", err)
 	}
-	if got.AuthMethod != "consumer" || got.Token.AccessToken != "acc-1" || got.Token.RefreshToken != "ref-1" || got.Token.TokenType != "Bearer" || got.Token.Expiry != "2023-11-14T22:13:20Z" {
+	if got.AuthMethod != "consumer" || got.IDTokenEmail != "u@example.com" || got.Token.AccessToken != "acc-1" || got.Token.RefreshToken != "ref-1" || got.Token.TokenType != "Bearer" || got.Token.Expiry != "2023-11-14T22:13:20Z" {
 		t.Fatalf("unexpected token json: %+v", got)
+	}
+}
+
+func TestEmbeddedAssets(t *testing.T) {
+	if !bytes.Contains(antigravityStatePbtxt, []byte("AGENT_ONBOARDING_STATE_COMPLETED")) {
+		t.Fatalf("unexpected embedded antigravity_state.pbtxt: %q", string(antigravityStatePbtxt))
+	}
+	if !strings.Contains(authCompletionHTML, "{{SPARKLE}}") || !strings.Contains(authCompletionHTML, "{{TITLE}}") {
+		t.Fatalf("unexpected embedded auth_completion.html")
+	}
+	if !strings.Contains(sparkleSVG, "<svg") {
+		t.Fatalf("unexpected embedded sparkle.svg")
+	}
+}
+
+func TestRenderCompletionPage(t *testing.T) {
+	page := renderCompletionPage(true, "You're signed in", "Close this tab.")
+	for _, ph := range []string{"{{SPARKLE}}", "{{TITLE}}", "{{MESSAGE}}", "{{RETURN_URL}}", "{{BUTTON_LABEL}}", "{{SCRIPT}}"} {
+		if strings.Contains(page, ph) {
+			t.Fatalf("placeholder %s was not replaced", ph)
+		}
+	}
+	if !strings.Contains(page, "<svg") || !strings.Contains(page, "You&#39;re signed in") {
+		t.Fatalf("rendered page missing expected content")
+	}
+}
+
+func TestDefaultScopesCount(t *testing.T) {
+	fields := strings.Fields(defaultScopes)
+	if len(fields) != 19 {
+		t.Fatalf("expected 19 scopes, got %d: %v", len(fields), fields)
+	}
+	joined := " " + defaultScopes + " "
+	for _, want := range []string{"https://www.googleapis.com/auth/gemini", "https://www.googleapis.com/auth/aicode", "https://www.googleapis.com/auth/flexible-api"} {
+		if !strings.Contains(joined, " "+want+" ") {
+			t.Fatalf("missing scope %s", want)
+		}
+	}
+}
+
+func TestDecodeIDTokenClaimsAndStripXSSI(t *testing.T) {
+	pay := base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"123","email":"a@b.com","hd":"b.com"}`))
+	sub, email, hd := decodeIDTokenClaims("hdr." + pay + ".sig")
+	if sub != "123" || email != "a@b.com" || hd != "b.com" {
+		t.Fatalf("got (%q, %q, %q)", sub, email, hd)
+	}
+
+	stripped := stripXSSIPrefix([]byte(")]}'\n{\"ok\":true}"))
+	if string(stripped) != `{"ok":true}` {
+		t.Fatalf("unexpected stripped output: %q", string(stripped))
+	}
+}
+
+func TestSeedOnboardingState(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "antigravity", "antigravity_state.pbtxt")
+	if err := seedOnboardingState(p); err != nil {
+		t.Fatalf("seedOnboardingState failed: %v", err)
+	}
+	if err := os.WriteFile(p, []byte("custom\n"), 0o600); err != nil {
+		t.Fatalf("write custom: %v", err)
+	}
+	if err := seedOnboardingState(p); err != nil {
+		t.Fatalf("second seedOnboardingState failed: %v", err)
+	}
+	got, _ := os.ReadFile(p)
+	if string(got) != "custom\n" {
+		t.Fatalf("existing state file was overwritten: %q", string(got))
 	}
 }

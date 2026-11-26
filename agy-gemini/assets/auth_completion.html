@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>{{TITLE}}</title>
+<style>
+:root {
+  --surface: #faf9f9;
+  --surface-bright: #ffffff;
+  --on-surface: #000000;
+  --on-surface-variant: rgba(0, 0, 0, 0.55);
+  --accent: #9dd2ff;
+  --on-accent: #000000;
+  --link: #0b57d0;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --surface: #131313;
+    --surface-bright: #1f1f1f;
+    --on-surface: #e6e6e6;
+    --on-surface-variant: rgba(255, 255, 255, 0.55);
+    --link: #4fa0ff;
+  }
+}
+html, body { height: 100%; margin: 0; }
+body {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--surface);
+  color: var(--on-surface);
+  font-family: "Google Sans Flex", "Google Sans Text", "Google Sans",
+      -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial,
+      sans-serif;
+}
+main {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 24px;
+  width: min(410px, calc(100% - 32px));
+  padding: 24px 0;
+  border-radius: 24px;
+  background: var(--surface-bright);
+  text-align: center;
+}
+.content {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+  width: 100%;
+  padding: 0 24px;
+}
+.sparkle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+}
+h1 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 470;
+  line-height: 24px;
+  font-variation-settings: "wdth" 94, "ROND" 20;
+}
+p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 17px;
+  font-variation-settings: "wdth" 92, "ROND" 0;
+}
+.details { color: var(--on-surface-variant); }
+/* Underlined so the link doesn't rely on color alone. */
+.details a { color: var(--link); text-decoration: underline; }
+a.button {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 48px;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 15px;
+  line-height: 20px;
+  text-decoration: none;
+  font-variation-settings: "wdth" 92, "ROND" 0;
+}
+a.button:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+</style>
+</head>
+<body>
+<main>
+<div class="content">
+<div class="sparkle">{{SPARKLE}}</div>
+<h1>{{TITLE}}</h1>
+{{MESSAGE}}
+</div>
+<a class="button" id="open" href="{{RETURN_URL}}">{{BUTTON_LABEL}}</a>
+</main>
+{{SCRIPT}}
+</body>
+</html>

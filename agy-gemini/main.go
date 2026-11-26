@@ -3,13 +3,16 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
+	_ "embed"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"html"
 	"io"
 	"net"
 	"net/http"
@@ -18,6 +21,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,18 +29,42 @@ import (
 	"time"
 )
 
+//go:embed assets/antigravity_state.pbtxt
+var antigravityStatePbtxt []byte
+
+//go:embed assets/auth_completion.html
+var authCompletionHTML string
+
+//go:embed assets/sparkle.svg
+var sparkleSVG string
+
 const (
-	authEndpoint  = "https://accounts.google.com/o/oauth2/auth"
-	tokenEndpoint = "https://www.googleapis.com/oauth2/v4/token"
-	redirectPath  = "/callback"
+	authEndpoint           = "https://accounts.google.com/o/oauth2/auth"
+	tokenEndpoint          = "https://www.googleapis.com/oauth2/v4/token"
+	cookieExchangeEndpoint = "https://accounts.google.com/webcredential/scopedCredentialExchange"
+	redirectPath           = "/"
 	// Gemini Desktop 主登录 OAuth client（secret 从 Gemini.app 静态还原，见 docs/agy-gemini-devlog.md）。
 	defClientID   = "839509190550-l232s7lupkp6f57818eshd7u4sl4920h.apps.googleusercontent.com"
-	defRedirect   = "http://127.0.0.1/callback"
+	defRedirect   = "http://127.0.0.1"
 	defaultScopes = "openid " +
-		"https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile " +
-		"https://www.googleapis.com/auth/gemini https://www.googleapis.com/auth/cloud-platform " +
-		"https://www.googleapis.com/auth/cclog https://www.googleapis.com/auth/aicode " +
-		"https://www.googleapis.com/auth/experimentsandconfigs"
+		"https://www.googleapis.com/auth/userinfo.email " +
+		"https://www.googleapis.com/auth/userinfo.profile " +
+		"https://www.googleapis.com/auth/assistant " +
+		"https://www.googleapis.com/auth/client_channel " +
+		"https://www.googleapis.com/auth/gemini " +
+		"https://www.googleapis.com/auth/calendar " +
+		"https://www.googleapis.com/auth/drive " +
+		"https://www.googleapis.com/auth/photos.image.readonly " +
+		"https://www.googleapis.com/auth/photospicker.mediaitems.readonly " +
+		"https://www.googleapis.com/auth/oauth_integrations " +
+		"https://www.googleapis.com/auth/experimentsandconfigs " +
+		"https://www.googleapis.com/auth/cclog " +
+		"https://www.googleapis.com/auth/supportcontent " +
+		"https://www.googleapis.com/auth/mobile_user_preferences " +
+		"https://www.googleapis.com/auth/notifications " +
+		"https://www.googleapis.com/auth/cloud-platform " +
+		"https://www.googleapis.com/auth/aicode " +
+		"https://www.googleapis.com/auth/flexible-api"
 )
 
 var desktopSecretEnc = []byte{
@@ -58,12 +86,19 @@ func defaultClientSecret() string {
 }
 
 type Config struct {
-	ClientID     string `json:"client_id"`
-	ClientSecret string `json:"client_secret"`
-	RefreshToken string `json:"refresh_token"`
-	AccessToken  string `json:"access_token"`
-	Expiry       int64  `json:"expiry"` // unix 秒
-	Scopes       string `json:"scopes,omitempty"`
+	ClientID            string          `json:"client_id"`
+	ClientSecret        string          `json:"client_secret"`
+	RefreshToken        string          `json:"refresh_token"`
+	AccessToken         string          `json:"access_token"`
+	Expiry              int64           `json:"expiry"` // unix 秒
+	Scopes              string          `json:"scopes,omitempty"`
+	Email               string          `json:"email,omitempty"`
+	GaiaID              string          `json:"gaia_id,omitempty"`
+	HostedDomain        string          `json:"hosted_domain,omitempty"`
+	GrantedScopes       string          `json:"granted_scopes,omitempty"`
+	IsFST               bool            `json:"is_fst,omitempty"`
+	SigninCookies       json.RawMessage `json:"signin_cookies,omitempty"`
+	SigninCookiesExpiry int64           `json:"signin_cookies_expiry,omitempty"`
 }
 
 var (
@@ -245,7 +280,7 @@ func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // ---- 子命令 ----
 
-func buildAuthURL(redir, verifier, state string) string {
+func buildAuthURL(redir, verifier, state, hl, loginHint string) string {
 	q := url.Values{
 		"client_id":             {conf.ClientID},
 		"redirect_uri":          {redir},
@@ -259,7 +294,37 @@ func buildAuthURL(redir, verifier, state string) string {
 	if state != "" {
 		q.Set("state", state)
 	}
+	if hl != "" {
+		q.Set("hl", hl)
+	}
+	if loginHint != "" {
+		q.Set("login_hint", loginHint)
+	}
 	return authEndpoint + "?" + q.Encode()
+}
+
+func renderCompletionPage(ok bool, title, message string) string {
+	msgHTML := ""
+	if message != "" {
+		msgHTML = `<p class="details">` + html.EscapeString(message) + `</p>`
+	}
+	btnLabel := "Close"
+	if ok {
+		btnLabel = "Done"
+	}
+	script := `<script>document.getElementById('open').addEventListener('click',function(e){e.preventDefault();window.close();});</script>`
+	if ok {
+		script = `<script>document.getElementById('open').addEventListener('click',function(e){e.preventDefault();window.close();});setTimeout(function(){window.close();},1500);</script>`
+	}
+	r := strings.NewReplacer(
+		"{{SPARKLE}}", sparkleSVG,
+		"{{TITLE}}", html.EscapeString(title),
+		"{{MESSAGE}}", msgHTML,
+		"{{RETURN_URL}}", "#",
+		"{{BUTTON_LABEL}}", html.EscapeString(btnLabel),
+		"{{SCRIPT}}", script,
+	)
+	return r.Replace(authCompletionHTML)
 }
 
 func cmdLogin(args []string) error {
@@ -268,12 +333,17 @@ func cmdLogin(args []string) error {
 	noOpen := fs.Bool("no-open", false, "只打印 URL，不自动打开浏览器")
 	redirect := fs.String("redirect", defRedirect, "回调地址；loopback 地址走本地服务器，否则手工粘贴")
 	code := fs.String("code", "", "授权后粘贴的 code 或完整回调 URL")
-	scopes := fs.String("scopes", "", "覆盖 scope（空则用配置）")
+	scopes := fs.String("scopes", "", "覆盖 scope（空则用完整 19-scope 默认值）")
 	clientID := fs.String("client-id", "", "覆盖 OAuth client_id")
 	clientSecret := fs.String("client-secret", "", "覆盖 OAuth client_secret")
+	hl := fs.String("hl", "", "Google 授权页语言代码（可选）")
+	loginHint := fs.String("login-hint", "", "预设登录邮箱提示（可选）")
+	noCookieExchange := fs.Bool("no-cookie-exchange", false, "跳过 scopedCredentialExchange")
 	fs.Parse(args)
 	if *scopes != "" {
 		conf.Scopes = *scopes
+	} else {
+		conf.Scopes = defaultScopes
 	}
 	if *clientID != "" {
 		conf.ClientID = *clientID
@@ -283,17 +353,20 @@ func cmdLogin(args []string) error {
 	}
 
 	verifier := randB64(32)
+	cookieEx := !*noCookieExchange
 
 	redir := *redirect
 	if strings.HasPrefix(redir, "http://127.0.0.1") {
 		listenPort := fmt.Sprintf("%d", *port)
 		cbPath := redirectPath
+		explicitPath := ""
 		if u, err := url.Parse(redir); err == nil {
 			if *port == 0 && u.Port() != "" {
 				listenPort = u.Port()
 			}
 			if u.Path != "" {
 				cbPath = u.Path
+				explicitPath = u.Path
 			}
 		}
 		ln, err := net.Listen("tcp", "127.0.0.1:"+listenPort)
@@ -301,22 +374,22 @@ func cmdLogin(args []string) error {
 			return err
 		}
 		defer ln.Close()
-		redir = fmt.Sprintf("http://%s%s", ln.Addr().String(), cbPath)
-		return loginLoopback(ln, cbPath, redir, verifier, *noOpen)
+		redir = fmt.Sprintf("http://%s%s", ln.Addr().String(), explicitPath)
+		return loginLoopback(ln, cbPath, redir, verifier, *hl, *loginHint, *noOpen, cookieEx)
 	}
-	return loginPaste(redir, verifier, *noOpen, *code)
+	return loginPaste(redir, verifier, *hl, *loginHint, *noOpen, *code, cookieEx)
 }
 
 // loginPaste 用于应用型 redirect（无法本地接收），由用户粘贴回调 URL 或 code。
 // 首次调用只打印 URL 并把 verifier 存盘，带 --code 再次调用即可完成换票。
-func loginPaste(redir, verifier string, noOpen bool, code string) error {
+func loginPaste(redir, verifier, hl, loginHint string, noOpen bool, code string, cookieEx bool) error {
 	if code == "" {
 		var st struct{ Verifier, Redirect string }
 		if b, err := os.ReadFile(path + ".pending"); err == nil && json.Unmarshal(b, &st) == nil && st.Verifier != "" {
 			verifier = st.Verifier
 		}
 	}
-	authURL := buildAuthURL(redir, verifier, "")
+	authURL := buildAuthURL(redir, verifier, "", hl, loginHint)
 	fmt.Println(authURL)
 	if code == "" {
 		b, _ := json.Marshal(struct{ Verifier, Redirect string }{verifier, redir})
@@ -339,7 +412,7 @@ func loginPaste(redir, verifier string, noOpen bool, code string) error {
 	if code == "" {
 		return errors.New("没有收到 code")
 	}
-	if err := exchangeCode(code, redir, verifier); err != nil {
+	if err := exchangeCode(code, redir, verifier, cookieEx); err != nil {
 		return err
 	}
 	_ = os.Remove(path + ".pending")
@@ -351,9 +424,9 @@ func challengeOf(verifier string) string {
 	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
-func loginLoopback(ln net.Listener, cbPath, redir, verifier string, noOpen bool) error {
+func loginLoopback(ln net.Listener, cbPath, redir, verifier, hl, loginHint string, noOpen, cookieEx bool) error {
 	state := randB64(16)
-	authURL := buildAuthURL(redir, verifier, state)
+	authURL := buildAuthURL(redir, verifier, state, hl, loginHint)
 	fmt.Println(authURL)
 	if !noOpen {
 		_ = exec.Command("xdg-open", authURL).Start()
@@ -367,11 +440,18 @@ func loginLoopback(ln net.Listener, cbPath, redir, verifier string, noOpen bool)
 			return
 		}
 		if r.URL.Query().Get("state") != state {
-			http.Error(w, "invalid state", http.StatusBadRequest)
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(http.StatusBadRequest)
+			io.WriteString(w, renderCompletionPage(false, "Sign-in failed", "Authorization failed. Server did not provide correct value for state param."))
 			return
 		}
 		c, e := r.URL.Query().Get("code"), r.URL.Query().Get("error")
-		fmt.Fprintln(w, "login received, you can close this page.")
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		if e != "" {
+			io.WriteString(w, renderCompletionPage(false, "Sign-in failed", "Error was received: "+e))
+		} else {
+			io.WriteString(w, renderCompletionPage(true, "You're signed in", "You can close this tab and return to your terminal."))
+		}
 		ch <- result{c, e}
 	})}
 	defer srv.Close()
@@ -382,13 +462,111 @@ func loginLoopback(ln net.Listener, cbPath, redir, verifier string, noOpen bool)
 		if r.err != "" {
 			return errors.New("授权失败: " + r.err)
 		}
-		return exchangeCode(r.code, redir, verifier)
+		return exchangeCode(r.code, redir, verifier, cookieEx)
 	case <-time.After(5 * time.Minute):
 		return errors.New("等待授权超时")
 	}
 }
 
-func exchangeCode(code, redir, verifier string) error {
+func decodeIDTokenClaims(idToken string) (sub, email, hd string) {
+	parts := strings.Split(idToken, ".")
+	if len(parts) < 2 {
+		return "", "", ""
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return "", "", ""
+	}
+	var claims struct {
+		Sub   string `json:"sub"`
+		Email string `json:"email"`
+		HD    string `json:"hd"`
+	}
+	if json.Unmarshal(payload, &claims) != nil {
+		return "", "", ""
+	}
+	return claims.Sub, claims.Email, claims.HD
+}
+
+func stripXSSIPrefix(b []byte) []byte {
+	b = bytes.TrimSpace(b)
+	for _, pfx := range [][]byte{[]byte(")]}'\n"), []byte(")]}'\r\n"), []byte(")]}'")} {
+		if bytes.HasPrefix(b, pfx) {
+			return bytes.TrimSpace(b[len(pfx):])
+		}
+	}
+	return b
+}
+
+func exchangeSigninCookies() (int, []string, error) {
+	mu.Lock()
+	rt := conf.RefreshToken
+	mu.Unlock()
+	if rt == "" {
+		return 0, nil, errors.New("缺少 refresh_token，无法交换登录 cookie")
+	}
+
+	form := url.Values{"refresh_token": {rt}}
+	resp, err := http.PostForm(cookieExchangeEndpoint, form)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != 200 {
+		return 0, nil, fmt.Errorf("cookie 交换失败 %d: %s", resp.StatusCode, strings.TrimSpace(string(stripXSSIPrefix(body))))
+	}
+
+	clean := stripXSSIPrefix(body)
+	var cr struct {
+		Cookies []struct {
+			Domain string `json:"domain"`
+		} `json:"cookies"`
+		ExpMs     json.Number `json:"signin_cookies_expiration_time_ms"`
+		ExpiresIn int64       `json:"expires_in"`
+	}
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(clean, &top); err != nil {
+		return 0, nil, fmt.Errorf("解析 cookie 响应失败: %w", err)
+	}
+	_ = json.Unmarshal(clean, &cr)
+
+	domainSet := map[string]struct{}{}
+	for _, ck := range cr.Cookies {
+		if ck.Domain != "" {
+			domainSet[ck.Domain] = struct{}{}
+		}
+	}
+	domains := make([]string, 0, len(domainSet))
+	for d := range domainSet {
+		domains = append(domains, d)
+	}
+	sort.Strings(domains)
+
+	var expUnix int64
+	if ms, err := cr.ExpMs.Int64(); err == nil && ms > 0 {
+		expUnix = ms / 1000
+	} else if cr.ExpiresIn > 0 {
+		expUnix = time.Now().Unix() + cr.ExpiresIn
+	}
+
+	mu.Lock()
+	conf.IsFST = true
+	if rawCookies, ok := top["cookies"]; ok {
+		conf.SigninCookies = rawCookies
+	}
+	if expUnix > 0 {
+		conf.SigninCookiesExpiry = expUnix
+	}
+	mu.Unlock()
+
+	if err := saveConfig(); err != nil {
+		return 0, nil, err
+	}
+	return len(cr.Cookies), domains, nil
+}
+
+func exchangeCode(code, redir, verifier string, cookieEx bool) error {
 	form := url.Values{
 		"grant_type":    {"authorization_code"},
 		"code":          {code},
@@ -410,15 +588,46 @@ func exchangeCode(code, redir, verifier string) error {
 		AccessToken  string `json:"access_token"`
 		ExpiresIn    int64  `json:"expires_in"`
 		RefreshToken string `json:"refresh_token"`
+		Scope        string `json:"scope"`
+		IDToken      string `json:"id_token"`
 	}
 	if err := json.Unmarshal(body, &tr); err != nil {
 		return err
 	}
-	conf.AccessToken, conf.Expiry, conf.RefreshToken = tr.AccessToken, time.Now().Unix()+tr.ExpiresIn, tr.RefreshToken
+	sub, email, hd := decodeIDTokenClaims(tr.IDToken)
+
+	mu.Lock()
+	conf.AccessToken = tr.AccessToken
+	conf.Expiry = time.Now().Unix() + tr.ExpiresIn
+	if tr.RefreshToken != "" {
+		conf.RefreshToken = tr.RefreshToken
+	}
+	if tr.Scope != "" {
+		conf.GrantedScopes = tr.Scope
+	}
+	if sub != "" {
+		conf.GaiaID = sub
+	}
+	if email != "" {
+		conf.Email = email
+	}
+	if hd != "" {
+		conf.HostedDomain = hd
+	}
+	mu.Unlock()
+
 	if err := saveConfig(); err != nil {
 		return err
 	}
 	fmt.Printf("已保存凭据到 %s\n", path)
+
+	if cookieEx && conf.RefreshToken != "" {
+		if n, domains, err := exchangeSigninCookies(); err != nil {
+			fmt.Fprintf(os.Stderr, "[argo] scopedCredentialExchange 跳过/失败: %v\n", err)
+		} else {
+			fmt.Printf("已交换登录 Cookie（%d 个，域名: %s）\n", n, strings.Join(domains, ","))
+		}
+	}
 	return nil
 }
 
@@ -455,7 +664,7 @@ func parseGlobalArgs(args []string, defCfg string) (cfg, sub string, rest []stri
 	sub = "cli"
 	if len(rest) > 0 {
 		switch rest[0] {
-		case "login", "cli", "hub", "token":
+		case "login", "cli", "hub", "token", "cookies":
 			sub, rest = rest[0], rest[1:]
 		case "run":
 			sub, rest = "cli", rest[1:]
@@ -511,10 +720,37 @@ func extractGeminiDir(args []string) (dir string, found bool) {
 	return dir, found
 }
 
-func syncCLITokenFiles(geminiDir, access, refresh string, expiry int64) error {
+func hasFlag(args []string, name string) bool {
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--" {
+			break
+		}
+		if _, _, ok, _ := matchFlagOpt(args, i, name); ok {
+			return true
+		}
+	}
+	return false
+}
+
+func seedOnboardingState(targetPath string) error {
+	if _, err := os.Stat(targetPath); err == nil {
+		return nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(targetPath), 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(targetPath, antigravityStatePbtxt, 0o600)
+}
+
+func syncCLITokenFiles(geminiDir, access, refresh string, expiry int64, email string) error {
 	cliDir := filepath.Join(geminiDir, "antigravity-cli")
 	cacheDir := filepath.Join(cliDir, "cache")
 	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
+		return err
+	}
+	if err := seedOnboardingState(filepath.Join(cliDir, "antigravity_state.pbtxt")); err != nil {
 		return err
 	}
 
@@ -536,13 +772,15 @@ func syncCLITokenFiles(geminiDir, access, refresh string, expiry int64) error {
 			RefreshToken string `json:"refresh_token"`
 			Expiry       string `json:"expiry"`
 		} `json:"token"`
-		AuthMethod string `json:"auth_method"`
+		AuthMethod   string `json:"auth_method"`
+		IDTokenEmail string `json:"id_token_email,omitempty"`
 	}
 	payload.Token.AccessToken = access
 	payload.Token.TokenType = "Bearer"
 	payload.Token.RefreshToken = refresh
 	payload.Token.Expiry = time.Unix(expiry, 0).UTC().Format(time.RFC3339)
 	payload.AuthMethod = "consumer"
+	payload.IDTokenEmail = email
 
 	data, err := json.Marshal(payload)
 	if err != nil {
@@ -603,10 +841,10 @@ func waitProcess(cmd *exec.Cmd, ignoreSIGINT bool) error {
 	}
 }
 
-func snapshotCreds() (access, refresh string, expiry int64) {
+func snapshotCreds() (access, refresh string, expiry int64, email string) {
 	mu.Lock()
 	defer mu.Unlock()
-	return conf.AccessToken, conf.RefreshToken, conf.Expiry
+	return conf.AccessToken, conf.RefreshToken, conf.Expiry, conf.Email
 }
 
 func cmdCLI(args []string) error {
@@ -629,8 +867,8 @@ func cmdCLI(args []string) error {
 	}
 	cmdArgs = append(cmdArgs, extra...)
 
-	access, refresh, expiry := snapshotCreds()
-	if err := syncCLITokenFiles(geminiDir, access, refresh, expiry); err != nil {
+	access, refresh, expiry, email := snapshotCreds()
+	if err := syncCLITokenFiles(geminiDir, access, refresh, expiry, email); err != nil {
 		return err
 	}
 
@@ -652,15 +890,15 @@ func cmdCLI(args []string) error {
 					if _, err := ensureTokenWithMargin(5 * time.Minute); err != nil {
 						continue
 					}
-					a, r, e := snapshotCreds()
-					if err := syncCLITokenFiles(geminiDir, a, r, e); err == nil {
+					a, r, e, em := snapshotCreds()
+					if err := syncCLITokenFiles(geminiDir, a, r, e, em); err == nil {
 						lastSync = time.Now()
 					}
 					continue
 				}
 				if time.Since(lastSync) >= 15*time.Minute {
-					a, r, e := snapshotCreds()
-					if err := syncCLITokenFiles(geminiDir, a, r, e); err == nil {
+					a, r, e, em := snapshotCreds()
+					if err := syncCLITokenFiles(geminiDir, a, r, e, em); err == nil {
 						lastSync = time.Now()
 					}
 				}
@@ -690,6 +928,14 @@ func cmdHub(args []string) error {
 		return err
 	}
 
+	geminiDir, hasDir := extractGeminiDir(extra)
+	if !hasDir {
+		geminiDir = filepath.Join(filepath.Dir(path), "gemini")
+	}
+	if err := seedOnboardingState(filepath.Join(geminiDir, "antigravity", "antigravity_state.pbtxt")); err != nil {
+		return err
+	}
+
 	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
 	if err != nil {
 		return err
@@ -701,9 +947,15 @@ func cmdHub(args []string) error {
 
 	cmdArgs := []string{
 		"--hub",
+		"--use_host_auth",
 		"--host_bridge_url=http://" + ln.Addr().String(),
 		"--read_host_bridge_token_from_stdin",
-		"--use_host_auth=true",
+	}
+	if !hasFlag(extra, "app_data_dir") {
+		cmdArgs = append(cmdArgs, "--app_data_dir=antigravity")
+	}
+	if !hasDir {
+		cmdArgs = append(cmdArgs, "--gemini_dir="+geminiDir)
 	}
 	cmdArgs = append(cmdArgs, extra...)
 
@@ -722,6 +974,26 @@ func cmdHub(args []string) error {
 	stdin.Close()
 
 	return waitProcess(cmd, false)
+}
+
+func cmdCookies() error {
+	if err := ensureLoggedIn(); err != nil {
+		return err
+	}
+	n, domains, err := exchangeSigninCookies()
+	if err != nil {
+		return err
+	}
+	mu.Lock()
+	exp := conf.SigninCookiesExpiry
+	fst := conf.IsFST
+	mu.Unlock()
+	expStr := ""
+	if exp > 0 {
+		expStr = time.Unix(exp, 0).UTC().Format(time.RFC3339)
+	}
+	fmt.Printf("is_fst=%v cookies=%d domains=%v expiry=%s\n", fst, n, domains, expStr)
+	return nil
 }
 
 func randB64(n int) string {
@@ -756,6 +1028,8 @@ func main() {
 		if err == nil {
 			fmt.Println(t)
 		}
+	case "cookies":
+		err = cmdCookies()
 	case "hub":
 		err = cmdHub(rest)
 	default:
