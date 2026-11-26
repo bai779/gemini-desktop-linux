@@ -2,6 +2,7 @@
 package main
 
 import (
+	"bufio"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -27,6 +28,10 @@ const (
 	authEndpoint  = "https://accounts.google.com/o/oauth2/auth"
 	tokenEndpoint = "https://oauth2.googleapis.com/token"
 	redirectPath  = "/callback"
+	// agy 内置的 Antigravity client，支持 gemini/aicode/cloud-platform 三个 scope。
+	defClientID     = "1098991175725-mdu1oe5cbbe1ckggsebobh94toiap657.apps.googleusercontent.com"
+	defClientSecret = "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"
+	defRedirect     = "https://antigravity.google/oauth-callback"
 	defaultScopes = "email profile openid " +
 		"https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile " +
 		"https://www.googleapis.com/auth/gemini https://www.googleapis.com/auth/cloud-platform " +
@@ -207,33 +212,93 @@ func cmdLogin(args []string) error {
 	fs := flag.NewFlagSet("login", flag.ExitOnError)
 	port := fs.Int("port", 0, "loopback 端口，0 为随机")
 	noOpen := fs.Bool("no-open", false, "只打印 URL，不自动打开浏览器")
+	redirect := fs.String("redirect", defRedirect, "回调地址；loopback 地址走本地服务器，否则手工粘贴")
+	code := fs.String("code", "", "授权后粘贴的 code 或完整回调 URL")
 	fs.Parse(args)
 
 	verifier := randB64(32)
-	sum := sha256.Sum256([]byte(verifier))
-	challenge := base64.RawURLEncoding.EncodeToString(sum[:])
 
-	addr := fmt.Sprintf("127.0.0.1:%d", *port)
-	ln, err := net.Listen("tcp", addr)
-	if err != nil {
-		return err
+	redir := *redirect
+	if strings.HasPrefix(redir, "http://127.0.0.1") {
+		ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", *port))
+		if err != nil {
+			return err
+		}
+		defer ln.Close()
+		redir = fmt.Sprintf("http://%s%s", ln.Addr().String(), redirectPath)
+		return loginLoopback(ln, redir, verifier, *noOpen)
 	}
-	defer ln.Close()
-	redirect := fmt.Sprintf("http://%s%s", ln.Addr().String(), redirectPath)
+	return loginPaste(redir, verifier, *noOpen, *code)
+}
 
+// loginPaste 用于应用型 redirect（无法本地接收），由用户粘贴回调 URL 或 code。
+// 首次调用只打印 URL 并把 verifier 存盘，带 --code 再次调用即可完成换票。
+func loginPaste(redir, verifier string, noOpen bool, code string) error {
+	if code == "" {
+		var st struct{ Verifier, Redirect string }
+		if b, err := os.ReadFile(path + ".pending"); err == nil && json.Unmarshal(b, &st) == nil && st.Verifier != "" {
+			verifier = st.Verifier
+		}
+	}
 	q := url.Values{
 		"client_id":             {conf.ClientID},
-		"redirect_uri":          {redirect},
+		"redirect_uri":          {redir},
 		"response_type":         {"code"},
 		"scope":                 {conf.Scopes},
-		"code_challenge":        {challenge},
+		"code_challenge":        {challengeOf(verifier)},
 		"code_challenge_method": {"S256"},
 		"access_type":           {"offline"},
 		"prompt":                {"consent"},
 	}
 	authURL := authEndpoint + "?" + q.Encode()
 	fmt.Println(authURL)
-	if !*noOpen {
+	if code == "" {
+		b, _ := json.Marshal(struct{ Verifier, Redirect string }{verifier, redir})
+		_ = os.MkdirAll(filepath.Dir(path), 0o700)
+		_ = os.WriteFile(path+".pending", b, 0o600)
+		if !noOpen {
+			_ = exec.Command("xdg-open", authURL).Start()
+		}
+		fmt.Println("浏览器授权后，把回调 URL（或 code）粘贴到此处回车：")
+		line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+		code = strings.TrimSpace(line)
+		if code == "" {
+			fmt.Println("稍后用 `agy-gemini login --code '<回调URL>'` 完成登录")
+			return nil
+		}
+	}
+	if u, err := url.Parse(code); err == nil && u.Query().Get("code") != "" {
+		code = u.Query().Get("code")
+	}
+	if code == "" {
+		return errors.New("没有收到 code")
+	}
+	if err := exchangeCode(code, redir, verifier); err != nil {
+		return err
+	}
+	_ = os.Remove(path + ".pending")
+	return nil
+}
+
+func challengeOf(verifier string) string {
+	sum := sha256.Sum256([]byte(verifier))
+	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
+func loginLoopback(ln net.Listener, redir, verifier string, noOpen bool) error {
+	q := url.Values{
+		"client_id":             {conf.ClientID},
+		"redirect_uri":          {redir},
+		"response_type":         {"code"},
+		"scope":                 {conf.Scopes},
+		"code_challenge":        {challengeOf(verifier)},
+		"code_challenge_method": {"S256"},
+		"access_type":           {"offline"},
+		"prompt":                {"consent"},
+	}
+	authURL := authEndpoint + "?" + q.Encode()
+	fmt.Println(authURL)
+	if !noOpen {
 		_ = exec.Command("xdg-open", authURL).Start()
 	}
 
@@ -255,40 +320,44 @@ func cmdLogin(args []string) error {
 		if r.err != "" {
 			return errors.New("授权失败: " + r.err)
 		}
-		form := url.Values{
-			"grant_type":    {"authorization_code"},
-			"code":          {r.code},
-			"client_id":     {conf.ClientID},
-			"client_secret": {conf.ClientSecret},
-			"redirect_uri":  {redirect},
-			"code_verifier": {verifier},
-		}
-		resp, err := http.PostForm(tokenEndpoint, form)
-		if err != nil {
-			return err
-		}
-		defer resp.Body.Close()
-		body, _ := io.ReadAll(resp.Body)
-		if resp.StatusCode != 200 {
-			return fmt.Errorf("换票失败 %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
-		}
-		var tr struct {
-			AccessToken  string `json:"access_token"`
-			ExpiresIn    int64  `json:"expires_in"`
-			RefreshToken string `json:"refresh_token"`
-		}
-		if err := json.Unmarshal(body, &tr); err != nil {
-			return err
-		}
-		conf.AccessToken, conf.Expiry, conf.RefreshToken = tr.AccessToken, time.Now().Unix()+tr.ExpiresIn, tr.RefreshToken
-		if err := saveConfig(); err != nil {
-			return err
-		}
-		fmt.Printf("已保存凭据到 %s\n", path)
-		return nil
+		return exchangeCode(r.code, redir, verifier)
 	case <-time.After(5 * time.Minute):
 		return errors.New("等待授权超时")
 	}
+}
+
+func exchangeCode(code, redir, verifier string) error {
+	form := url.Values{
+		"grant_type":    {"authorization_code"},
+		"code":          {code},
+		"client_id":     {conf.ClientID},
+		"client_secret": {conf.ClientSecret},
+		"redirect_uri":  {redir},
+		"code_verifier": {verifier},
+	}
+	resp, err := http.PostForm(tokenEndpoint, form)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != 200 {
+		return fmt.Errorf("换票失败 %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	var tr struct {
+		AccessToken  string `json:"access_token"`
+		ExpiresIn    int64  `json:"expires_in"`
+		RefreshToken string `json:"refresh_token"`
+	}
+	if err := json.Unmarshal(body, &tr); err != nil {
+		return err
+	}
+	conf.AccessToken, conf.Expiry, conf.RefreshToken = tr.AccessToken, time.Now().Unix()+tr.ExpiresIn, tr.RefreshToken
+	if err := saveConfig(); err != nil {
+		return err
+	}
+	fmt.Printf("已保存凭据到 %s\n", path)
+	return nil
 }
 
 func cmdRun(args []string) error {
@@ -359,7 +428,13 @@ func main() {
 		sub, rest = rest[0], rest[1:]
 	}
 	if err := loadConfig(*cfg); err != nil {
-		conf = Config{ClientID: os.Getenv("AGY_GEMINI_CLIENT_ID"), ClientSecret: os.Getenv("AGY_GEMINI_CLIENT_SECRET"), Scopes: defaultScopes}
+		conf = Config{ClientID: defClientID, ClientSecret: defClientSecret, Scopes: defaultScopes}
+		if v := os.Getenv("AGY_GEMINI_CLIENT_ID"); v != "" {
+			conf.ClientID = v
+		}
+		if v := os.Getenv("AGY_GEMINI_CLIENT_SECRET"); v != "" {
+			conf.ClientSecret = v
+		}
 		path = *cfg
 	}
 
