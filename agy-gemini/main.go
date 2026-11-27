@@ -4,6 +4,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	_ "embed"
@@ -27,6 +28,9 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"agy-gemini/internal/connector"
+	"agy-gemini/internal/rpc"
 )
 
 //go:embed assets/antigravity_state.pbtxt
@@ -877,7 +881,7 @@ func parseGlobalArgs(args []string) (cfgFlag, accountFlag, sub string, rest []st
 	sub = "cli"
 	if len(rest) > 0 {
 		switch rest[0] {
-		case "login", "cli", "hub", "token", "cookies", "accounts", "use", "remove":
+		case "login", "cli", "hub", "connector", "token", "cookies", "accounts", "use", "remove":
 			sub, rest = rest[0], rest[1:]
 		case "run":
 			sub, rest = "cli", rest[1:]
@@ -1185,6 +1189,87 @@ func cmdHub(args []string) error {
 	return waitProcess(cmd, false)
 }
 
+func cmdConnector(args []string) error {
+	fs := flag.NewFlagSet("connector", flag.ContinueOnError)
+	listenAddr := fs.String("listen", "127.0.0.1:0", "loopback 监听地址")
+	deviceID := fs.String("device-id", "", "设备 UUID（默认按 machine-id 派生）")
+	deviceName := fs.String("device-name", "", "设备名称（默认主机名）")
+	accountOpt := fs.String("account", "", "指定使用的账号名（可选）")
+	endpoint := fs.String("endpoint", rpc.DefaultEndpoint, "Robin/Notify gRPC 端点 URL")
+	mockCloud := fs.Bool("mock-cloud", false, "启用进程内离线 MockCloudServer（零外网请求）")
+	noRegister := fs.Bool("no-register", false, "跳过启动时 RegisterDevice RPC")
+	foldersFile := fs.String("folders-file", "", "connected_folders.json 路径")
+	mcpConfig := fs.String("mcp-config", "", "mcp_config.json 路径")
+	token := fs.String("token", "", "HTTP/SSE Bearer Token（默认随机 32 字节 hex）")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	var accountEmail string
+	var tokProvider rpc.TokenProvider
+
+	if *mockCloud {
+		accountEmail = "offline@mock.local"
+	} else {
+		if *accountOpt != "" && !explicitConfig && baseDir != "" {
+			accName, cfgP, gemD, err := resolveTarget(baseDir, "", *accountOpt)
+			if err != nil {
+				return err
+			}
+			activeAccount = accName
+			defaultGeminiDir = gemD
+			if err := loadConfig(cfgP); err != nil {
+				return fmt.Errorf("加载账号 %q 配置失败: %w", *accountOpt, err)
+			}
+		}
+		mu.Lock()
+		accountEmail = conf.Email
+		mu.Unlock()
+		if accountEmail == "" {
+			accountEmail = activeAccount
+		}
+		tokProvider = func(_ context.Context) (string, error) {
+			return ensureToken()
+		}
+	}
+
+	srv, err := connector.New(connector.Config{
+		ListenAddr:    *listenAddr,
+		BearerToken:   *token,
+		DeviceID:      *deviceID,
+		DeviceName:    *deviceName,
+		AccountEmail:  accountEmail,
+		Endpoint:      *endpoint,
+		MockCloud:     *mockCloud,
+		NoRegister:    *noRegister,
+		FoldersFile:   *foldersFile,
+		MCPConfig:     *mcpConfig,
+		TokenProvider: tokProvider,
+	})
+	if err != nil {
+		return err
+	}
+	if err := srv.Start(); err != nil {
+		_ = srv.Close()
+		return err
+	}
+	defer srv.Close()
+
+	readyBytes, err := json.Marshal(srv.Ready())
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stdout.Write(append(readyBytes, '\n')); err != nil {
+		return err
+	}
+
+	sigCh := make(chan os.Signal, 2)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(sigCh)
+	<-sigCh
+	return srv.Close()
+}
+
 func cmdCookies() error {
 	if err := ensureLoggedIn(); err != nil {
 		return err
@@ -1345,6 +1430,7 @@ func printHelp(w io.Writer) {
 子命令:
   cli [agy参数...]       默认子命令，直接拉起原生 agy CLI（TUI / -p / models 等；别名: run）
   hub [agy参数...]       拉起 agy --hub WebUI（通过本地 HostBridge ConnectRPC 供票）
+  connector [选项]       启动本地 HTTP/SSE Connector 守护进程（支持 --mock-cloud 离线模式）
   login [登录选项]       走 Gemini Desktop 完整 19-scope FST 登录并交换登录 Cookie
   accounts               列出所有已保存账号（别名: account, ls）
   use <name>             切换默认激活账号（别名: switch）
@@ -1424,9 +1510,21 @@ func main() {
 		os.Exit(1)
 	}
 
-	if err := loadConfig(cfgPath); err != nil {
-		conf = Config{ClientID: defClientID, ClientSecret: defaultClientSecret(), Scopes: defaultScopes}
-		path = cfgPath
+	skipConfigLoad := false
+	if sub == "connector" {
+		for _, a := range rest {
+			if a == "--mock-cloud" || a == "-mock-cloud" || a == "--mock-cloud=true" || a == "-mock-cloud=true" {
+				skipConfigLoad = true
+				break
+			}
+		}
+	}
+
+	if !skipConfigLoad {
+		if err := loadConfig(cfgPath); err != nil {
+			conf = Config{ClientID: defClientID, ClientSecret: defaultClientSecret(), Scopes: defaultScopes}
+			path = cfgPath
+		}
 	}
 	if v := os.Getenv("AGY_GEMINI_CLIENT_ID"); v != "" {
 		conf.ClientID = v
@@ -1454,6 +1552,8 @@ func main() {
 		err = cmdRemove(rest)
 	case "hub":
 		err = cmdHub(rest)
+	case "connector":
+		err = cmdConnector(rest)
 	default:
 		err = cmdCLI(rest)
 	}

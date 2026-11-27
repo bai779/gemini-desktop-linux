@@ -1,0 +1,490 @@
+[
+  {
+    "id": "linux-log-directory",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {"pattern": "function hc($DIR) { $$$BODY }"},
+    "fix": "function hc($DIR) { $DIR = $DIR || require(\"./linux.cjs\").logDir(); $$$BODY }"
+  },
+  {
+    "id": "linux-crash-directory",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {"pattern": "function np($$$ARGS) { $$$BODY }"},
+    "fix": "function np($$$ARGS) { return require(\"./linux.cjs\").crashDir(); }"
+  },
+  {
+    "id": "linux-start-helper",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {"pattern": "function dp($CALLBACK) { $$$BODY }"},
+    "fix": "function dp($CALLBACK) { fo = $CALLBACK; At = true; require(\"./linux.cjs\").start(Sy, M, u); }"
+  },
+  {
+    "id": "linux-send-helper",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {"pattern": "function Ue($MESSAGE) { $$$BODY }"},
+    "fix": "function Ue($MESSAGE) { return require(\"./linux.cjs\").send($MESSAGE); }"
+  },
+  {
+    "id": "linux-stop-helper",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {"pattern": "function yr() { $$$BODY }"},
+    "fix": "function yr() { require(\"./linux.cjs\").stop(); require(\"./connector-bridge.cjs\").stopEvents(); At = false; }"
+  },
+  {
+    "id": "linux-check-updates",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {"pattern": "async function au($$$ARGS) { $$$BODY }"},
+    "fix": "async function au($$$ARGS) { return require(\"./linux.cjs\").updates(); }"
+  },
+  {
+    "id": "linux-install-updates",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {"pattern": "async function lu($$$ARGS) { $$$BODY }"},
+    "fix": "async function lu($$$ARGS) { return require(\"./linux.cjs\").updates(); }"
+  },
+  {
+    "id": "linux-disable-update-watcher",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {"pattern": "function th($$$ARGS) { $$$BODY }"},
+    "fix": "function th($$$ARGS) {}"
+  },
+  {
+    "id": "linux-disable-update-notifications",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {"pattern": "function Hw($$$ARGS) { $$$BODY }"},
+    "fix": "function Hw($$$ARGS) {}"
+  },
+  {
+    "id": "linux-disable-staged-update",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {"pattern": "function _n() { $$$BODY }"},
+    "fix": "function _n() { return null; }"
+  },
+  {
+    "id": "linux-autostart-status",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {"pattern": "async function bm() { $$$BODY }"},
+    "fix": "async function bm() { return require(\"./linux.cjs\").autostartStatus(); }"
+  },
+  {
+    "id": "linux-location-status",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {"pattern": "async function La() { $$$BODY }"},
+    "fix": "async function La() { return false; }"
+  },
+  {
+    "id": "linux-reserved-shortcuts",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {"pattern": "function Yu() { $$$BODY }"},
+    "fix": "function Yu() { return []; }"
+  },
+  {
+    "id": "linux-shortcut-validation",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {"pattern": "function Tm($$$ARGS) { $$$BODY }"},
+    "fix": "function Tm($$$ARGS) { return false; }"
+  },
+  {
+    "id": "linux-default-shortcut-settings",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {"pattern": {"context": "({ shortcut: \"Alt+G\" })", "selector": "pair"}},
+    "fix": "shortcut: \"Ctrl+Alt+G\""
+  },
+  {
+    "id": "linux-default-shortcut-fn",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {"pattern": "function Nm() { $$$BODY }"},
+    "fix": "function Nm() { return \"Ctrl+Alt+G\"; }"
+  },
+  {
+    "id": "linux-desktop-identity",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {"pattern": "$ELECTRON.app.setAppUserModelId($ID)"},
+    "fix": "$ELECTRON.app.setDesktopName(\"com.google.Gemini.desktop\")"
+  },
+  {
+    "id": "linux-package-manager-updates",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {
+      "pattern": {"context": "let $DISABLED = N === \"dev\" && !Pr()", "selector": "variable_declarator"}
+    },
+    "fix": "$DISABLED = true"
+  },
+  {
+    "id": "linux-autostart-not-blocked",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {"pattern": "$WINDOW.webContents.send(\"settings:open-at-login-status\", {enabled: $ENABLED, blocked: !$ENABLED})"},
+    "fix": "$WINDOW.webContents.send(\"settings:open-at-login-status\", {enabled: $ENABLED, blocked: false})"
+  },
+  {
+    "id": "linux-close-to-tray",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {
+      "pattern": "$WINDOW.on(\"close\", $EV => { $$$BODY })",
+      "inside": {"pattern": "function Kl() { $$$INIT }", "stopBy": "end"}
+    },
+    "fix": "$WINDOW.on(\"close\", $EV => { if (require(\"./linux.cjs\").closeToTray($EV)) return; $$$BODY })"
+  },
+  {
+    "id": "linux-require-target-focus",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {
+      "pattern": "$TARGET && ud($TARGET);",
+      "inside": {"pattern": "async function zm($$$ARGS) { $$$BODY }", "stopBy": "end"}
+    },
+    "fix": "if ($TARGET && !ud($TARGET)) return false;"
+  },
+  {
+    "id": "linux-open-settings-uri",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {"pattern": "async function Ct($PAGE) { $$$BODY }"},
+    "fix": "async function Ct($PAGE) { return require(\"./linux.cjs\").openSettings($PAGE); }"
+  },
+  {
+    "id": "linux-connector-list-folders",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {"pattern": "function ho($CONV) { $$$BODY }"},
+    "fix": "function ho($CONV) { return require(\"./connector-bridge.cjs\").listFolders($CONV); }"
+  },
+  {
+    "id": "linux-connector-mount-folder",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {"pattern": "function ia($CONV, $PATH) { $$$BODY }"},
+    "fix": "function ia($CONV, $PATH) { return require(\"./connector-bridge.cjs\").mountFolder($CONV, $PATH); }"
+  },
+  {
+    "id": "linux-connector-attach-folder",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {"pattern": "function $c($CONV, $PATH) { $$$BODY }"},
+    "fix": "function $c($CONV, $PATH) { return require(\"./connector-bridge.cjs\").attachFolder($CONV, $PATH); }"
+  },
+  {
+    "id": "linux-connector-detach-folder",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {"pattern": "function jc($CONV, $PATH) { $$$BODY }"},
+    "fix": "function jc($CONV, $PATH) { return require(\"./connector-bridge.cjs\").detachFolder($CONV, $PATH); }"
+  },
+  {
+    "id": "linux-connector-unmount-folder",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {"pattern": "function Wp($PATH) { $$$BODY }"},
+    "fix": "function Wp($PATH) { return require(\"./connector-bridge.cjs\").unmountFolder($PATH); }"
+  },
+  {
+    "id": "linux-connector-allow-folder-search",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {"pattern": "function Up($ALLOW) { $$$BODY }"},
+    "fix": "function Up($ALLOW) { return require(\"./connector-bridge.cjs\").setAllowFolderSearch($ALLOW); }"
+  },
+  {
+    "id": "linux-connector-on-folders-changed",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {"pattern": "function ra($CB) { $$$BODY }"},
+    "fix": "function ra($CB) { return require(\"./connector-bridge.cjs\").onFoldersChanged($CB); }"
+  },
+  {
+    "id": "linux-connector-on-token-request",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {"pattern": "function Fp($CB) { $$$BODY }"},
+    "fix": "function Fp($CB) { return require(\"./connector-bridge.cjs\").onTokenRequest($CB); }"
+  },
+  {
+    "id": "linux-connector-on-reset",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {"pattern": "function sa($CB) { $$$BODY }"},
+    "fix": "function sa($CB) { return require(\"./connector-bridge.cjs\").onReset($CB); }"
+  },
+  {
+    "id": "linux-posix-path-normalization",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {"pattern": "function Sn($PATH) { $$$BODY }"},
+    "fix": "function Sn($PATH) { return require(\"./connector-bridge.cjs\").normalizePosixPath($PATH); }"
+  },
+  {
+    "id": "linux-enable-tasks-tab",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {"pattern": "function Zm() { $$$BODY }"},
+    "fix": "function Zm() { return true; }"
+  },
+  {
+    "id": "linux-wire-turn-lifecycle",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {"pattern": "function ch($WC, $CONV, $PHASE, $TOOLS) { $$$BODY }"},
+    "fix": "function ch($WC, $CONV, $PHASE, $TOOLS) { let _cid = Si($CONV); if (_cid !== null) { require(\"./connector-bridge.cjs\").notifyTurnLifecycle({conversationId: _cid, phase: $PHASE, clientTools: $TOOLS === true, deviceId: Wc()}).catch(() => {}); } $$$BODY }"
+  },
+  {
+    "id": "linux-init-tasks-view",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {
+      "pattern": "Hf($WIN, !1)",
+      "inside": {"pattern": "function Kl() { $$$INIT }", "stopBy": "end"}
+    },
+    "fix": "(Hf($WIN, !1), require(\"./tasks-view.cjs\").init($WIN, {topBarHeight: Me, getDeviceId: Wc}))"
+  },
+  {
+    "id": "linux-attach-topbar-tasks",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {
+      "pattern": "Xr.bindWindow(e)",
+      "inside": {"pattern": "function N_($$$ARGS) { $$$BODY }", "stopBy": "end"}
+    },
+    "fix": "(require(\"./tasks-view.cjs\").attachTopBar(i), Xr.bindWindow(e))"
+  },
+  {
+    "id": "linux-helper-tasks-commands",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {"pattern": "function sb($CMD) { $$$BODY }"},
+    "fix": "function sb($CMD) { if ($CMD && $CMD.cmd === \"TOGGLE_TASKS\") { Je(); require(\"./tasks-view.cjs\").toggle(); return; } if ($CMD && $CMD.cmd === \"OPEN_CODE_MODE\") { require(\"./linux.cjs\").openCodeMode(); return; } $$$BODY }"
+  },
+  {
+    "id": "linux-menu-tasks-shortcut",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {
+      "pattern": {"context": "({label: u(\"menu_file\"), submenu: [$$$ITEMS]})", "selector": "object"},
+      "inside": {"pattern": "function FC($$$ARGS) { $$$BODY }", "stopBy": "end"}
+    },
+    "fix": "{label: u(\"menu_file\"), submenu: [{label: \"Tasks\", accelerator: \"CmdOrCtrl+Shift+T\", click: () => { require(\"./tasks-view.cjs\").toggle(); }}, {label: \"Code Mode (agy --hub)\", click: () => { require(\"./linux.cjs\").openCodeMode(); }}, {type: \"separator\"}, $$$ITEMS]}"
+  },
+  {
+    "id": "linux-before-input-tasks-shortcut",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {
+      "pattern": "$WC.on(\"before-input-event\", ($EV, $IN) => { if ($IN.type !== \"keyDown\") return; $$$REST })",
+      "inside": {"pattern": "function Ml($$$ARGS) { $$$BODY }", "stopBy": "end"}
+    },
+    "fix": "$WC.on(\"before-input-event\", ($EV, $IN) => { if ($IN.type !== \"keyDown\") return; if (($IN.control || $IN.meta) && $IN.shift && !$IN.alt && ($IN.key || \"\").toLowerCase() === \"t\") { $EV.preventDefault(); require(\"./tasks-view.cjs\").toggle(); return; } $$$REST })"
+  },
+  {
+    "id": "linux-topbar-html-buttons",
+    "language": "Html",
+    "files": ["src/top_bar/top_bar.html"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {"pattern": "<div class=\"actions-area\">$$$CHILDREN</div>"},
+    "fix": "<div class=\"actions-area\"><button id=\"btn-tasks\" class=\"topbar-pill\" type=\"button\" title=\"Tasks (Ctrl+Shift+T)\" aria-label=\"Tasks\">Tasks</button><button id=\"btn-code-mode\" class=\"topbar-pill\" type=\"button\" title=\"Open Code Mode (agy --hub)\" aria-label=\"Code Mode\" hidden>Code</button>$$$CHILDREN</div>"
+  },
+  {
+    "id": "linux-topbar-html-style",
+    "language": "Html",
+    "files": ["src/top_bar/top_bar.html"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {"pattern": "<style>$CSS</style>"},
+    "fix": "<style>$CSS .actions-area{gap:6px}.topbar-pill{-webkit-app-region:no-drag;height:24px;padding:0 10px;border-radius:var(--shape-corner-full);border:1px solid var(--card-border);background:transparent;color:var(--text-secondary);font-family:inherit;font-size:11px;font-weight:500;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;transition:background-color var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard),color var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard)}.topbar-pill[hidden]{display:none}.topbar-pill:hover{background:var(--hover-bg);color:var(--text-primary)}.topbar-pill.active{background:var(--pill-active-bg);border-color:transparent;color:var(--pill-active-text);font-weight:600}</style>"
+  },
+  {
+    "id": "linux-topbar-preload-tasks",
+    "language": "JavaScript",
+    "files": ["src/top_bar/top_bar_preload.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {"pattern": "function u() { $$$BODY }"},
+    "fix": "function u() { $$$BODY; let _tb = typeof document < \"u\" ? document.getElementById(\"btn-tasks\") : null; _tb && _tb.addEventListener(\"click\", () => { i.ipcRenderer.send(\"topbar:toggle-tasks\"); }); let _cb = typeof document < \"u\" ? document.getElementById(\"btn-code-mode\") : null; _cb && _cb.addEventListener(\"click\", () => { i.ipcRenderer.send(\"topbar:open-code-mode\"); }); i.ipcRenderer.on(\"topbar:tasks-state\", (_ev, _st) => { if (_tb && _st) _tb.classList.toggle(\"active\", _st.visible === true); if (_cb && _st) _cb.hidden = !_st.codeModeAvailable; }); }"
+  },
+  {
+    "id": "linux-package-metadata",
+    "language": "Json",
+    "files": ["package.json"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {
+      "kind": "object",
+      "all": [
+        {"has": {"pattern": {"context": "{\"name\": \"$NAME\"}", "selector": "pair"}, "stopBy": "end"}},
+        {"has": {"pattern": {"context": "{\"main\": \"$MAIN\"}", "selector": "pair"}, "stopBy": "end"}},
+        {"has": {"pattern": {"context": "{\"author\": \"$AUTHOR\"}", "selector": "pair"}, "stopBy": "end"}},
+        {"has": {"pattern": {"context": "{\"license\": \"$LICENSE\"}", "selector": "pair"}, "stopBy": "end"}}
+      ]
+    },
+    "fix": "{\n  \"name\": \"$NAME\",\n  \"version\": \"1.21.1\",\n  \"description\": \"Google Gemini desktop client with Linux integration and Task mode\",\n  \"main\": \"$MAIN\",\n  \"private\": true,\n  \"author\": \"$AUTHOR\",\n  \"license\": \"$LICENSE\",\n  \"desktopName\": \"com.google.Gemini.desktop\",\n  \"productName\": \"Gemini\"\n}"
+  },
+  {
+    "id": "linux-narrow-settings-layout",
+    "language": "Html",
+    "files": ["src/settings/settings.html"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {"pattern": "<style>$CSS</style>"},
+    "fix": "<style>$CSS\n@media (max-width:760px){.setting-item{flex-direction:column;align-items:stretch}.select-container{width:100%}.setting-select,.shortcut-recorder-box{width:100%;min-width:0}}</style>"
+  },
+  {
+    "id": "linux-update-message-en",
+    "language": "Json",
+    "files": ["src/_locales/en/messages.json"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {
+      "kind": "pair",
+      "has": {"field": "key", "regex": "^\"message\"$", "stopBy": "end"},
+      "inside": {"kind": "pair", "has": {"field": "key", "regex": "^\"settings_update_unavailable\"$", "stopBy": "end"}, "stopBy": "end"}
+    },
+    "fix": "\"message\": \"Updates are managed by your system package manager.\""
+  },
+  {
+    "id": "linux-autostart-message-en",
+    "language": "Json",
+    "files": ["src/_locales/en/messages.json"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {
+      "kind": "pair",
+      "has": {"field": "key", "regex": "^\"message\"$", "stopBy": "end"},
+      "inside": {"kind": "pair", "has": {"field": "key", "regex": "^\"settings_open_at_login_windows_warning\"$", "stopBy": "end"}, "stopBy": "end"}
+    },
+    "fix": "\"message\": \"Automatic startup is disabled in desktop settings.\""
+  },
+  {
+    "id": "linux-shortcut-message-en",
+    "language": "Json",
+    "files": ["src/_locales/en/messages.json"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {
+      "kind": "pair",
+      "has": {"field": "key", "regex": "^\"message\"$", "stopBy": "end"},
+      "inside": {"kind": "pair", "has": {"field": "key", "regex": "^\"settings_shortcut_reserved\"$", "stopBy": "end"}, "stopBy": "end"}
+    },
+    "fix": "\"message\": \"This shortcut is not available. Select another shortcut.\""
+  },
+  {
+    "id": "linux-update-message-zh-cn",
+    "language": "Json",
+    "files": ["src/_locales/zh_CN/messages.json"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {
+      "kind": "pair",
+      "has": {"field": "key", "regex": "^\"message\"$", "stopBy": "end"},
+      "inside": {"kind": "pair", "has": {"field": "key", "regex": "^\"settings_update_unavailable\"$", "stopBy": "end"}, "stopBy": "end"}
+    },
+    "fix": "\"message\": \"请使用系统包管理器更新 Gemini。\""
+  },
+  {
+    "id": "linux-autostart-message-zh-cn",
+    "language": "Json",
+    "files": ["src/_locales/zh_CN/messages.json"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {
+      "kind": "pair",
+      "has": {"field": "key", "regex": "^\"message\"$", "stopBy": "end"},
+      "inside": {"kind": "pair", "has": {"field": "key", "regex": "^\"settings_open_at_login_windows_warning\"$", "stopBy": "end"}, "stopBy": "end"}
+    },
+    "fix": "\"message\": \"桌面设置已禁用自动启动。\""
+  },
+  {
+    "id": "linux-shortcut-message-zh-cn",
+    "language": "Json",
+    "files": ["src/_locales/zh_CN/messages.json"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {
+      "kind": "pair",
+      "has": {"field": "key", "regex": "^\"message\"$", "stopBy": "end"},
+      "inside": {"kind": "pair", "has": {"field": "key", "regex": "^\"settings_shortcut_reserved\"$", "stopBy": "end"}, "stopBy": "end"}
+    },
+    "fix": "\"message\": \"此快捷键不可用。请选择其他快捷键。\""
+  },
+  {
+    "id": "linux-update-message-zh-tw",
+    "language": "Json",
+    "files": ["src/_locales/zh_TW/messages.json"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {
+      "kind": "pair",
+      "has": {"field": "key", "regex": "^\"message\"$", "stopBy": "end"},
+      "inside": {"kind": "pair", "has": {"field": "key", "regex": "^\"settings_update_unavailable\"$", "stopBy": "end"}, "stopBy": "end"}
+    },
+    "fix": "\"message\": \"請使用系統套件管理器更新 Gemini。\""
+  },
+  {
+    "id": "linux-autostart-message-zh-tw",
+    "language": "Json",
+    "files": ["src/_locales/zh_TW/messages.json"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {
+      "kind": "pair",
+      "has": {"field": "key", "regex": "^\"message\"$", "stopBy": "end"},
+      "inside": {"kind": "pair", "has": {"field": "key", "regex": "^\"settings_open_at_login_windows_warning\"$", "stopBy": "end"}, "stopBy": "end"}
+    },
+    "fix": "\"message\": \"桌面設定已停用自動啟動。\""
+  },
+  {
+    "id": "linux-shortcut-message-zh-tw",
+    "language": "Json",
+    "files": ["src/_locales/zh_TW/messages.json"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {
+      "kind": "pair",
+      "has": {"field": "key", "regex": "^\"message\"$", "stopBy": "end"},
+      "inside": {"kind": "pair", "has": {"field": "key", "regex": "^\"settings_shortcut_reserved\"$", "stopBy": "end"}, "stopBy": "end"}
+    },
+    "fix": "\"message\": \"此快捷鍵無法使用。請選擇其他快捷鍵。\""
+  }
+]

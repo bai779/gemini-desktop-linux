@@ -1,0 +1,374 @@
+{
+  "groupName": "device_tools_agent",
+  "operations": [
+    {
+      "name": "list_dir",
+      "description": "List the contents of a directory, i.e. all files and subdirectories that are children of the directory. Directory path must be an absolute path to a directory that exists (e.g., the user's home directory or connected folders). For each child in the directory, output will have: relative path to the directory, whether it is a directory or file, and size in bytes if file.",
+      "readOnly": true,
+      "destructive": false,
+      "gate": "always",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "DirectoryPath": {
+            "type": "string",
+            "description": "The absolute path of the directory for which to list the contents. The path may contain environment variables, e.g., $HOME, $GEMINI_WORKSPACE_DIR. These will be substituted with their values."
+          }
+        },
+        "required": ["DirectoryPath"]
+      }
+    },
+    {
+      "name": "view_file",
+      "description": "View the contents of a file from the connected folder.\n- Supports text and code files as well as images (.jpg, .png, .heic, .gif, .webp), PDFs, Office documents (.docx, .xlsx, .pptx), audio, and video files, attaching them directly so you can visually or multimodally inspect their contents.\n- To view the whole file, do not pass StartLine or EndLine arguments.\n- Lines are 1-indexed.",
+      "readOnly": true,
+      "destructive": false,
+      "gate": "always",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "AbsolutePath": {
+            "type": "string",
+            "description": "The absolute path to the file to view. The path may contain environment variables, e.g., $HOME, $GEMINI_WORKSPACE_DIR. These will be substituted with their values."
+          },
+          "StartLine": {
+            "type": "integer",
+            "description": "Optional. Starting line to view, 1-indexed, inclusive."
+          },
+          "EndLine": {
+            "type": "integer",
+            "description": "Optional. Ending line to view, 1-indexed, inclusive."
+          }
+        },
+        "required": ["AbsolutePath"]
+      }
+    },
+    {
+      "name": "write_to_file",
+      "description": "Create a new file or overwrite an existing file with text content in the connected folder. The file and any parent directories will be created if they do not exist.",
+      "readOnly": false,
+      "destructive": true,
+      "gate": "always",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "TargetFile": {
+            "type": "string",
+            "description": "The absolute path to the file to create or overwrite. For intermediate or scratch files (plans, debug scripts, temp data), write to $GEMINI_WORKSPACE_DIR. The path may contain environment variables which will be substituted with their values."
+          },
+          "Content": {
+            "type": "string",
+            "description": "The text content to write to the file."
+          },
+          "Overwrite": {
+            "type": "boolean",
+            "description": "Set to true to overwrite an existing file. Default is false, which will error if the file already exists."
+          },
+          "IsArtifact": {
+            "type": "boolean",
+            "description": "Set this to true when creating an internal file that is not a direct deliverable to the user (e.g., plans, task checklists, scratch scripts, intermediate data)."
+          }
+        },
+        "required": ["TargetFile", "Content"]
+      }
+    },
+    {
+      "name": "replace_file_content",
+      "description": "Edit an existing file by replacing a specific block of text. This tool is safer than client:write_to_file because it matches existing content before applying the change.",
+      "readOnly": false,
+      "destructive": true,
+      "gate": "always",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "TargetFile": {
+            "type": "string",
+            "description": "The absolute path of the file to edit. The path may contain environment variables which will be substituted with their values."
+          },
+          "TargetContent": {
+            "type": "string",
+            "description": "The exact content to be replaced. Must match the file content exactly."
+          },
+          "ReplacementContent": {
+            "type": "string",
+            "description": "The new content to replace the target content with."
+          },
+          "StartLine": {
+            "type": "integer",
+            "description": "Starting line number of the block to edit (1-indexed)."
+          },
+          "EndLine": {
+            "type": "integer",
+            "description": "Ending line number of the block to edit (1-indexed)."
+          },
+          "AllowMultiple": {
+            "type": "boolean",
+            "description": "If true, all occurrences of TargetContent in the range will be replaced."
+          }
+        },
+        "required": ["TargetFile", "TargetContent", "ReplacementContent", "StartLine", "EndLine"]
+      }
+    },
+    {
+      "name": "multi_replace_file_content",
+      "description": "Make multiple, non-contiguous edits to the same file. Use this instead of client:replace_file_content when you need to change more than one separate block of text.",
+      "readOnly": false,
+      "destructive": true,
+      "gate": "always",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "TargetFile": {
+            "type": "string",
+            "description": "The absolute path of the file to edit. The path may contain environment variables which will be substituted with their values."
+          },
+          "ReplacementChunks": {
+            "type": "string",
+            "description": "A JSON array of ReplacementChunks. Each chunk has StartLine, EndLine, TargetContent, and ReplacementContent, and optional AllowMultiple."
+          }
+        },
+        "required": ["TargetFile", "ReplacementChunks"]
+      }
+    },
+    {
+      "name": "find_folders",
+      "description": "Search the user's home directory for folders whose name matches a pattern, or which contain files matching a pattern, without requiring a connected folder.\n\nUse this when you do not already know the exact absolute path of a target folder; pass the resulting path to client:connect_folders to request access.",
+      "readOnly": true,
+      "destructive": false,
+      "gate": "request_connected_folders",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "FolderPattern": {
+            "type": "string",
+            "description": "Optional glob pattern to match folder names against, case-insensitive. Never use it to look up generic folders such as Desktop, Documents, Downloads or the home folder. Must include a specific keyword (wildcard-only patterns like '*' are not allowed)."
+          },
+          "FilePattern": {
+            "type": "string",
+            "description": "Optional glob pattern to match file names within folders, case-insensitive. When provided, only folders containing at least one file matching this pattern are returned. Must include a specific keyword (wildcard-only patterns like '*' are not allowed)."
+          }
+        }
+      }
+    },
+    {
+      "name": "connect_folders",
+      "description": "Request the user to connect (grant access) to local folders.\n\n1. Use this API without the Paths parameter to check what folders the user has already connected to.\n2. Use this API in conjunction with `client:find_folders` to request access to specific folders.\n\nNotes:\n- Only connect additional folders if the currently connected folders are not sufficient to fulfill the user request.\n- Always connect only the most specific (deepest) folder(s) relevant to the task: the folder(s) returned by `client:find_folders` that directly contain the needed files (when present, `matched_files` shows which files matched in each folder). Do NOT connect broad parent folders, such as the home folder, Desktop, Documents, Downloads, or any folder that merely contains the needed folders, unless the task explicitly requires access to the entire parent folder.\n- Access to a connected folder is recursive and automatically covers all of its subfolders and files. Do NOT connect a subfolder if an ancestor folder is already connected, and never connect both a parent folder and its subfolder at the same time.\n- If you need to save a new output file and the user did not specify a destination directory, save it inside the already-connected source folder rather than connecting additional folders.",
+      "readOnly": false,
+      "destructive": false,
+      "gate": "request_connected_folders",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "Paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The absolute POSIX path(s) of the folder(s) to connect, typically obtained from client:find_folders.\n\nThe currently connected folders will be returned if not set."
+          }
+        }
+      }
+    },
+    {
+      "name": "find_by_name",
+      "description": "Search for files and subdirectories within a specified directory. Results are capped at 50 matches. Results include the type, size, modification date, and relative path.",
+      "readOnly": true,
+      "destructive": false,
+      "gate": "always",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "SearchDirectory": {
+            "type": "string",
+            "description": "The absolute path of the directory within which to search. The path may contain environment variables (e.g. $HOME, $GEMINI_WORKSPACE_DIR). These will be substituted with their values."
+          },
+          "Pattern": {
+            "type": "string",
+            "description": "Pattern to search for, supports glob format. Example: '*.pdf' for all PDFs, 'report*' for files starting with report."
+          },
+          "MaxDepth": {
+            "type": "integer",
+            "description": "Optional, maximum depth to search. Default 10."
+          },
+          "Type": {
+            "type": "string",
+            "description": "Optional, type filter: 'file', 'directory', or 'any'. Default 'any'."
+          }
+        },
+        "required": ["SearchDirectory", "Pattern"]
+      }
+    },
+    {
+      "name": "grep_search",
+      "description": "Search for text content inside files within the connected folder. For each match, returns the filename, line number, and matching line content. Total results are capped at 50 matches.",
+      "readOnly": true,
+      "destructive": false,
+      "gate": "always",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "SearchPath": {
+            "type": "string",
+            "description": "The absolute path to the directory or file to search. The path may contain environment variables (e.g. $HOME, $GEMINI_WORKSPACE_DIR). These will be substituted with their values."
+          },
+          "Query": {
+            "type": "string",
+            "description": "The search term or pattern to look for within files."
+          },
+          "CaseInsensitive": {
+            "type": "boolean",
+            "description": "If true, performs a case-insensitive search. Default true."
+          },
+          "IsRegex": {
+            "type": "boolean",
+            "description": "If true, treats Query as a regular expression. If false, treats Query as a literal string. Default false."
+          }
+        },
+        "required": ["SearchPath", "Query"]
+      }
+    },
+    {
+      "name": "run_command",
+      "description": "Run a shell command directly on the user's machine. The operating system is macOS. The shell is bash.\n\nThe command is always able to read and write to the following directories:\n- The agent's home directory ($HOME, note this is different from the user's home directory)\n- The task artifacts directory ($GEMINI_WORKSPACE_DIR)\n- /tmp and /var\n\nBy default, the user's own folders (e.g., Desktop, Documents, Downloads, Pictures) can be read and written only once they are connected. Until then, access fails with \"Operation not permitted\", and checks such as `os.path.exists` or a glob report them as missing. `~` and $HOME are the agent's home directory, so `~/Desktop` is not the user's Desktop, and a file saved there does not appear on the user's Desktop.\n\nState checking:\n- If the step is WAITING for user approval, it has NOT started running.\n- If the step returns a command_id with status \"background\", the command is still running. Use the client:command_status tool to check its output and completion status.\n- Use the client:send_command_input tool to send stdin input or terminate a running command.\n\nAdditional Guidelines:\n- ALWAYS ensure the `intent` parameter is written in the user's query language, as this text is presented directly to the user for approval.\n",
+      "readOnly": false,
+      "destructive": false,
+      "gate": "dynamic_run_command",
+      "inputSchema": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "name": "command_status",
+      "description": "Get the status of a previously launched background command by its ID. Returns the current status (running or done), captured stdout/stderr, and exit code (when done). Only use this for command IDs returned by client:run_command with status \"background\".",
+      "readOnly": true,
+      "destructive": false,
+      "gate": "always",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "CommandId": {
+            "type": "string",
+            "description": "The command ID returned by a previous client:run_command call."
+          },
+          "WaitDurationSeconds": {
+            "type": "integer",
+            "description": "Number of seconds to wait for command completion before getting the status (maximum 45). If the command completes before this duration, this tool call returns early. Set to 0 to check status immediately without waiting. When waiting for a running command to finish, use a longer wait (up to 45) rather than polling in a tight loop with short waits. If a command appears hung or stuck waiting on interactive input, stop polling and send input or terminate it with client:send_command_input."
+          },
+          "OutputCharacterCount": {
+            "type": "integer",
+            "description": "Number of characters to view. Make this as small as possible to avoid excessive memory usage."
+          }
+        },
+        "required": ["CommandId", "WaitDurationSeconds"]
+      }
+    },
+    {
+      "name": "send_command_input",
+      "description": "Send standard input to a running command or to terminate a command. Use this to interact with REPLs, interactive commands, and long-running processes. The command must have been created by a previous client:run_command call. Use the client:command_status tool to check the status and output of the command after sending input.",
+      "readOnly": false,
+      "destructive": false,
+      "gate": "always",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "CommandId": {
+            "type": "string",
+            "description": "The command ID from a previous client:run_command call. This is returned in the client:run_command output."
+          },
+          "Input": {
+            "type": "string",
+            "description": "The input to send to the command's stdin. Include newline characters (the literal character, not the escape sequence) if needed to submit commands. Exactly one of Input and Terminate must be specified."
+          },
+          "Terminate": {
+            "type": "boolean",
+            "description": "Whether to terminate the command. Exactly one of Input and Terminate must be specified."
+          },
+          "WaitMs": {
+            "type": "integer",
+            "description": "Amount of time to wait for output after sending input. Keep the value as small as possible, but large enough to capture the output you expect. Must be between 500ms and 10000ms."
+          }
+        },
+        "required": ["CommandId", "WaitMs"]
+      }
+    },
+    {
+      "name": "run_python",
+      "description": "Run a Python 3 snippet on the user's machine and return its stdout, stderr, and exit code. The operating system is macOS.\n\nUse this to compute, parse, and transform data and to inspect files programmatically — cases where Python's libraries are more reliable than reasoning in prose (math, and parsing formats like CSV/JSON/XML). To run shell commands, use client:run_command instead.\n\nThe snippet runs in the same sandbox as client:run_command, with the same file access: it can always read and write the agent's home directory ($HOME, note this is different from the user's home directory), the task artifacts directory ($GEMINI_WORKSPACE_DIR), /tmp, and /var, plus the user's connected folders. Network access is not available.\n\n- Provide a complete, self-contained snippet, and print anything you need to observe to stdout — only stdout, stderr, and exit_code are returned.\n- Each call starts fresh: variables, imports, and other state do not persist between calls, and the snippet cannot read stdin (input() will fail), so do not write code that waits for input.\n- There is no working-directory parameter. The working directory is $HOME; relative paths resolve there, so change directories inline (os.chdir) or use absolute paths.\n- A non-zero exit_code is a valid result (e.g. an uncaught exception), not a tool failure; read stderr for the traceback. A tool error instead of a result means the code never ran (e.g. the environment could not be set up).\n",
+      "readOnly": false,
+      "destructive": false,
+      "gate": "python_tool",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "Code": {
+            "type": "string",
+            "description": "The Python 3 code to execute. Must be a complete, self-contained snippet."
+          },
+          "phase": {
+            "type": "string",
+            "description": "Optional. Short sentence-case sub-goal (at most 8 words, no app name). Set only when starting a standalone computation or file-generation sub-goal during computer use; omit when computing intermediate values for the current sub-goal."
+          }
+        },
+        "required": ["Code"]
+      }
+    },
+    {
+      "name": "paste_to_cursor",
+      "description": "Paste content into another application at the cursor position. Opens the app and pastes. Use Format \"html\" for rich content. Use Format \"text\" for plain text.",
+      "readOnly": false,
+      "destructive": false,
+      "gate": "disabled",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "Content": {
+            "type": "string",
+            "description": "The content to paste. For \"html\" format, write HTML. For \"text\" format, write plain text."
+          },
+          "AppName": {
+            "type": "string",
+            "description": "The application to paste into, e.g. \"Notes\", \"Keynote\", \"Mail\"."
+          },
+          "Format": {
+            "type": "string",
+            "description": "\"text\" or \"html\". Default is \"text\"."
+          }
+        },
+        "required": ["Content", "AppName"]
+      }
+    },
+    {
+      "name": "generate_and_paste",
+      "description": "Generate content using Gemini and paste it into another application. Provide a Prompt describing what to generate and the AppName to paste into.",
+      "readOnly": false,
+      "destructive": false,
+      "gate": "disabled",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "Prompt": {
+            "type": "string",
+            "description": "What to generate. Be specific about format and content."
+          },
+          "AppName": {
+            "type": "string",
+            "description": "The application to paste into, e.g. \"Notes\", \"Keynote\", \"Mail\"."
+          }
+        },
+        "required": ["Prompt", "AppName"]
+      }
+    },
+    {
+      "name": "close_stream",
+      "description": "Close the stream session.",
+      "readOnly": false,
+      "destructive": false,
+      "gate": "disabled",
+      "inputSchema": {
+        "type": "object",
+        "properties": {}
+      }
+    }
+  ]
+}

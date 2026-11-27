@@ -131,6 +131,12 @@ func TestParseGlobalArgs(t *testing.T) {
 			wantSub: "login",
 			want:    []string{"--help"},
 		},
+		{
+			name:    "connector subcommand with flags",
+			args:    []string{"connector", "--mock-cloud", "--device-id", "dev-1"},
+			wantSub: "connector",
+			want:    []string{"--mock-cloud", "--device-id", "dev-1"},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -410,7 +416,7 @@ func TestPrintHelp(t *testing.T) {
 	printHelp(&buf)
 	out := buf.String()
 	for _, want := range []string{
-		"--account", "--config", "cli", "hub", "login", "accounts", "use", "remove",
+		"--account", "--config", "cli", "hub", "connector", "login", "accounts", "use", "remove",
 		"token", "cookies", "help", "--no-cookie-exchange", "AGY_GEMINI_ACCOUNT",
 		"accounts/<name>/gemini/", "--hub-port 4401",
 	} {

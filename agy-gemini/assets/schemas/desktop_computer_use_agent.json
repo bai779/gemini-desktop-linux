@@ -1,0 +1,580 @@
+{
+  "groupName": "desktop_computer_use_agent",
+  "operations": [
+    {
+      "name": "click",
+      "description": "Left clicks at the coordinate.",
+      "readOnly": false,
+      "destructive": false,
+      "gate": "cua_granular",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "x": {
+            "type": "integer",
+            "description": "The x coordinate, from 0 (left) to 999 (right) of the screen."
+          },
+          "y": {
+            "type": "integer",
+            "description": "The y coordinate, from 0 (top) to 999 (bottom) of the screen."
+          },
+          "phase": {
+            "type": "string",
+            "description": "Optional. Short sentence-case sub-goal (at most 8 words, no app name). Set only when starting a new sub-goal; omit to continue the current one."
+          }
+        },
+        "required": ["x", "y"]
+      }
+    },
+    {
+      "name": "double_click",
+      "description": "Double clicks at the coordinate.",
+      "readOnly": false,
+      "destructive": false,
+      "gate": "cua_granular",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "x": {
+            "type": "integer",
+            "description": "The x coordinate, from 0 (left) to 999 (right) of the screen."
+          },
+          "y": {
+            "type": "integer",
+            "description": "The y coordinate, from 0 (top) to 999 (bottom) of the screen."
+          },
+          "phase": {
+            "type": "string",
+            "description": "Optional. Short sentence-case sub-goal (at most 8 words, no app name). Set only when starting a new sub-goal; omit to continue the current one."
+          }
+        },
+        "required": ["x", "y"]
+      }
+    },
+    {
+      "name": "triple_click",
+      "description": "Triple clicks at the coordinate.",
+      "readOnly": false,
+      "destructive": false,
+      "gate": "cua_granular",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "x": {
+            "type": "integer",
+            "description": "The x coordinate, from 0 (left) to 999 (right) of the screen."
+          },
+          "y": {
+            "type": "integer",
+            "description": "The y coordinate, from 0 (top) to 999 (bottom) of the screen."
+          },
+          "phase": {
+            "type": "string",
+            "description": "Optional. Short sentence-case sub-goal (at most 8 words, no app name). Set only when starting a new sub-goal; omit to continue the current one."
+          }
+        },
+        "required": ["x", "y"]
+      }
+    },
+    {
+      "name": "right_click",
+      "description": "Right clicks at the coordinate.",
+      "readOnly": false,
+      "destructive": false,
+      "gate": "cua_granular",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "x": {
+            "type": "integer",
+            "description": "The x coordinate, from 0 (left) to 999 (right) of the screen."
+          },
+          "y": {
+            "type": "integer",
+            "description": "The y coordinate, from 0 (top) to 999 (bottom) of the screen."
+          },
+          "phase": {
+            "type": "string",
+            "description": "Optional. Short sentence-case sub-goal (at most 8 words, no app name). Set only when starting a new sub-goal; omit to continue the current one."
+          }
+        },
+        "required": ["x", "y"]
+      }
+    },
+    {
+      "name": "middle_click",
+      "description": "Middle clicks at the coordinate.",
+      "readOnly": false,
+      "destructive": false,
+      "gate": "cua_granular",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "x": {
+            "type": "integer",
+            "description": "The x coordinate, from 0 (left) to 999 (right) of the screen."
+          },
+          "y": {
+            "type": "integer",
+            "description": "The y coordinate, from 0 (top) to 999 (bottom) of the screen."
+          },
+          "phase": {
+            "type": "string",
+            "description": "Optional. Short sentence-case sub-goal (at most 8 words, no app name). Set only when starting a new sub-goal; omit to continue the current one."
+          }
+        },
+        "required": ["x", "y"]
+      }
+    },
+    {
+      "name": "mouse_down",
+      "description": "Presses and holds the mouse button at the coordinate.",
+      "readOnly": false,
+      "destructive": false,
+      "gate": "cua_pointer_primitives",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "x": {
+            "type": "integer",
+            "description": "The x coordinate, from 0 (left) to 999 (right) of the screen."
+          },
+          "y": {
+            "type": "integer",
+            "description": "The y coordinate, from 0 (top) to 999 (bottom) of the screen."
+          },
+          "phase": {
+            "type": "string",
+            "description": "Optional. Short sentence-case sub-goal (at most 8 words, no app name). Set only when starting a new sub-goal; omit to continue the current one."
+          }
+        },
+        "required": ["x", "y"]
+      }
+    },
+    {
+      "name": "mouse_up",
+      "description": "Releases the mouse button at the coordinate.",
+      "readOnly": false,
+      "destructive": false,
+      "gate": "cua_pointer_primitives",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "x": {
+            "type": "integer",
+            "description": "The x coordinate, from 0 (left) to 999 (right) of the screen."
+          },
+          "y": {
+            "type": "integer",
+            "description": "The y coordinate, from 0 (top) to 999 (bottom) of the screen."
+          },
+          "phase": {
+            "type": "string",
+            "description": "Optional. Short sentence-case sub-goal (at most 8 words, no app name). Set only when starting a new sub-goal; omit to continue the current one."
+          }
+        },
+        "required": ["x", "y"]
+      }
+    },
+    {
+      "name": "move",
+      "description": "Move the cursor to the specified position.",
+      "readOnly": false,
+      "destructive": false,
+      "gate": "cua_granular",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "x": {
+            "type": "integer",
+            "description": "The x coordinate, from 0 (left) to 999 (right) of the screen."
+          },
+          "y": {
+            "type": "integer",
+            "description": "The y coordinate, from 0 (top) to 999 (bottom) of the screen."
+          },
+          "phase": {
+            "type": "string",
+            "description": "Optional. Short sentence-case sub-goal (at most 8 words, no app name). Set only when starting a new sub-goal; omit to continue the current one."
+          }
+        },
+        "required": ["x", "y"]
+      }
+    },
+    {
+      "name": "drag_and_drop",
+      "description": "Drags item from start_y and start_x to end_y and end_x.",
+      "readOnly": false,
+      "destructive": false,
+      "gate": "cua_granular",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "start_x": {
+            "type": "integer",
+            "description": "The start x coordinate, from 0 (left) to 999 (right) of the screen."
+          },
+          "start_y": {
+            "type": "integer",
+            "description": "The start y coordinate, from 0 (top) to 999 (bottom) of the screen."
+          },
+          "end_x": {
+            "type": "integer",
+            "description": "The end x coordinate, from 0 (left) to 999 (right) of the screen."
+          },
+          "end_y": {
+            "type": "integer",
+            "description": "The end y coordinate, from 0 (top) to 999 (bottom) of the screen."
+          },
+          "phase": {
+            "type": "string",
+            "description": "Optional. Short sentence-case sub-goal (at most 8 words, no app name). Set only when starting a new sub-goal; omit to continue the current one."
+          }
+        },
+        "required": ["start_x", "start_y", "end_x", "end_y"]
+      }
+    },
+    {
+      "name": "scroll",
+      "description": "Scrolls up, down, left, or right at a coordinate.",
+      "readOnly": false,
+      "destructive": false,
+      "gate": "cua_granular",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "x": {
+            "type": "integer",
+            "description": "The x coordinate, from 0 (left) to 999 (right) of the screen."
+          },
+          "y": {
+            "type": "integer",
+            "description": "The y coordinate, from 0 (top) to 999 (bottom) of the screen."
+          },
+          "direction": {
+            "type": "string",
+            "description": "The direction to scroll: \"up\", \"down\", \"left\", or \"right\"."
+          },
+          "magnitude_in_wheel_clicks": {
+            "type": "integer",
+            "description": "Number of mouse-wheel clicks to scroll (1 = one wheel click). Use larger values to scroll further."
+          },
+          "phase": {
+            "type": "string",
+            "description": "Optional. Short sentence-case sub-goal (at most 8 words, no app name). Set only when starting a new sub-goal; omit to continue the current one."
+          }
+        },
+        "required": ["x", "y", "direction"]
+      }
+    },
+    {
+      "name": "type",
+      "description": "Types text.",
+      "readOnly": false,
+      "destructive": false,
+      "gate": "cua_granular",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "The text to type."
+          },
+          "press_enter": {
+            "type": "boolean",
+            "description": "If true, presses enter after typing."
+          },
+          "phase": {
+            "type": "string",
+            "description": "Optional. Short sentence-case sub-goal (at most 8 words, no app name). Set only when starting a new sub-goal; omit to continue the current one."
+          }
+        },
+        "required": ["text"]
+      }
+    },
+    {
+      "name": "press_key",
+      "description": "Press the specified key and release it.",
+      "readOnly": false,
+      "destructive": false,
+      "gate": "cua_granular",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "The key to press. Specify the key as an X KeySym (e.g. 'Ctrl', 'Return', 'BackSpace', 'Tab', 'space', 'a')."
+          },
+          "phase": {
+            "type": "string",
+            "description": "Optional. Short sentence-case sub-goal (at most 8 words, no app name). Set only when starting a new sub-goal; omit to continue the current one."
+          }
+        },
+        "required": ["key"]
+      }
+    },
+    {
+      "name": "key_down",
+      "description": "Presses and holds the specified key.",
+      "readOnly": false,
+      "destructive": false,
+      "gate": "cua_granular",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "The key to press. Specify the key as an X KeySym (e.g. 'Ctrl', 'Return', 'BackSpace', 'Tab', 'space', 'a')."
+          },
+          "phase": {
+            "type": "string",
+            "description": "Optional. Short sentence-case sub-goal (at most 8 words, no app name). Set only when starting a new sub-goal; omit to continue the current one."
+          }
+        },
+        "required": ["key"]
+      }
+    },
+    {
+      "name": "key_up",
+      "description": "Releases the specified key.",
+      "readOnly": false,
+      "destructive": false,
+      "gate": "cua_granular",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "The key to release. Specify the key as an X KeySym (e.g. 'Ctrl', 'Return', 'BackSpace', 'Tab', 'space', 'a')."
+          },
+          "phase": {
+            "type": "string",
+            "description": "Optional. Short sentence-case sub-goal (at most 8 words, no app name). Set only when starting a new sub-goal; omit to continue the current one."
+          }
+        },
+        "required": ["key"]
+      }
+    },
+    {
+      "name": "hotkey",
+      "description": "Presses a key combination.",
+      "readOnly": false,
+      "destructive": false,
+      "gate": "cua_granular",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "keys": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The list of keys to press simultaneously. Specify the key as an X KeySym (e.g. 'Ctrl', 'Return', 'BackSpace', 'Tab', 'space', 'a')."
+          },
+          "phase": {
+            "type": "string",
+            "description": "Optional. Short sentence-case sub-goal (at most 8 words, no app name). Set only when starting a new sub-goal; omit to continue the current one."
+          }
+        },
+        "required": ["keys"]
+      }
+    },
+    {
+      "name": "wait",
+      "description": "Waits for the specified number of seconds.",
+      "readOnly": false,
+      "destructive": false,
+      "gate": "cua_granular",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "seconds": {
+            "type": "number",
+            "description": "Duration in seconds to wait. Accepts fractional values (e.g. 0.5 for half a second)."
+          },
+          "phase": {
+            "type": "string",
+            "description": "Optional. Short sentence-case sub-goal (at most 8 words, no app name). Set only when starting a new sub-goal; omit to continue the current one."
+          }
+        }
+      }
+    },
+    {
+      "name": "take_screenshot",
+      "description": "Returns a screenshot of the desktop GUI. If save_path is provided, also saves the screenshot to disk within a connected folder.",
+      "readOnly": true,
+      "destructive": false,
+      "gate": "cua_granular",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "save_path": {
+            "type": "string",
+            "description": "Optional absolute destination file path (must be within an active connected folder, e.g. \"/Users/username/Documents/screenshot.png\") to save the captured PNG image."
+          },
+          "phase": {
+            "type": "string",
+            "description": "Optional. Short sentence-case sub-goal (at most 8 words, no app name). Set only when starting a new sub-goal; omit to continue the current one."
+          }
+        }
+      }
+    },
+    {
+      "name": "open_app",
+      "description": "Launch an application in the background and move its window to the virtual display. If the result is the error \"There are multiple matching apps: ...\", pick one of the listed bundle identifiers and call client:open_app again with it as AppName.",
+      "readOnly": false,
+      "destructive": false,
+      "gate": "cua_granular",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "AppName": {
+            "type": "string",
+            "description": "The application to open. Prefer the display name (e.g. \"Notes\", \"Mail\", \"TextEdit\"). A bundle identifier (e.g. \"com.apple.Notes\", \"com.google.Chrome\") is also accepted when the name is ambiguous or localized. Pass \"default_web_browser\" to open the user's default browser. client:open_app opens applications, not URLs; to open a website or web app, open a browser and enter the URL in its address bar."
+          },
+          "phase": {
+            "type": "string",
+            "description": "Optional. Short sentence-case sub-goal (at most 8 words, no app name). Set only when starting a new sub-goal; omit to continue the current one."
+          }
+        },
+        "required": ["AppName"]
+      }
+    },
+    {
+      "name": "read_screen",
+      "description": "Read the full accessibility tree of the target application.",
+      "readOnly": true,
+      "destructive": false,
+      "gate": "cua_granular",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "phase": {
+            "type": "string",
+            "description": "Optional. Short sentence-case sub-goal (at most 8 words, no app name). Set only when starting a new sub-goal; omit to continue the current one."
+          }
+        }
+      }
+    },
+    {
+      "name": "read_som",
+      "description": "Set-of-Marks element enumeration for the target application.",
+      "readOnly": true,
+      "destructive": false,
+      "gate": "cua_granular",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "phase": {
+            "type": "string",
+            "description": "Optional. Short sentence-case sub-goal (at most 8 words, no app name). Set only when starting a new sub-goal; omit to continue the current one."
+          }
+        }
+      }
+    },
+    {
+      "name": "click_element",
+      "description": "Click an element by index from client:read_som result.",
+      "readOnly": false,
+      "destructive": false,
+      "gate": "cua_granular",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "ElementIndex": {
+            "type": "integer",
+            "description": "The element number from client:read_som result to click."
+          },
+          "phase": {
+            "type": "string",
+            "description": "Optional. Short sentence-case sub-goal (at most 8 words, no app name). Set only when starting a new sub-goal; omit to continue the current one."
+          }
+        },
+        "required": ["ElementIndex"]
+      }
+    },
+    {
+      "name": "get_clipboard",
+      "description": "Read the current system clipboard content.",
+      "readOnly": true,
+      "destructive": false,
+      "gate": "cua_granular",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "phase": {
+            "type": "string",
+            "description": "Optional. Short sentence-case sub-goal (at most 8 words, no app name). Set only when starting a new sub-goal; omit to continue the current one."
+          }
+        }
+      }
+    },
+    {
+      "name": "set_clipboard",
+      "description": "Set the system clipboard to the given text.",
+      "readOnly": false,
+      "destructive": false,
+      "gate": "cua_granular",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "Text": {
+            "type": "string",
+            "description": "The text to place on the clipboard."
+          },
+          "phase": {
+            "type": "string",
+            "description": "Optional. Short sentence-case sub-goal (at most 8 words, no app name). Set only when starting a new sub-goal; omit to continue the current one."
+          }
+        },
+        "required": ["Text"]
+      }
+    },
+    {
+      "name": "run_applescript",
+      "description": "Execute AppleScript code in the background (without stealing focus) to automate and interact with scriptable macOS applications (Mail, Notes, Calendar, Safari, Reminders, iWork, etc.). When client:open_app reports applescript_supported: \"true\", prefer client:run_applescript for structured data queries and mutations (e.g. reading/creating notes, reminders, calendar events, emails, or batch property reads), and use GUI actions for visual or non-scriptable interactions.",
+      "readOnly": false,
+      "destructive": true,
+      "gate": "cua_applescript",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "Script": {
+            "type": "string",
+            "description": "The AppleScript source code to execute."
+          },
+          "phase": {
+            "type": "string",
+            "description": "Optional. Short sentence-case sub-goal (at most 8 words, no app name). Set only when starting a new sub-goal; omit to continue the current one."
+          }
+        },
+        "required": ["Script"]
+      }
+    },
+    {
+      "name": "run_script",
+      "description": "Computer Use: the only tool for reading or operating the UI of native macOS apps. Runs a JavaScript snippet in an isolated per-call `JSContext` whose `cua` object drives the desktop (30-call / 35 s cap; state only survives consent pause/resume). All UI actions go through this tool; there are no separate click/type/scroll tools. Each `run_script` call starts with a fresh `globalThis`, so start every script with `const app = await cua.openApp(\"App Name\");` (accepts a display name, a bundle ID when the error is \"There are multiple matching apps: ...\", or \"default_web_browser\"; it opens apps, not URLs: to open a website, open a browser and type the URL in its address bar), which opens or focuses the app and returns its accessibility state in the tool result (`ui_state`). Open at most one app per call: opening an app may pause for the user's permission, so when the task needs another app, end the current script and open the next app with `const app = await cua.openApp(...)` in a separate `run_script` call. Batch deterministic setup steps you already know into one script, then end it with `await app.state();` so the updated accessibility tree is returned in the same call; never bundle a final commit (`Send`, `Share`, `Post`, `Submit`, `Delete`, `Buy`, `Pay`, `Allow`) into a multi-step or branching script—issue a final commit as its own single-step call after observing the composed state. Do not add `cua.wait()` / `cua.sleep()` between actions: every action already waits for the UI to settle. Prefer element-targeted actions (`await (await app.findOne(\"label\", {role: \"button\"})).click()`, `await element.type(text, {pressEnter: true})`, `await app.waitFor(label)`) over `cua.click(x, y)` coordinates; use `cua.screenshot()` only when the accessibility tree lacks the needed context, or `cua.screenshot(\"/absolute/path/in/connected/folder.png\")` to also save the PNG to disk (the path must be inside a connected folder). Return only small values (a label, a boolean, a count), never the tree: the latest tree is attached automatically as `ui_state`. The first result of a chat also carries `cua_api_reference`, the complete `cua.*` API; `cua` has no other methods, so do not probe it. Once the requested result is visible in `ui_state`, stop and answer. If an action left the state unchanged or only reached an intermediate page, try another approach before giving up. Pass `Reset=true` to discard any consent-parked continuation and reset the session.",
+      "readOnly": false,
+      "destructive": true,
+      "gate": "cua_script",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "Script": {
+            "type": "string",
+            "description": "JavaScript source. The body runs inside an isolated per-call `async` function with `cua` in scope (no state persists across separate `run_script` calls; only a consent-parked continuation resumes in place). `await` every `cua.*` / `app.*` / `element.*` call and use an explicit `return <value>;` to send a small value back (`result` field). Pattern: `const app = await cua.openApp(\"Notes\"); await (await app.findOne(\"New Note\", {role: \"button\"})).click(); await cua.type(\"Hello\", {pressEnter: true}); await app.state(); return \"typed\";`. Never combine a final commit action (`Send`, `Share`, `Post`, `Submit`, `Delete`, `Buy`, `Pay`, `Allow`) with earlier setup steps or branching in the same script. Coordinates for `cua.click(x, y)` are normalized 0-999 of the screen; prefer `app.findOne(...)` / `app.waitFor(...)` elements instead. No `setTimeout`; use `app.waitFor(label, {timeoutMs})` to wait for a specific element. Keep a script under 30 s."
+          },
+          "Reset": {
+            "type": "boolean",
+            "description": "When true, discards any consent-parked script continuation and resets the session (re-arming `cua_api_reference`) before evaluating `Script`. Defaults to false."
+          },
+          "phase": {
+            "type": "string",
+            "description": "Optional. Short sentence-case sub-goal (at most 8 words, no app name). Set only when starting a new sub-goal; omit to continue the current one."
+          }
+        },
+        "required": ["Script"]
+      }
+    }
+  ]
+}

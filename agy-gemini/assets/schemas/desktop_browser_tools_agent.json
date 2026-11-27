@@ -1,0 +1,496 @@
+{
+  "groupName": "desktop_browser_tools_agent",
+  "operations": [
+    {
+      "name": "browser_list_pages",
+      "description": "Lists the open browser tabs in the active browser target (in-app browser panel, isolated CUA browser window, or connected user browser extension) with their page_id, URL and title, marking the currently selected one with \"[selected]\". At most limit rows are returned (default 30; when there are more, the current tab comes first, then the most recently active ones) and a final line says how many more there are. Call this to find a page_id for the other browser_* operations. Read-only.",
+      "readOnly": true,
+      "destructive": false,
+      "gate": "browser_tools",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "scope": {
+            "type": "string",
+            "description": "Which windows to list: \"agent_window\" (default) for the window computer use is driving, or \"all\". Both currently return the tabs of that window only."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Maximum number of tabs to list. Default 30, at most 200. When the list is cut, the last line says how many more tabs there are."
+          },
+          "browser_target": {
+            "type": "string",
+            "enum": ["in_app", "cua_extension", "user_browser"],
+            "description": "Optional target browser environment: 'in_app' (Gemini's built-in in-app browser panel), 'cua_extension' (the isolated CUA shadow/managed browser window), or 'user_browser' (the user's personal browser extension). When omitted, routes by the target prefix on page_id (e.g. 'in_app:1', 'cua_extension:42', 'user_browser:7') or defaults to the active browser target."
+          },
+          "phase": {
+            "type": "string",
+            "description": "Optional. Short sentence-case sub-goal (at most 8 words, no app name). Set only when starting a new sub-goal; omit to continue the current one."
+          }
+        }
+      }
+    },
+    {
+      "name": "browser_new_page",
+      "description": "Opens a new tab at the given URL in the target browser (in-app browser panel, isolated CUA browser window, or connected user browser extension) and makes it the current page for subsequent browser_* calls. The result includes the new page_id.",
+      "readOnly": false,
+      "destructive": false,
+      "gate": "browser_tools",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "Absolute http(s) URL to load in the new tab."
+          },
+          "background": {
+            "type": "boolean",
+            "description": "Open the tab without bringing it to the front. Default false."
+          },
+          "browser_target": {
+            "type": "string",
+            "enum": ["in_app", "cua_extension", "user_browser"],
+            "description": "Optional target browser environment: 'in_app' (Gemini's built-in in-app browser panel), 'cua_extension' (the isolated CUA shadow/managed browser window), or 'user_browser' (the user's personal browser extension). When omitted, routes by the target prefix on page_id (e.g. 'in_app:1', 'cua_extension:42', 'user_browser:7') or defaults to the active browser target."
+          },
+          "phase": {
+            "type": "string",
+            "description": "Optional. Short sentence-case sub-goal (at most 8 words, no app name). Set only when starting a new sub-goal; omit to continue the current one."
+          }
+        },
+        "required": ["url"]
+      }
+    },
+    {
+      "name": "browser_select_page",
+      "description": "Makes an existing tab the current page for subsequent browser_* calls and, by default, brings it to the front so the user can see it. Get page_id from browser_list_pages.",
+      "readOnly": false,
+      "destructive": false,
+      "gate": "browser_tools",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "page_id": {
+            "type": "string",
+            "description": "The page_id of the tab to select, from browser_list_pages. Accepts either a bare page_id or a target-prefixed ID ('in_app:<id>', 'cua_extension:<id>', 'user_browser:<id>')."
+          },
+          "bring_to_front": {
+            "type": "boolean",
+            "description": "Focus the tab and bring its window forward. Default true."
+          },
+          "browser_target": {
+            "type": "string",
+            "enum": ["in_app", "cua_extension", "user_browser"],
+            "description": "Optional target browser environment: 'in_app' (Gemini's built-in in-app browser panel), 'cua_extension' (the isolated CUA shadow/managed browser window), or 'user_browser' (the user's personal browser extension). When omitted, routes by the target prefix on page_id (e.g. 'in_app:1', 'cua_extension:42', 'user_browser:7') or defaults to the active browser target."
+          },
+          "phase": {
+            "type": "string",
+            "description": "Optional. Short sentence-case sub-goal (at most 8 words, no app name). Set only when starting a new sub-goal; omit to continue the current one."
+          }
+        },
+        "required": ["page_id"]
+      }
+    },
+    {
+      "name": "browser_navigate",
+      "description": "Navigates a browser tab: to a URL (type \"url\", the default), or back / forward in its history, or reload. For type \"url\": if page_id is given (or a current page exists from an earlier browser_* call), that tab is navigated in place; if there is no page yet, a new tab is opened instead so the user's existing tabs are never hijacked. back / forward / reload always need an existing page. To always open a new tab, use browser_new_page.",
+      "readOnly": false,
+      "destructive": false,
+      "gate": "browser_tools",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "One of \"url\" (default), \"back\", \"forward\", \"reload\"."
+          },
+          "url": {
+            "type": "string",
+            "description": "Absolute http(s) URL to navigate to. Required when type is \"url\"."
+          },
+          "page_id": {
+            "type": "string",
+            "description": "Tab to navigate. Defaults to the current page; if none (type \"url\" only), a new tab is opened. Accepts either a bare page_id or a target-prefixed ID ('in_app:<id>', 'cua_extension:<id>', 'user_browser:<id>')."
+          },
+          "ignore_cache": {
+            "type": "boolean",
+            "description": "For type \"reload\": bypass the cache. Default false."
+          },
+          "browser_target": {
+            "type": "string",
+            "enum": ["in_app", "cua_extension", "user_browser"],
+            "description": "Optional target browser environment: 'in_app' (Gemini's built-in in-app browser panel), 'cua_extension' (the isolated CUA shadow/managed browser window), or 'user_browser' (the user's personal browser extension). When omitted, routes by the target prefix on page_id (e.g. 'in_app:1', 'cua_extension:42', 'user_browser:7') or defaults to the active browser target."
+          },
+          "phase": {
+            "type": "string",
+            "description": "Optional. Short sentence-case sub-goal (at most 8 words, no app name). Set only when starting a new sub-goal; omit to continue the current one."
+          }
+        }
+      }
+    },
+    {
+      "name": "browser_snapshot",
+      "description": "Returns the accessibility tree of the current viewport as text: one line per element with its uid, role, name, state and (for links) href. Use it to read exact text and to get uids for browser_fill / browser_click / browser_scroll. Default scope is the visible viewport (about the cost of two screenshots); use browser_scroll to reveal more, browser_find when you know what you are looking for, and scope \"full\" only when you must read the whole page. For layout, images or visual checks use take_screenshot instead. The header gives the snapshot_id and which lines of the snapshot are shown (\"lines 1-212 of 1840\"); when lines remain, the last line says how to read on. The whole snapshot is kept until the page changes, so read further lines with snapshot_id + start_line (no new page walk, same uids) or grep it with browser_find by \"pattern\" instead of taking a larger snapshot. Any action on the page or navigation discards it; uids change after navigation, so re-snapshot before acting on a changed page.",
+      "readOnly": true,
+      "destructive": false,
+      "gate": "browser_tools",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "page_id": {
+            "type": "string",
+            "description": "Tab to read. Defaults to the current page (the tab most recently created, selected or acted on). Accepts either a bare page_id or a target-prefixed ID ('in_app:<id>', 'cua_extension:<id>', 'user_browser:<id>')."
+          },
+          "scope": {
+            "type": "string",
+            "description": "What to include: \"viewport\" (default) for the elements currently on screen, \"full\" for the whole document, or \"uid:<id>\" for the subtree under one element from an earlier snapshot or browser_find result (e.g. \"uid:3_41\")."
+          },
+          "filter": {
+            "type": "string",
+            "description": "\"all\" (default) keeps headings and text as well as controls; \"interactive\" keeps only links, buttons, inputs and other controls (plus the structure around them)."
+          },
+          "max_chars": {
+            "type": "integer",
+            "description": "Maximum characters to return. Default 12000, at most 50000. Output is cut at line boundaries and the last line says which lines were left out."
+          },
+          "verbose": {
+            "type": "boolean",
+            "description": "Include every accessibility attribute. Default false; enable only when the default snapshot lacks the detail you need."
+          },
+          "snapshot_id": {
+            "type": "string",
+            "description": "Read lines of this earlier snapshot of the page (the id from its header, e.g. \"s1042\") instead of taking a new one. Defaults to the page's latest snapshot when start_line or end_line is given. Fails with extension_error_code \"stale_snapshot\" once the page has changed; then take a new snapshot. Cannot be combined with scope, filter or verbose."
+          },
+          "start_line": {
+            "type": "integer",
+            "description": "First line to return (1-based) from the cached snapshot, e.g. the line a previous result said to read on from, or a line number from browser_find by \"pattern\". Cannot be combined with scope, filter or verbose."
+          },
+          "end_line": {
+            "type": "integer",
+            "description": "Last line to return (1-based, inclusive) from the cached snapshot. Defaults to as many lines as fit in max_chars. Cannot be combined with scope, filter or verbose."
+          },
+          "browser_target": {
+            "type": "string",
+            "enum": ["in_app", "cua_extension", "user_browser"],
+            "description": "Optional target browser environment: 'in_app' (Gemini's built-in in-app browser panel), 'cua_extension' (the isolated CUA shadow/managed browser window), or 'user_browser' (the user's personal browser extension). When omitted, routes by the target prefix on page_id (e.g. 'in_app:1', 'cua_extension:42', 'user_browser:7') or defaults to the active browser target."
+          },
+          "phase": {
+            "type": "string",
+            "description": "Optional. Short sentence-case sub-goal (at most 8 words, no app name). Set only when starting a new sub-goal; omit to continue the current one."
+          }
+        }
+      }
+    },
+    {
+      "name": "browser_find",
+      "description": "Finds elements on the page by visible text, accessibility role, or CSS selector and returns only those elements (with uids) in snapshot format. Much cheaper than browser_snapshot when you know what you are looking for: a button label, a product name, \"all links in the navigation\". With by \"pattern\" it instead searches the lines of the page's latest snapshot with a pattern (a safe subset of regular expressions, see query) and returns \"<line>: <text>\" hits; pass a hit's line number to browser_snapshot as start_line to read around it. Returns up to limit matches and the total match count; zero matches is a normal result, not an error.",
+      "readOnly": true,
+      "destructive": false,
+      "gate": "browser_tools",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "What to look for: a case-insensitive substring of the element's text or name (by \"text\"), an accessibility role such as \"button\", \"link\" or \"textbox\" (by \"role\"), a CSS selector (by \"selector\"), or a pattern matched case-insensitively against each snapshot line (by \"pattern\", at most 200 characters). Pattern syntax: literal text (a backslash makes a metacharacter literal), . for any character, classes such as [a-z] or [^\"], a backslash followed by d, w or s (digit, word, space; D, W, S negate), ^ and $ for the start and end of the line, ? * + after a single character or class, a|b and (a|b). Quantified groups such as (ab)+, a quantifier after another one, {n,m} counts, back-references and lookarounds are refused with an error. Only the first 2000 characters of a line are searched."
+          },
+          "by": {
+            "type": "string",
+            "description": "How to match: \"text\" (default), \"role\", \"selector\" or \"pattern\". \"pattern\" searches the page's latest snapshot (taking a full-page one first when there is none) without walking the page again."
+          },
+          "snapshot_id": {
+            "type": "string",
+            "description": "by \"pattern\" only: the snapshot to search (the id from its header). Defaults to the page's latest snapshot. Fails with extension_error_code \"stale_snapshot\" once the page has changed."
+          },
+          "page_id": {
+            "type": "string",
+            "description": "Tab to search. Defaults to the current page. Accepts either a bare page_id or a target-prefixed ID ('in_app:<id>', 'cua_extension:<id>', 'user_browser:<id>')."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Maximum number of matches to return. Default 20, at most 100."
+          },
+          "browser_target": {
+            "type": "string",
+            "enum": ["in_app", "cua_extension", "user_browser"],
+            "description": "Optional target browser environment: 'in_app' (Gemini's built-in in-app browser panel), 'cua_extension' (the isolated CUA shadow/managed browser window), or 'user_browser' (the user's personal browser extension). When omitted, routes by the target prefix on page_id (e.g. 'in_app:1', 'cua_extension:42', 'user_browser:7') or defaults to the active browser target."
+          },
+          "phase": {
+            "type": "string",
+            "description": "Optional. Short sentence-case sub-goal (at most 8 words, no app name). Set only when starting a new sub-goal; omit to continue the current one."
+          }
+        },
+        "required": ["query"]
+      }
+    },
+    {
+      "name": "browser_scroll",
+      "description": "Scrolls a tab: by page/half/to end in a direction, or scrolls the element with the given uid into view. Works on background tabs and does not need coordinates. Returns the new scroll position; set include_snapshot to read what is now visible.",
+      "readOnly": false,
+      "destructive": false,
+      "gate": "browser_tools",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "page_id": {
+            "type": "string",
+            "description": "Tab to scroll. Defaults to the current page. Accepts either a bare page_id or a target-prefixed ID ('in_app:<id>', 'cua_extension:<id>', 'user_browser:<id>')."
+          },
+          "uid": {
+            "type": "string",
+            "description": "Scroll this element (uid from browser_snapshot or browser_find) into the middle of the viewport. When given, direction and amount are ignored."
+          },
+          "direction": {
+            "type": "string",
+            "description": "\"down\" (default), \"up\", \"left\" or \"right\"."
+          },
+          "amount": {
+            "type": "string",
+            "description": "How far: \"page\" (default, one viewport), \"half\" (half a viewport) or \"end\" (all the way in that direction)."
+          },
+          "include_snapshot": {
+            "type": "boolean",
+            "description": "Return a snapshot of the newly visible viewport in the same result. Default false."
+          },
+          "browser_target": {
+            "type": "string",
+            "enum": ["in_app", "cua_extension", "user_browser"],
+            "description": "Optional target browser environment: 'in_app' (Gemini's built-in in-app browser panel), 'cua_extension' (the isolated CUA shadow/managed browser window), or 'user_browser' (the user's personal browser extension). When omitted, routes by the target prefix on page_id (e.g. 'in_app:1', 'cua_extension:42', 'user_browser:7') or defaults to the active browser target."
+          },
+          "phase": {
+            "type": "string",
+            "description": "Optional. Short sentence-case sub-goal (at most 8 words, no app name). Set only when starting a new sub-goal; omit to continue the current one."
+          }
+        }
+      }
+    },
+    {
+      "name": "browser_click",
+      "description": "Clicks the element with the given uid from the latest browser_snapshot of that page. Set include_snapshot to true when you expect the page to change so the fresh snapshot comes back in the same result.",
+      "readOnly": false,
+      "destructive": false,
+      "gate": "browser_tools",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "uid": {
+            "type": "string",
+            "description": "Element uid from the latest browser_snapshot or browser_find on that page."
+          },
+          "page_id": {
+            "type": "string",
+            "description": "Tab containing the element. Defaults to the current page. Accepts either a bare page_id or a target-prefixed ID ('in_app:<id>', 'cua_extension:<id>', 'user_browser:<id>')."
+          },
+          "double_click": {
+            "type": "boolean",
+            "description": "Double-click instead of single click. Default false."
+          },
+          "include_snapshot": {
+            "type": "boolean",
+            "description": "Return a fresh accessibility snapshot after the click. Default false."
+          },
+          "browser_target": {
+            "type": "string",
+            "enum": ["in_app", "cua_extension", "user_browser"],
+            "description": "Optional target browser environment: 'in_app' (Gemini's built-in in-app browser panel), 'cua_extension' (the isolated CUA shadow/managed browser window), or 'user_browser' (the user's personal browser extension). When omitted, routes by the target prefix on page_id (e.g. 'in_app:1', 'cua_extension:42', 'user_browser:7') or defaults to the active browser target."
+          },
+          "phase": {
+            "type": "string",
+            "description": "Optional. Short sentence-case sub-goal (at most 8 words, no app name). Set only when starting a new sub-goal; omit to continue the current one."
+          }
+        },
+        "required": ["uid"]
+      }
+    },
+    {
+      "name": "browser_fill",
+      "description": "Sets the value of an input, textarea or select element identified by uid, replacing any existing text. For checkboxes and toggles pass \"true\" or \"false\"; for radio buttons pass \"true\". Prefer this over browser_type for form fields.",
+      "readOnly": false,
+      "destructive": false,
+      "gate": "browser_tools",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "uid": {
+            "type": "string",
+            "description": "Element uid from the latest browser_snapshot or browser_find on that page."
+          },
+          "value": {
+            "type": "string",
+            "description": "Text to enter, or the option to select."
+          },
+          "page_id": {
+            "type": "string",
+            "description": "Tab containing the element. Defaults to the current page. Accepts either a bare page_id or a target-prefixed ID ('in_app:<id>', 'cua_extension:<id>', 'user_browser:<id>')."
+          },
+          "include_snapshot": {
+            "type": "boolean",
+            "description": "Return a fresh accessibility snapshot after filling. Default false."
+          },
+          "browser_target": {
+            "type": "string",
+            "enum": ["in_app", "cua_extension", "user_browser"],
+            "description": "Optional target browser environment: 'in_app' (Gemini's built-in in-app browser panel), 'cua_extension' (the isolated CUA shadow/managed browser window), or 'user_browser' (the user's personal browser extension). When omitted, routes by the target prefix on page_id (e.g. 'in_app:1', 'cua_extension:42', 'user_browser:7') or defaults to the active browser target."
+          },
+          "phase": {
+            "type": "string",
+            "description": "Optional. Short sentence-case sub-goal (at most 8 words, no app name). Set only when starting a new sub-goal; omit to continue the current one."
+          }
+        },
+        "required": ["uid", "value"]
+      }
+    },
+    {
+      "name": "browser_fill_form",
+      "description": "Fills several form fields in one call: each element is {\"uid\": ..., \"value\": ...} using uids from the latest browser_snapshot. Prefer this over repeated browser_fill / browser_click when a form has more than one field; it is faster and avoids stale uids between steps. For checkboxes and toggles pass \"true\" or \"false\"; for radio buttons pass \"true\".",
+      "readOnly": false,
+      "destructive": false,
+      "gate": "browser_tools",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "elements": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "uid": {
+                  "type": "string",
+                  "description": "Element uid from the latest browser_snapshot or browser_find."
+                },
+                "value": {
+                  "type": "string",
+                  "description": "Text to enter, or the option to select."
+                }
+              },
+              "required": ["uid", "value"]
+            },
+            "description": "List of {\"uid\": string, \"value\": string} objects to fill, in order."
+          },
+          "page_id": {
+            "type": "string",
+            "description": "Tab to act on. Defaults to the current page. Accepts either a bare page_id or a target-prefixed ID ('in_app:<id>', 'cua_extension:<id>', 'user_browser:<id>')."
+          },
+          "include_snapshot": {
+            "type": "boolean",
+            "description": "Return a fresh accessibility snapshot after the action. Default false."
+          },
+          "browser_target": {
+            "type": "string",
+            "enum": ["in_app", "cua_extension", "user_browser"],
+            "description": "Optional target browser environment: 'in_app' (Gemini's built-in in-app browser panel), 'cua_extension' (the isolated CUA shadow/managed browser window), or 'user_browser' (the user's personal browser extension). When omitted, routes by the target prefix on page_id (e.g. 'in_app:1', 'cua_extension:42', 'user_browser:7') or defaults to the active browser target."
+          },
+          "phase": {
+            "type": "string",
+            "description": "Optional. Short sentence-case sub-goal (at most 8 words, no app name). Set only when starting a new sub-goal; omit to continue the current one."
+          }
+        },
+        "required": ["elements"]
+      }
+    },
+    {
+      "name": "browser_wait_for",
+      "description": "Waits until the given text appears anywhere on the page, then returns. Use after a click or navigation that loads content asynchronously, before taking the next snapshot.",
+      "readOnly": true,
+      "destructive": false,
+      "gate": "browser_tools",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "Text expected to appear on the page."
+          },
+          "page_id": {
+            "type": "string",
+            "description": "Tab to watch. Defaults to the current page. Accepts either a bare page_id or a target-prefixed ID ('in_app:<id>', 'cua_extension:<id>', 'user_browser:<id>')."
+          },
+          "timeout_ms": {
+            "type": "integer",
+            "description": "Maximum wait in milliseconds; values above 12000 are capped to 12000."
+          },
+          "browser_target": {
+            "type": "string",
+            "enum": ["in_app", "cua_extension", "user_browser"],
+            "description": "Optional target browser environment: 'in_app' (Gemini's built-in in-app browser panel), 'cua_extension' (the isolated CUA shadow/managed browser window), or 'user_browser' (the user's personal browser extension). When omitted, routes by the target prefix on page_id (e.g. 'in_app:1', 'cua_extension:42', 'user_browser:7') or defaults to the active browser target."
+          },
+          "phase": {
+            "type": "string",
+            "description": "Optional. Short sentence-case sub-goal (at most 8 words, no app name). Set only when starting a new sub-goal; omit to continue the current one."
+          }
+        },
+        "required": ["text"]
+      }
+    },
+    {
+      "name": "browser_handle_dialog",
+      "description": "Accepts or dismisses a JavaScript dialog (alert, confirm, prompt, beforeunload) that a page opened. If a browser_* call reports that a dialog is blocking the page, call this first, then retry.",
+      "readOnly": false,
+      "destructive": false,
+      "gate": "browser_tools",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "description": "\"accept\" or \"dismiss\"."
+          },
+          "prompt_text": {
+            "type": "string",
+            "description": "Text to enter when the dialog is a prompt and action is \"accept\"."
+          },
+          "page_id": {
+            "type": "string",
+            "description": "Tab to act on. Defaults to the current page. Accepts either a bare page_id or a target-prefixed ID ('in_app:<id>', 'cua_extension:<id>', 'user_browser:<id>')."
+          },
+          "browser_target": {
+            "type": "string",
+            "enum": ["in_app", "cua_extension", "user_browser"],
+            "description": "Optional target browser environment: 'in_app' (Gemini's built-in in-app browser panel), 'cua_extension' (the isolated CUA shadow/managed browser window), or 'user_browser' (the user's personal browser extension). When omitted, routes by the target prefix on page_id (e.g. 'in_app:1', 'cua_extension:42', 'user_browser:7') or defaults to the active browser target."
+          },
+          "phase": {
+            "type": "string",
+            "description": "Optional. Short sentence-case sub-goal (at most 8 words, no app name). Set only when starting a new sub-goal; omit to continue the current one."
+          }
+        },
+        "required": ["action"]
+      }
+    },
+    {
+      "name": "browser_evaluate_script",
+      "description": "Runs a JavaScript function in the page and returns its JSON-serializable result. Only available when the user has turned on \"Allow Gemini to run scripts on pages\" under Computer Use in Gemini Settings; otherwise the call fails with a message saying so and you should use browser_snapshot / browser_click / browser_fill instead. Use it for reading structured data or for interactions the other browser_* operations cannot express. Never use it to submit forms, click buttons or navigate (use browser_click / browser_fill / browser_navigate so those actions stay visible), and never to bypass sign-in, payment or consent screens.",
+      "readOnly": false,
+      "destructive": true,
+      "gate": "browser_script_tools",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "function": {
+            "type": "string",
+            "description": "A JavaScript function declaration, e.g. \"() => document.title\" or \"(el) => el.innerText\". It may be async."
+          },
+          "args": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Optional string arguments passed to the function in order."
+          },
+          "page_id": {
+            "type": "string",
+            "description": "Tab to act on. Defaults to the current page. Accepts either a bare page_id or a target-prefixed ID ('in_app:<id>', 'cua_extension:<id>', 'user_browser:<id>')."
+          },
+          "browser_target": {
+            "type": "string",
+            "enum": ["in_app", "cua_extension", "user_browser"],
+            "description": "Optional target browser environment: 'in_app' (Gemini's built-in in-app browser panel), 'cua_extension' (the isolated CUA shadow/managed browser window), or 'user_browser' (the user's personal browser extension). When omitted, routes by the target prefix on page_id (e.g. 'in_app:1', 'cua_extension:42', 'user_browser:7') or defaults to the active browser target."
+          },
+          "phase": {
+            "type": "string",
+            "description": "Optional. Short sentence-case sub-goal (at most 8 words, no app name). Set only when starting a new sub-goal; omit to continue the current one."
+          }
+        },
+        "required": ["function"]
+      }
+    }
+  ]
+}

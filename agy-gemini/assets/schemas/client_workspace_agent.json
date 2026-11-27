@@ -1,0 +1,80 @@
+{
+  "groupName": "client_workspace_agent",
+  "operations": [
+    {
+      "name": "download_from_drive",
+      "description": "Download a file from Google Drive by its file ID. Saves the file to the given destination path on the local filesystem, or a temporary directory if no path is specified.",
+      "readOnly": true,
+      "destructive": false,
+      "gate": "always",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "FileId": {
+            "type": "string",
+            "description": "The Google Drive file ID to download."
+          },
+          "DestinationPath": {
+            "type": "string",
+            "description": "The absolute path on the local filesystem where the file should be saved. Defaults to a temporary directory if omitted."
+          }
+        },
+        "required": ["FileId"]
+      }
+    },
+    {
+      "name": "export_from_drive",
+      "description": "Exports a Google Workspace file (Docs, Sheets, Slides) to a specified format and save it to the local Mac filesystem. Supported formats: pdf, docx, xlsx, pptx, csv, txt, html. Saves the exported file to the given path or a temporary directory.",
+      "readOnly": true,
+      "destructive": false,
+      "gate": "always",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "FileId": {
+            "type": "string",
+            "description": "The Google Drive file ID of the Workspace file to export."
+          },
+          "MimeType": {
+            "type": "string",
+            "description": "The MIME type to export to. Must be one of: 'application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' (docx), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' (xlsx), 'application/vnd.openxmlformats-officedocument.presentationml.presentation' (pptx), 'text/csv', 'text/plain', 'text/html'. Defaults to 'application/pdf'."
+          },
+          "DestinationPath": {
+            "type": "string",
+            "description": "The absolute path on the local filesystem where the exported file should be saved. Defaults to a temporary directory if omitted."
+          }
+        },
+        "required": ["FileId"]
+      }
+    },
+    {
+      "name": "upload_to_drive",
+      "description": "Upload a local file from the Mac filesystem to Google Drive. Local desktop tasks should keep files on the local Mac filesystem by default; call this tool ONLY when the user explicitly asks to upload or save to Google Drive or Google Workspace (Docs, Sheets, Slides), when converting a file to a native Workspace format so Workspace tools can edit or comment on it, when a final deliverable must be shared externally beyond the local device via a Drive link (such as in an email or calendar invite), or when the source file or target folder is in Drive. Never upload intermediate builder or helper scripts (such as .py or .sh scripts written to drive a local app), unrequested intermediate exports or standalone sidecar files whose primary deliverable is not being uploaded, temporary scratch files, or empty (0-byte) files from failed runs. By default the file keeps its original format. Set ConvertToWorkspaceFormat=true to convert Office and tabular files (.docx, .xlsx, .pptx, .csv, etc.) to native Google Docs, Sheets, or Slides, which is required before commenting on or editing the file with Workspace tools. Returns the new file's Drive ID and MIME type.",
+      "readOnly": false,
+      "destructive": false,
+      "gate": "always",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "FilePath": {
+            "type": "string",
+            "description": "The absolute path to the local file to upload."
+          },
+          "FileName": {
+            "type": "string",
+            "description": "Display name for the file in Drive. Defaults to the local filename."
+          },
+          "ParentFolderId": {
+            "type": "string",
+            "description": "The Google Drive folder ID to upload the file into. If omitted, uploads to the user's root Drive folder."
+          },
+          "ConvertToWorkspaceFormat": {
+            "type": "boolean",
+            "description": "Whether to convert an Office or tabular file (.docx, .doc, .odt, .rtf, .xlsx, .xls, .ods, .csv, .tsv, .pptx, .ppt, .odp) into a native Google Doc, Sheet, or Slides on upload. Defaults to false, which keeps the original format (e.g., \"save it as docx to Drive\"). Set to true only when conversion is needed: you plan to comment on, edit, or otherwise use Workspace tools on the uploaded file, or the user asks for a Google Doc, Sheet, or Slides. Other files (PDF, images, archives, etc.) are never converted. If conversion fails, the file is uploaded in its original format; check mime_type in the result."
+          }
+        },
+        "required": ["FilePath"]
+      }
+    }
+  ]
+}

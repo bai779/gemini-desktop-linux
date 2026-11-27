@@ -1,3 +1,6 @@
 current/
 .tmp/
 agy-gemini/agy-gemini
+linux-desktop/native/target/
+linux-desktop/app/
+linux-desktop/native/gemini_native.node
