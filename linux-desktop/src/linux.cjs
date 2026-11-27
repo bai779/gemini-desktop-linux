@@ -87,7 +87,7 @@ function setAutostart(enabled) {
         temporary,
         '[Desktop Entry]\nType=Application\nName=Gemini\n' +
           `Exec=${launcher} --hide\nTryExec=${launcher}\n` +
-          'Icon=gemini-desktop\nTerminal=false\nX-GNOME-Autostart-enabled=true\n',
+          'Icon=com.google.Gemini\nTerminal=false\nX-GNOME-Autostart-enabled=true\n',
         {mode: 0o600}
       );
       fs.renameSync(temporary, filename);

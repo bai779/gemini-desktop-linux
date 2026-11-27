@@ -2,13 +2,18 @@
 # SPDX-License-Identifier: MIT
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")"
+SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_PATH")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-APP_DIR="${GEMINI_APP_DIR:-$SCRIPT_DIR/app}"
+IN_REPO=0
+if [[ -f "$SCRIPT_DIR/prepare.cjs" ]]; then
+  IN_REPO=1
+fi
 
 MOCK_CLOUD=0
 NO_CONNECTOR=0
 CONNECTOR_BIN="${AGY_GEMINI_BIN:-}"
+DEVICE_ID_ARG=""
 ELECTRON_ARGS=()
 
 while [[ $# -gt 0 ]]; do
@@ -25,6 +30,18 @@ while [[ $# -gt 0 ]]; do
       CONNECTOR_BIN="${2:?--connector-bin requires a path}"
       shift 2
       ;;
+    --connector-bin=*)
+      CONNECTOR_BIN="${1#--connector-bin=}"
+      shift
+      ;;
+    --device-id)
+      DEVICE_ID_ARG="${2:?--device-id requires a value}"
+      shift 2
+      ;;
+    --device-id=*)
+      DEVICE_ID_ARG="${1#--device-id=}"
+      shift
+      ;;
     *)
       ELECTRON_ARGS+=("$1")
       shift
@@ -32,14 +49,54 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if [[ ! -f "$APP_DIR/src/main.js" ]]; then
-  echo "App bundle not prepared at $APP_DIR; running prepare.cjs..." >&2
-  node "$SCRIPT_DIR/prepare.cjs" "$APP_DIR"
+# Auto-discover Electron app directory: explicit env > repo checkout > installed /usr/lib/gemini-desktop
+APP_DIR="${GEMINI_APP_DIR:-}"
+if [[ -z "$APP_DIR" ]]; then
+  if [[ "$IN_REPO" -eq 1 ]]; then
+    APP_DIR="$SCRIPT_DIR/app"
+  elif [[ -f /usr/lib/gemini-desktop/src/main.js ]]; then
+    APP_DIR="/usr/lib/gemini-desktop"
+  elif [[ -f "$SCRIPT_DIR/app/src/main.js" ]]; then
+    APP_DIR="$SCRIPT_DIR/app"
+  else
+    echo "Error: Gemini Desktop app bundle not found in /usr/lib/gemini-desktop or $SCRIPT_DIR/app." >&2
+    exit 1
+  fi
 fi
+
+if [[ ! -f "$APP_DIR/src/main.js" ]]; then
+  if [[ "$IN_REPO" -eq 1 && -f "$SCRIPT_DIR/prepare.cjs" ]]; then
+    echo "App bundle not prepared at $APP_DIR; running prepare.cjs..." >&2
+    node "$SCRIPT_DIR/prepare.cjs" --out "$APP_DIR"
+  else
+    echo "Error: Gemini Desktop app bundle missing src/main.js at $APP_DIR." >&2
+    exit 1
+  fi
+fi
+
+ELECTRON_BIN="${GEMINI_ELECTRON:-}"
+if [[ -z "$ELECTRON_BIN" ]]; then
+  if [[ -x /usr/bin/electron44 ]]; then
+    ELECTRON_BIN=/usr/bin/electron44
+  elif command -v electron >/dev/null 2>&1; then
+    ELECTRON_BIN="$(command -v electron)"
+  else
+    echo "Error: neither /usr/bin/electron44 nor electron found on PATH." >&2
+    exit 1
+  fi
+fi
+
+run_node() {
+  if command -v node >/dev/null 2>&1; then
+    node "$@"
+  else
+    ELECTRON_RUN_AS_NODE=1 "$ELECTRON_BIN" "$@"
+  fi
+}
 
 # Resolve deterministic localDeviceId matching Electron's Wc() (settings.json or UUIDv5 of machine-id)
 resolve_device_id() {
-  node -e '
+  run_node -e '
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -82,11 +139,19 @@ if (machineId) {
 '
 }
 
-DEVICE_ID="${AGY_DEVICE_ID:-$(resolve_device_id)}"
+if [[ -n "$DEVICE_ID_ARG" ]]; then
+  DEVICE_ID="$DEVICE_ID_ARG"
+else
+  DEVICE_ID="${AGY_DEVICE_ID:-$(resolve_device_id)}"
+fi
 export AGY_DEVICE_ID="$DEVICE_ID"
 
 if [[ -z "$CONNECTOR_BIN" ]]; then
-  if [[ -x "$REPO_ROOT/agy-gemini/agy-gemini" ]]; then
+  if [[ "$IN_REPO" -eq 1 && -x "$REPO_ROOT/agy-gemini/agy-gemini" ]]; then
+    CONNECTOR_BIN="$REPO_ROOT/agy-gemini/agy-gemini"
+  elif [[ -x /usr/lib/gemini-desktop/agy-gemini ]]; then
+    CONNECTOR_BIN="/usr/lib/gemini-desktop/agy-gemini"
+  elif [[ -x "$REPO_ROOT/agy-gemini/agy-gemini" ]]; then
     CONNECTOR_BIN="$REPO_ROOT/agy-gemini/agy-gemini"
   elif command -v agy-gemini >/dev/null 2>&1; then
     CONNECTOR_BIN="$(command -v agy-gemini)"
@@ -112,8 +177,10 @@ if [[ "$NO_CONNECTOR" -eq 0 && -z "${AGY_CONNECTOR_URL:-}" && -n "$CONNECTOR_BIN
     CONNECTOR_ARGS+=(--mock-cloud)
   fi
 
-  FIFO_DIR="$REPO_ROOT/.tmp/connector-run-$$"
+  RUNTIME_BASE="${XDG_RUNTIME_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/gemini-desktop}"
+  FIFO_DIR="$RUNTIME_BASE/gemini-desktop-connector-$$"
   mkdir -p "$FIFO_DIR"
+  chmod 700 "$FIFO_DIR"
   READY_LOG="$FIFO_DIR/connector.stdout"
   : > "$READY_LOG"
 
@@ -135,7 +202,7 @@ if [[ "$NO_CONNECTOR" -eq 0 && -z "${AGY_CONNECTOR_URL:-}" && -n "$CONNECTOR_BIN
   done
 
   if [[ -n "$READY_LINE" ]]; then
-    eval "$(node -e '
+    eval "$(run_node -e '
 const line = process.argv[1] || "";
 try {
   const obj = JSON.parse(line);
@@ -159,17 +226,9 @@ if [[ -r "$flags_file" ]]; then
   done < "$flags_file"
 fi
 
-ELECTRON_BIN="${GEMINI_ELECTRON:-}"
-if [[ -z "$ELECTRON_BIN" ]]; then
-  if [[ -x /usr/bin/electron44 ]]; then
-    ELECTRON_BIN=/usr/bin/electron44
-  elif command -v electron >/dev/null 2>&1; then
-    ELECTRON_BIN="$(command -v electron)"
-  else
-    echo "Error: neither /usr/bin/electron44 nor electron found on PATH." >&2
-    exit 1
-  fi
-fi
-
 export ELECTRON_FORCE_IS_PACKAGED=true
-"$ELECTRON_BIN" "$APP_DIR" "${flags[@]}" "${ELECTRON_ARGS[@]}"
+if [[ -n "$CONNECTOR_PID" ]]; then
+  "$ELECTRON_BIN" "$APP_DIR" "${flags[@]}" "${ELECTRON_ARGS[@]}"
+else
+  exec "$ELECTRON_BIN" "$APP_DIR" "${flags[@]}" "${ELECTRON_ARGS[@]}"
+fi

@@ -557,3 +557,109 @@ printf "URL=%s\\nTOKEN=%s\\nDEVICE=%s\\nPACKAGED=%s\\nAPP=%s\\n" \\
   );
   assert.match(captured, /^PACKAGED=true$/m);
 });
+
+test('prepare.cjs pure-Node ASAR unpacker and CLI flags work end-to-end', () => {
+  const asarPath = path.join(REPO_ROOT, 'current', 'win-1.21.1', 'extracted', 'resources', 'app.asar');
+  assert.ok(fs.existsSync(asarPath), 'app.asar must exist for ASAR extraction test');
+
+  const extractedDir = path.join(TMP_ROOT, 'asar-extracted');
+  execFileSync(
+    process.execPath,
+    [path.join(DESKTOP_DIR, 'prepare.cjs'), '--extract-asar', asarPath, extractedDir, '--quiet'],
+    {stdio: 'pipe'}
+  );
+  assert.ok(fs.existsSync(path.join(extractedDir, 'src', 'main.js')));
+  assert.ok(fs.existsSync(path.join(extractedDir, 'assets', 'icon.png')));
+  assert.ok(fs.existsSync(path.join(extractedDir, 'src', '_locales', 'en', 'messages.json')));
+
+  const cliOutDir = path.join(TMP_ROOT, 'cli-prepared-app');
+  execFileSync(
+    process.execPath,
+    [
+      path.join(DESKTOP_DIR, 'prepare.cjs'),
+      '--source',
+      extractedDir,
+      '--out',
+      cliOutDir,
+      '--native',
+      path.join(DESKTOP_DIR, 'native', 'gemini_native.node'),
+      '--quiet',
+    ],
+    {stdio: 'pipe'}
+  );
+  assert.ok(fs.existsSync(path.join(cliOutDir, 'src', 'main.js')));
+  assert.ok(fs.existsSync(path.join(cliOutDir, 'src', 'gemini_native.node')));
+  assert.ok(fs.existsSync(path.join(cliOutDir, 'src', 'tasks-ui', 'index.html')));
+
+  const asarDirectOut = path.join(TMP_ROOT, 'asar-direct-app');
+  execFileSync(
+    process.execPath,
+    [
+      path.join(DESKTOP_DIR, 'prepare.cjs'),
+      '--asar',
+      asarPath,
+      '--out',
+      asarDirectOut,
+      '--native',
+      path.join(DESKTOP_DIR, 'native', 'gemini_native.node'),
+      '--quiet',
+    ],
+    {stdio: 'pipe'}
+  );
+  assert.ok(fs.existsSync(path.join(asarDirectOut, 'src', 'tasks-view.cjs')));
+});
+
+test('gemini-desktop-linux supports --device-id, flags.conf, --no-connector, and installed mode', () => {
+  const launcherSrc = path.join(DESKTOP_DIR, 'gemini-desktop-linux');
+  const installedBinDir = path.join(TMP_ROOT, 'fake-usr-bin');
+  const installedLauncher = path.join(installedBinDir, 'gemini-desktop');
+  const fakeAppDir = path.join(TMP_ROOT, 'fake-installed-app');
+  const xdgConfig = path.join(TMP_ROOT, 'xdg-cfg-launcher');
+  const xdgRuntime = path.join(TMP_ROOT, 'xdg-rt-launcher');
+  fs.mkdirSync(installedBinDir, {recursive: true});
+  fs.mkdirSync(path.join(fakeAppDir, 'src'), {recursive: true});
+  fs.mkdirSync(xdgConfig, {recursive: true});
+  fs.mkdirSync(xdgRuntime, {recursive: true});
+  fs.copyFileSync(launcherSrc, installedLauncher);
+  fs.chmodSync(installedLauncher, 0o755);
+  fs.writeFileSync(path.join(fakeAppDir, 'src', 'main.js'), '// stub\n');
+  fs.writeFileSync(
+    path.join(xdgConfig, 'gemini-desktop-flags.conf'),
+    '# comment line\n\n--ozone-platform-hint=auto\n--enable-wayland-ime\n'
+  );
+
+  const fakeElectron = path.join(TMP_ROOT, 'fake-electron-installed.sh');
+  const capturedFile = path.join(TMP_ROOT, 'captured-installed.txt');
+  fs.writeFileSync(
+    fakeElectron,
+    `#!/usr/bin/env bash
+printf "DEVICE=%s\\nURL=%s\\nARGS=%s\\n" "$AGY_DEVICE_ID" "\${AGY_CONNECTOR_URL:-}" "$*" > "${capturedFile}"
+`,
+    {mode: 0o755}
+  );
+
+  const customDevice = '11111111-2222-5333-8444-555555555555';
+  execFileSync(
+    installedLauncher,
+    ['--no-connector', '--device-id', customDevice, '--open-settings'],
+    {
+      env: {
+        ...process.env,
+        GEMINI_APP_DIR: fakeAppDir,
+        GEMINI_ELECTRON: fakeElectron,
+        XDG_CONFIG_HOME: xdgConfig,
+        XDG_RUNTIME_DIR: xdgRuntime,
+        AGY_DEVICE_ID: '',
+        AGY_CONNECTOR_URL: '',
+      },
+      stdio: 'pipe',
+    }
+  );
+
+  const captured = fs.readFileSync(capturedFile, 'utf8');
+  assert.match(captured, new RegExp(`^DEVICE=${customDevice}$`, 'm'));
+  assert.match(captured, /^URL=$/m);
+  assert.match(captured, /--ozone-platform-hint=auto/);
+  assert.match(captured, /--enable-wayland-ime/);
+  assert.match(captured, /--open-settings/);
+});
