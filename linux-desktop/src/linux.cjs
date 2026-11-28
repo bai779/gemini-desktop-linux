@@ -376,11 +376,27 @@ async function openSettings(kind) {
   return true;
 }
 
+function computeLayoutBounds(contentBounds, topBarHeight = 36, extraTopOffset = 0) {
+  const width = Math.max(0, Math.round(Number(contentBounds?.width) || 0));
+  const height = Math.max(0, Math.round(Number(contentBounds?.height) || 0));
+  const tb = Math.max(0, Math.round(Number(topBarHeight) || 0));
+  const extra = Math.max(0, Math.round(Number(extraTopOffset) || 0));
+  const topBarActualHeight = Math.min(height, tb);
+  const contentY = topBarActualHeight + extra;
+  return {
+    topBar: {x: 0, y: 0, width, height: topBarActualHeight},
+    backBar: {x: 0, y: topBarActualHeight, width, height: Math.min(Math.max(0, height - topBarActualHeight), extra)},
+    content: {x: 0, y: contentY, width, height: Math.max(0, height - contentY)},
+    tasks: {x: 0, y: topBarActualHeight, width, height: Math.max(0, height - topBarActualHeight)},
+  };
+}
+
 module.exports = {
   start,
   send,
   stop,
   closeToTray,
+  computeLayoutBounds,
   logDir,
   crashDir,
   stateDir,

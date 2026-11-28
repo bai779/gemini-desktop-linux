@@ -208,6 +208,59 @@ func TestReadinessAuthStatusAndTools(t *testing.T) {
 	if len(devs[0].DesktopDeviceInfo.ToolDeclarations) < 55 {
 		t.Fatalf("expected >=55 tool declarations in RegisterDevice, got %d", len(devs[0].DesktopDeviceInfo.ToolDeclarations))
 	}
+	// Regression check: ToolDeclarations must serialize OpenAPI GenAISchema (.learning.genai.beyond.Schema) in field 3
+	var runCmdDecl *proto.ToolDeclaration
+	for _, td := range devs[0].DesktopDeviceInfo.ToolDeclarations {
+		if td.Name == "run_command" {
+			runCmdDecl = td
+			break
+		}
+	}
+	if runCmdDecl == nil || runCmdDecl.Parameters == nil {
+		t.Fatalf("expected run_command ToolDeclaration with GenAISchema Parameters")
+	}
+	if runCmdDecl.Parameters.Type != proto.GenAISchemaTypeObject ||
+		runCmdDecl.Parameters.Properties["CommandLine"] == nil ||
+		runCmdDecl.Parameters.Properties["CommandLine"].Type != proto.GenAISchemaTypeString ||
+		runCmdDecl.Parameters.Properties["WaitMsBeforeAsync"] == nil ||
+		runCmdDecl.Parameters.Properties["WaitMsBeforeAsync"].Type != proto.GenAISchemaTypeInteger ||
+		runCmdDecl.Parameters.Properties["RequiresNetworkAccess"] == nil ||
+		runCmdDecl.Parameters.Properties["RequiresNetworkAccess"].Type != proto.GenAISchemaTypeBoolean {
+		t.Fatalf("unexpected run_command GenAISchema: %+v", runCmdDecl.Parameters)
+	}
+	tdRaw, err := proto.Marshal(runCmdDecl)
+	if err != nil {
+		t.Fatalf("marshal run_command ToolDeclaration: %v", err)
+	}
+	var gotParamsBytes []byte
+	tdDec := proto.NewDecoder(tdRaw)
+	for tdDec.More() {
+		fn, wt, err := tdDec.NextTag()
+		if err != nil {
+			t.Fatalf("ToolDeclaration NextTag: %v", err)
+		}
+		if fn == 3 {
+			if wt != proto.WireBytes {
+				t.Fatalf("ToolDeclaration field 3 wire type = %v, want WireBytes", wt)
+			}
+			gotParamsBytes, err = tdDec.ReadBytes()
+			if err != nil {
+				t.Fatalf("ToolDeclaration ReadBytes(3): %v", err)
+			}
+		} else if _, err := tdDec.Skip(fn, wt); err != nil {
+			t.Fatalf("ToolDeclaration Skip(%d): %v", fn, err)
+		}
+	}
+	if len(gotParamsBytes) == 0 {
+		t.Fatalf("missing field 3 bytes on run_command ToolDeclaration")
+	}
+	pDec := proto.NewDecoder(gotParamsBytes)
+	if fn, wt, err := pDec.NextTag(); err != nil || fn != 1 || wt != proto.WireVarint {
+		t.Fatalf("GenAISchema field 1 tag = (%d, %v, %v), want (1, WireVarint, nil)", fn, wt, err)
+	}
+	if typ, err := pDec.ReadInt32(); err != nil || typ != proto.GenAISchemaTypeObject {
+		t.Fatalf("GenAISchema field 1 value = (%d, %v), want (%d, nil)", typ, err, proto.GenAISchemaTypeObject)
+	}
 
 	// 2. Auth rejection (missing & wrong token on REST and SSE)
 	resp, body := doJSON(t, http.MethodGet, srv.URL()+"/api/v1/status", "", nil)

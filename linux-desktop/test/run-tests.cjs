@@ -453,6 +453,31 @@ test('linux.cjs XDG paths, autostart, accelerator, and updates', async () => {
 
     const upd = await linux.updates();
     assert.equal(upd.status, 'unavailable');
+
+    // Non-overlapping top-bar / back-bar / main content / tasks layout math
+    const normal = linux.computeLayoutBounds({x: 60, y: 60, width: 1200, height: 900}, 36, 0);
+    assert.deepEqual(normal.topBar, {x: 0, y: 0, width: 1200, height: 36});
+    assert.deepEqual(normal.content, {x: 0, y: 36, width: 1200, height: 864});
+    assert.deepEqual(normal.tasks, {x: 0, y: 36, width: 1200, height: 864});
+    assert.ok(normal.topBar.y + normal.topBar.height <= normal.content.y);
+    assert.ok(normal.topBar.y + normal.topBar.height <= normal.tasks.y);
+
+    const withBackBar = linux.computeLayoutBounds({width: 1200, height: 900}, 36, 44);
+    assert.deepEqual(withBackBar.topBar, {x: 0, y: 0, width: 1200, height: 36});
+    assert.deepEqual(withBackBar.backBar, {x: 0, y: 36, width: 1200, height: 44});
+    assert.deepEqual(withBackBar.content, {x: 0, y: 80, width: 1200, height: 820});
+    assert.deepEqual(withBackBar.tasks, {x: 0, y: 36, width: 1200, height: 864});
+    assert.equal(
+      withBackBar.topBar.height + withBackBar.backBar.height + withBackBar.content.height,
+      900
+    );
+
+    const tiny = linux.computeLayoutBounds({width: 300, height: 20}, 36, 44);
+    assert.deepEqual(tiny.topBar, {x: 0, y: 0, width: 300, height: 20});
+    assert.equal(tiny.content.height, 0);
+    assert.equal(tiny.tasks.height, 0);
+    assert.ok(tiny.topBar.y + tiny.topBar.height <= tiny.content.y);
+    assert.ok(tiny.topBar.y + tiny.topBar.height <= tiny.tasks.y);
   } finally {
     if (prevState === undefined) delete process.env.XDG_STATE_HOME;
     else process.env.XDG_STATE_HOME = prevState;
@@ -465,7 +490,7 @@ test('prepare.cjs builds patched 1.21.1 app cleanly and all JS/UI files validate
   const {prepare} = require(path.join(DESKTOP_DIR, 'prepare.cjs'));
   const outDir = path.join(TMP_ROOT, 'prepared-app');
   const result = prepare({outDir, quiet: true});
-  assert.equal(result.rulesApplied, 53);
+  assert.equal(result.rulesApplied, 57);
 
   const mainJs = fs.readFileSync(path.join(outDir, 'src', 'main.js'), 'utf8');
   assert.ok(mainJs.includes('require("./linux.cjs").start('));
@@ -475,6 +500,12 @@ test('prepare.cjs builds patched 1.21.1 app cleanly and all JS/UI files validate
   assert.ok(mainJs.includes('notifyTurnLifecycle('));
   assert.ok(mainJs.includes('require("./tasks-view.cjs").init('));
   assert.ok(mainJs.includes('CmdOrCtrl+Shift+T'));
+  assert.ok(mainJs.includes('frame:!0,autoHideMenuBar:!0'));
+  assert.equal(mainJs.includes('titleBarStyle:"hidden"'), false);
+  assert.equal(mainJs.includes('titleBarOverlay:'), false);
+  assert.equal(mainJs.includes('setTitleBarOverlay('), false);
+  assert.ok(mainJs.includes('computeLayoutBounds(e.getContentBounds(),Me)'));
+  assert.ok(mainJs.includes('computeLayoutBounds(h.getContentBounds(),Me,zl)'));
   assert.match(
     mainJs,
     /before-input-event.*?toLowerCase\(\)\s*===\s*"t".*?tasks-view\.cjs"\)\.toggle\(\)/
@@ -491,6 +522,9 @@ test('prepare.cjs builds patched 1.21.1 app cleanly and all JS/UI files validate
   const topBarHtml = fs.readFileSync(path.join(outDir, 'src', 'top_bar', 'top_bar.html'), 'utf8');
   assert.ok(topBarHtml.includes('id="btn-tasks"'));
   assert.ok(topBarHtml.includes('id="btn-code-mode"'));
+  assert.ok(topBarHtml.includes('--window-controls-width:0px'));
+  assert.ok(topBarHtml.includes('inset-inline-end:0'));
+  assert.ok(topBarHtml.includes('border-bottom:1px solid var(--border-bottom)'));
 
   // Syntax check all JS/CJS files in prepared app
   for (const rel of [

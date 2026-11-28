@@ -83,19 +83,49 @@ func TestMacOSHeadersAndUnaryRPCs(t *testing.T) {
 	// 1. RegisterDevice
 	regResp, err := client.RegisterDevice(ctx, &proto.RegisterDeviceRequest{
 		FCMToken: "fake-fcm",
+		DeviceInfo: &proto.DeviceInfo{
+			AppVersion: "1.24.3",
+		},
 		DesktopDeviceInfo: &proto.DesktopDeviceInfo{
 			DeviceID:            "linux-dev-01",
 			DeviceName:          "Linux Test Box",
 			EnableRemoteCommand: true,
 			ConnectedFolders:    []*proto.ConnectedFolder{{Name: "/home/test/repo"}},
+			ToolDeclarations: []*proto.ToolDeclaration{
+				{
+					Name:        "list_dir",
+					Description: "List directory",
+					Parameters: proto.GenAISchemaFromJSONSchema(map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"DirectoryPath": map[string]any{"type": "string"},
+						},
+						"required": []any{"DirectoryPath"},
+					}),
+				},
+			},
 		},
-		TargetSurface: 3,
+		TargetSurface: proto.DeviceTargetSurfaceLinux,
 	})
 	if err != nil {
 		t.Fatalf("RegisterDevice: %v", err)
 	}
-	if regResp.DeviceRegistration == nil || regResp.DeviceRegistration.DeviceID != "linux-dev-01" {
+	if regResp.DeviceRegistration == nil ||
+		regResp.DeviceRegistration.TargetSurface != proto.DeviceTargetSurfaceLinux ||
+		regResp.DeviceRegistration.DeviceID == nil ||
+		regResp.DeviceRegistration.DeviceID.ClientInstanceID != "linux-dev-01" ||
+		regResp.DeviceRegistration.AppVersion != "1.24.3" ||
+		len(regResp.DeviceRegistration.DeliveryAddress) == 0 {
 		t.Fatalf("unexpected RegisterDeviceResponse: %+v", regResp)
+	}
+	// Verify wire tag 1 on DeviceRegistration is varint (matching .assistant.proactive.DeviceRegistration)
+	regRaw, err := proto.Marshal(regResp.DeviceRegistration)
+	if err != nil {
+		t.Fatalf("marshal DeviceRegistration: %v", err)
+	}
+	rd := proto.NewDecoder(regRaw)
+	if fn, wt, err := rd.NextTag(); err != nil || fn != 1 || wt != proto.WireVarint {
+		t.Fatalf("DeviceRegistration first tag = (%d, %v, %v), want (1, WireVarint, nil)", fn, wt, err)
 	}
 
 	// Verify exact macOS headers received by server

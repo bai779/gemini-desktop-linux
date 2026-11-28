@@ -1,5 +1,10 @@
 package proto
 
+import (
+	"sort"
+	"strings"
+)
+
 // --- Common Request / Response Metadata ---
 
 // Locale represents ROBINLocale.
@@ -604,14 +609,551 @@ func (m *SkillDeclaration) UnmarshalPB(b []byte) error {
 	return nil
 }
 
-// ToolDeclaration represents a function/tool declaration advertised in DesktopDeviceInfo and ClientTools.
+// GenAISchemaType enum values for .learning.genai.beyond.Schema.Type (OpenAPI 3.0).
+const (
+	GenAISchemaTypeUnspecified int32 = 0
+	GenAISchemaTypeString      int32 = 1
+	GenAISchemaTypeNumber      int32 = 2
+	GenAISchemaTypeInteger     int32 = 3
+	GenAISchemaTypeBoolean     int32 = 4
+	GenAISchemaTypeArray       int32 = 5
+	GenAISchemaTypeObject      int32 = 6
+	GenAISchemaTypeNull        int32 = 7
+)
+
+// GenAISchema represents .learning.genai.beyond.Schema (OpenAPI schema used by .beyond.FunctionDeclaration).
+type GenAISchema struct {
+	Type                       int32                   // 1: enum Type
+	Format                     string                  // 2
+	Description                string                  // 3
+	Nullable                   bool                    // 4
+	Enum                       []string                // 5
+	Items                      *GenAISchema            // 6
+	Properties                 map[string]*GenAISchema // 7: map<string, Schema> (entry 1: key, 2: value)
+	Required                   []string                // 8
+	MaxItems                   int64                   // 9
+	PropertyOrdering           []string                // 10
+	MinItems                   int64                   // 11
+	Minimum                    *float64                // 12
+	Maximum                    *float64                // 13
+	AnyOf                      []*GenAISchema          // 14
+	Title                      string                  // 15
+	AdditionalPropertiesSchema *GenAISchema            // 16
+	MinLength                  int64                   // 21
+	MaxLength                  int64                   // 22
+	Pattern                    string                  // 23
+	Unknown                    []byte
+}
+
+func (m *GenAISchema) MarshalPB() ([]byte, error) {
+	if m == nil {
+		return nil, nil
+	}
+	e := NewEncoder()
+	e.AppendInt32(1, m.Type)
+	e.AppendString(2, m.Format)
+	e.AppendString(3, m.Description)
+	e.AppendBool(4, m.Nullable)
+	for _, ev := range m.Enum {
+		e.AppendStringAlways(5, ev)
+	}
+	if m.Items != nil {
+		if err := e.AppendMessage(6, m.Items); err != nil {
+			return nil, err
+		}
+	}
+	if len(m.Properties) > 0 {
+		keys := make([]string, 0, len(m.Properties))
+		for k := range m.Properties {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			entry := NewEncoder()
+			entry.AppendStringAlways(1, k)
+			if v := m.Properties[k]; v != nil {
+				if err := entry.AppendMessage(2, v); err != nil {
+					return nil, err
+				}
+			}
+			e.AppendBytesAlways(7, entry.Bytes())
+		}
+	}
+	for _, req := range m.Required {
+		e.AppendStringAlways(8, req)
+	}
+	e.AppendInt64(9, m.MaxItems)
+	for _, po := range m.PropertyOrdering {
+		e.AppendStringAlways(10, po)
+	}
+	e.AppendInt64(11, m.MinItems)
+	if m.Minimum != nil {
+		e.AppendFloat64Always(12, *m.Minimum)
+	}
+	if m.Maximum != nil {
+		e.AppendFloat64Always(13, *m.Maximum)
+	}
+	for _, ao := range m.AnyOf {
+		if ao != nil {
+			if err := e.AppendMessage(14, ao); err != nil {
+				return nil, err
+			}
+		}
+	}
+	e.AppendString(15, m.Title)
+	if m.AdditionalPropertiesSchema != nil {
+		if err := e.AppendMessage(16, m.AdditionalPropertiesSchema); err != nil {
+			return nil, err
+		}
+	}
+	e.AppendInt64(21, m.MinLength)
+	e.AppendInt64(22, m.MaxLength)
+	e.AppendString(23, m.Pattern)
+	e.AppendRaw(m.Unknown)
+	return e.Bytes(), nil
+}
+
+func (m *GenAISchema) UnmarshalPB(b []byte) error {
+	d := NewDecoder(b)
+	for d.More() {
+		fn, wt, err := d.NextTag()
+		if err != nil {
+			return err
+		}
+		switch fn {
+		case 1:
+			if wt == WireVarint {
+				m.Type, err = d.ReadInt32()
+			} else {
+				var raw []byte
+				raw, err = d.Skip(fn, wt)
+				m.Unknown = append(m.Unknown, raw...)
+			}
+		case 2:
+			if wt == WireBytes {
+				m.Format, err = d.ReadString()
+			} else {
+				var raw []byte
+				raw, err = d.Skip(fn, wt)
+				m.Unknown = append(m.Unknown, raw...)
+			}
+		case 3:
+			if wt == WireBytes {
+				m.Description, err = d.ReadString()
+			} else {
+				var raw []byte
+				raw, err = d.Skip(fn, wt)
+				m.Unknown = append(m.Unknown, raw...)
+			}
+		case 4:
+			if wt == WireVarint {
+				m.Nullable, err = d.ReadBool()
+			} else {
+				var raw []byte
+				raw, err = d.Skip(fn, wt)
+				m.Unknown = append(m.Unknown, raw...)
+			}
+		case 5:
+			if wt == WireBytes {
+				var s string
+				s, err = d.ReadString()
+				if err == nil {
+					m.Enum = append(m.Enum, s)
+				}
+			} else {
+				var raw []byte
+				raw, err = d.Skip(fn, wt)
+				m.Unknown = append(m.Unknown, raw...)
+			}
+		case 6:
+			if wt == WireBytes {
+				m.Items = &GenAISchema{}
+				err = d.ReadMessage(m.Items)
+			} else {
+				var raw []byte
+				raw, err = d.Skip(fn, wt)
+				m.Unknown = append(m.Unknown, raw...)
+			}
+		case 7:
+			if wt == WireBytes {
+				var entryBytes []byte
+				entryBytes, err = d.ReadBytesSlice()
+				if err == nil {
+					k, v, entryErr := unmarshalGenAISchemaMapEntry(entryBytes)
+					if entryErr != nil {
+						return entryErr
+					}
+					if m.Properties == nil {
+						m.Properties = make(map[string]*GenAISchema)
+					}
+					m.Properties[k] = v
+				}
+			} else {
+				var raw []byte
+				raw, err = d.Skip(fn, wt)
+				m.Unknown = append(m.Unknown, raw...)
+			}
+		case 8:
+			if wt == WireBytes {
+				var s string
+				s, err = d.ReadString()
+				if err == nil {
+					m.Required = append(m.Required, s)
+				}
+			} else {
+				var raw []byte
+				raw, err = d.Skip(fn, wt)
+				m.Unknown = append(m.Unknown, raw...)
+			}
+		case 9:
+			if wt == WireVarint {
+				m.MaxItems, err = d.ReadInt64()
+			} else {
+				var raw []byte
+				raw, err = d.Skip(fn, wt)
+				m.Unknown = append(m.Unknown, raw...)
+			}
+		case 10:
+			if wt == WireBytes {
+				var s string
+				s, err = d.ReadString()
+				if err == nil {
+					m.PropertyOrdering = append(m.PropertyOrdering, s)
+				}
+			} else {
+				var raw []byte
+				raw, err = d.Skip(fn, wt)
+				m.Unknown = append(m.Unknown, raw...)
+			}
+		case 11:
+			if wt == WireVarint {
+				m.MinItems, err = d.ReadInt64()
+			} else {
+				var raw []byte
+				raw, err = d.Skip(fn, wt)
+				m.Unknown = append(m.Unknown, raw...)
+			}
+		case 12:
+			if wt == WireFixed64 {
+				var v float64
+				v, err = d.ReadFloat64()
+				if err == nil {
+					m.Minimum = &v
+				}
+			} else {
+				var raw []byte
+				raw, err = d.Skip(fn, wt)
+				m.Unknown = append(m.Unknown, raw...)
+			}
+		case 13:
+			if wt == WireFixed64 {
+				var v float64
+				v, err = d.ReadFloat64()
+				if err == nil {
+					m.Maximum = &v
+				}
+			} else {
+				var raw []byte
+				raw, err = d.Skip(fn, wt)
+				m.Unknown = append(m.Unknown, raw...)
+			}
+		case 14:
+			if wt == WireBytes {
+				sub := &GenAISchema{}
+				err = d.ReadMessage(sub)
+				if err == nil {
+					m.AnyOf = append(m.AnyOf, sub)
+				}
+			} else {
+				var raw []byte
+				raw, err = d.Skip(fn, wt)
+				m.Unknown = append(m.Unknown, raw...)
+			}
+		case 15:
+			if wt == WireBytes {
+				m.Title, err = d.ReadString()
+			} else {
+				var raw []byte
+				raw, err = d.Skip(fn, wt)
+				m.Unknown = append(m.Unknown, raw...)
+			}
+		case 16:
+			if wt == WireBytes {
+				m.AdditionalPropertiesSchema = &GenAISchema{}
+				err = d.ReadMessage(m.AdditionalPropertiesSchema)
+			} else {
+				var raw []byte
+				raw, err = d.Skip(fn, wt)
+				m.Unknown = append(m.Unknown, raw...)
+			}
+		case 21:
+			if wt == WireVarint {
+				m.MinLength, err = d.ReadInt64()
+			} else {
+				var raw []byte
+				raw, err = d.Skip(fn, wt)
+				m.Unknown = append(m.Unknown, raw...)
+			}
+		case 22:
+			if wt == WireVarint {
+				m.MaxLength, err = d.ReadInt64()
+			} else {
+				var raw []byte
+				raw, err = d.Skip(fn, wt)
+				m.Unknown = append(m.Unknown, raw...)
+			}
+		case 23:
+			if wt == WireBytes {
+				m.Pattern, err = d.ReadString()
+			} else {
+				var raw []byte
+				raw, err = d.Skip(fn, wt)
+				m.Unknown = append(m.Unknown, raw...)
+			}
+		default:
+			var raw []byte
+			raw, err = d.Skip(fn, wt)
+			m.Unknown = append(m.Unknown, raw...)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func unmarshalGenAISchemaMapEntry(b []byte) (string, *GenAISchema, error) {
+	d := NewDecoder(b)
+	var key string
+	var val *GenAISchema
+	for d.More() {
+		fn, wt, err := d.NextTag()
+		if err != nil {
+			return "", nil, err
+		}
+		switch fn {
+		case 1:
+			if wt == WireBytes {
+				key, err = d.ReadString()
+			} else {
+				_, err = d.Skip(fn, wt)
+			}
+		case 2:
+			if wt == WireBytes {
+				val = &GenAISchema{}
+				err = d.ReadMessage(val)
+			} else {
+				_, err = d.Skip(fn, wt)
+			}
+		default:
+			_, err = d.Skip(fn, wt)
+		}
+		if err != nil {
+			return "", nil, err
+		}
+	}
+	return key, val, nil
+}
+
+func parseGenAISchemaTypeName(s string) int32 {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "string":
+		return GenAISchemaTypeString
+	case "number":
+		return GenAISchemaTypeNumber
+	case "integer":
+		return GenAISchemaTypeInteger
+	case "boolean":
+		return GenAISchemaTypeBoolean
+	case "array":
+		return GenAISchemaTypeArray
+	case "object":
+		return GenAISchemaTypeObject
+	case "null":
+		return GenAISchemaTypeNull
+	default:
+		return GenAISchemaTypeUnspecified
+	}
+}
+
+func toInt64Field(v any) (int64, bool) {
+	switch x := v.(type) {
+	case int:
+		return int64(x), true
+	case int32:
+		return int64(x), true
+	case int64:
+		return x, true
+	case float64:
+		return int64(x), true
+	case float32:
+		return int64(x), true
+	default:
+		return 0, false
+	}
+}
+
+func toFloat64Field(v any) (float64, bool) {
+	switch x := v.(type) {
+	case float64:
+		return x, true
+	case float32:
+		return float64(x), true
+	case int:
+		return float64(x), true
+	case int32:
+		return float64(x), true
+	case int64:
+		return float64(x), true
+	default:
+		return 0, false
+	}
+}
+
+func toStringSliceField(v any) []string {
+	switch xs := v.(type) {
+	case []string:
+		if len(xs) == 0 {
+			return nil
+		}
+		out := make([]string, len(xs))
+		copy(out, xs)
+		return out
+	case []any:
+		if len(xs) == 0 {
+			return nil
+		}
+		out := make([]string, 0, len(xs))
+		for _, item := range xs {
+			if s, ok := item.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+// GenAISchemaFromJSONSchema converts a JSON Schema map (as produced by tool definitions)
+// into a .learning.genai.beyond.Schema protobuf message.
+func GenAISchemaFromJSONSchema(m map[string]any) *GenAISchema {
+	if m == nil {
+		return nil
+	}
+	s := &GenAISchema{}
+
+	if rawType, ok := m["type"]; ok {
+		switch t := rawType.(type) {
+		case string:
+			s.Type = parseGenAISchemaTypeName(t)
+		case []any:
+			for _, elem := range t {
+				if ts, ok := elem.(string); ok {
+					if strings.EqualFold(ts, "null") {
+						s.Nullable = true
+					} else if s.Type == GenAISchemaTypeUnspecified {
+						s.Type = parseGenAISchemaTypeName(ts)
+					}
+				}
+			}
+		case []string:
+			for _, ts := range t {
+				if strings.EqualFold(ts, "null") {
+					s.Nullable = true
+				} else if s.Type == GenAISchemaTypeUnspecified {
+					s.Type = parseGenAISchemaTypeName(ts)
+				}
+			}
+		}
+	}
+
+	if v, ok := m["format"].(string); ok {
+		s.Format = v
+	}
+	if v, ok := m["description"].(string); ok {
+		s.Description = v
+	}
+	if v, ok := m["title"].(string); ok {
+		s.Title = v
+	}
+	if v, ok := m["nullable"].(bool); ok && v {
+		s.Nullable = true
+	}
+	if v, ok := m["pattern"].(string); ok {
+		s.Pattern = v
+	}
+	if rawEnum, ok := m["enum"]; ok {
+		s.Enum = toStringSliceField(rawEnum)
+	}
+	if rawItems, ok := m["items"].(map[string]any); ok {
+		s.Items = GenAISchemaFromJSONSchema(rawItems)
+	}
+	if rawProps, ok := m["properties"].(map[string]any); ok && len(rawProps) > 0 {
+		s.Properties = make(map[string]*GenAISchema, len(rawProps))
+		for k, pv := range rawProps {
+			if pm, ok := pv.(map[string]any); ok {
+				s.Properties[k] = GenAISchemaFromJSONSchema(pm)
+			}
+		}
+		if s.Type == GenAISchemaTypeUnspecified {
+			s.Type = GenAISchemaTypeObject
+		}
+	}
+	if rawReq, ok := m["required"]; ok {
+		s.Required = toStringSliceField(rawReq)
+	}
+	if rawOrder, ok := m["propertyOrdering"]; ok {
+		s.PropertyOrdering = toStringSliceField(rawOrder)
+	}
+	if v, ok := toInt64Field(m["minItems"]); ok {
+		s.MinItems = v
+	}
+	if v, ok := toInt64Field(m["maxItems"]); ok {
+		s.MaxItems = v
+	}
+	if v, ok := toInt64Field(m["minLength"]); ok {
+		s.MinLength = v
+	}
+	if v, ok := toInt64Field(m["maxLength"]); ok {
+		s.MaxLength = v
+	}
+	if v, ok := toFloat64Field(m["minimum"]); ok {
+		val := v
+		s.Minimum = &val
+	}
+	if v, ok := toFloat64Field(m["maximum"]); ok {
+		val := v
+		s.Maximum = &val
+	}
+	if rawAnyOf, ok := m["anyOf"].([]any); ok && len(rawAnyOf) > 0 {
+		for _, elem := range rawAnyOf {
+			if em, ok := elem.(map[string]any); ok {
+				if sub := GenAISchemaFromJSONSchema(em); sub != nil {
+					s.AnyOf = append(s.AnyOf, sub)
+				}
+			}
+		}
+	}
+	if rawAddProps, ok := m["additionalProperties"].(map[string]any); ok {
+		s.AdditionalPropertiesSchema = GenAISchemaFromJSONSchema(rawAddProps)
+	}
+
+	return s
+}
+
+// ToolDeclaration represents .beyond.FunctionDeclaration advertised in DesktopDeviceInfo and ClientTools.
 type ToolDeclaration struct {
-	Name               string
-	Description        string
-	Parameters         *Struct
-	ParametersJSON     string
-	ResponseSchemaJSON string
-	Unknown            []byte
+	Name                     string       // 1
+	Description              string       // 2
+	Parameters               *GenAISchema // 3: .learning.genai.beyond.Schema
+	Response                 *GenAISchema // 4: .learning.genai.beyond.Schema
+	ToolAnnotations          []byte       // 5: .beyond.ToolAnnotations
+	ToolMetadata             []byte       // 6: .beyond.ToolMetadata
+	DeferLoading             bool         // 7
+	ShortDescription         string       // 8
+	PromptMetadataCategories []string     // 9
+	Unknown                  []byte
 }
 
 func (m *ToolDeclaration) MarshalPB() ([]byte, error) {
@@ -626,8 +1168,18 @@ func (m *ToolDeclaration) MarshalPB() ([]byte, error) {
 			return nil, err
 		}
 	}
-	e.AppendString(4, m.ParametersJSON)
-	e.AppendString(5, m.ResponseSchemaJSON)
+	if m.Response != nil {
+		if err := e.AppendMessage(4, m.Response); err != nil {
+			return nil, err
+		}
+	}
+	e.AppendBytes(5, m.ToolAnnotations)
+	e.AppendBytes(6, m.ToolMetadata)
+	e.AppendBool(7, m.DeferLoading)
+	e.AppendString(8, m.ShortDescription)
+	for _, cat := range m.PromptMetadataCategories {
+		e.AppendStringAlways(9, cat)
+	}
 	e.AppendRaw(m.Unknown)
 	return e.Bytes(), nil
 }
@@ -641,21 +1193,86 @@ func (m *ToolDeclaration) UnmarshalPB(b []byte) error {
 		}
 		switch fn {
 		case 1:
-			m.Name, err = d.ReadString()
-		case 2:
-			m.Description, err = d.ReadString()
-		case 3:
-			m.Parameters = &Struct{}
-			err = d.ReadMessage(m.Parameters)
-		case 4:
-			m.ParametersJSON, err = d.ReadString()
-		case 5:
-			m.ResponseSchemaJSON, err = d.ReadString()
-		default:
-			raw, err := d.Skip(fn, wt)
-			if err != nil {
-				return err
+			if wt == WireBytes {
+				m.Name, err = d.ReadString()
+			} else {
+				var raw []byte
+				raw, err = d.Skip(fn, wt)
+				m.Unknown = append(m.Unknown, raw...)
 			}
+		case 2:
+			if wt == WireBytes {
+				m.Description, err = d.ReadString()
+			} else {
+				var raw []byte
+				raw, err = d.Skip(fn, wt)
+				m.Unknown = append(m.Unknown, raw...)
+			}
+		case 3:
+			if wt == WireBytes {
+				m.Parameters = &GenAISchema{}
+				err = d.ReadMessage(m.Parameters)
+			} else {
+				var raw []byte
+				raw, err = d.Skip(fn, wt)
+				m.Unknown = append(m.Unknown, raw...)
+			}
+		case 4:
+			if wt == WireBytes {
+				m.Response = &GenAISchema{}
+				err = d.ReadMessage(m.Response)
+			} else {
+				var raw []byte
+				raw, err = d.Skip(fn, wt)
+				m.Unknown = append(m.Unknown, raw...)
+			}
+		case 5:
+			if wt == WireBytes {
+				m.ToolAnnotations, err = d.ReadBytes()
+			} else {
+				var raw []byte
+				raw, err = d.Skip(fn, wt)
+				m.Unknown = append(m.Unknown, raw...)
+			}
+		case 6:
+			if wt == WireBytes {
+				m.ToolMetadata, err = d.ReadBytes()
+			} else {
+				var raw []byte
+				raw, err = d.Skip(fn, wt)
+				m.Unknown = append(m.Unknown, raw...)
+			}
+		case 7:
+			if wt == WireVarint {
+				m.DeferLoading, err = d.ReadBool()
+			} else {
+				var raw []byte
+				raw, err = d.Skip(fn, wt)
+				m.Unknown = append(m.Unknown, raw...)
+			}
+		case 8:
+			if wt == WireBytes {
+				m.ShortDescription, err = d.ReadString()
+			} else {
+				var raw []byte
+				raw, err = d.Skip(fn, wt)
+				m.Unknown = append(m.Unknown, raw...)
+			}
+		case 9:
+			if wt == WireBytes {
+				var s string
+				s, err = d.ReadString()
+				if err == nil {
+					m.PromptMetadataCategories = append(m.PromptMetadataCategories, s)
+				}
+			} else {
+				var raw []byte
+				raw, err = d.Skip(fn, wt)
+				m.Unknown = append(m.Unknown, raw...)
+			}
+		default:
+			var raw []byte
+			raw, err = d.Skip(fn, wt)
 			m.Unknown = append(m.Unknown, raw...)
 		}
 		if err != nil {
@@ -1082,11 +1699,154 @@ func (m *DeviceInfo) UnmarshalPB(b []byte) error {
 	return nil
 }
 
-// DeviceRegistration represents assistant.mobile.robin.notify.DeviceRegistration.
+// DeviceTargetSurface enum values for .assistant.proactive.DeviceRegistration.TargetSurface.Type.
+const (
+	DeviceTargetSurfaceUnspecified  int32 = 0
+	DeviceTargetSurfaceAGSA         int32 = 1
+	DeviceTargetSurfaceIOPA         int32 = 2
+	DeviceTargetSurfaceAssistantGo  int32 = 3
+	DeviceTargetSurfaceLibassistant int32 = 4
+	DeviceTargetSurfaceKaiOS        int32 = 5
+	DeviceTargetSurfaceWear         int32 = 6
+	DeviceTargetSurfaceAutoEmbedded int32 = 7
+	DeviceTargetSurfaceSearchLite   int32 = 8
+	DeviceTargetSurfaceGeminiMacos  int32 = 9
+	DeviceTargetSurfaceLinux        int32 = 10
+	DeviceTargetSurfaceWindows      int32 = 11
+)
+
+// LibassistantDeviceType enum values for .assistant.proactive.DeviceRegistration.LibassistantDeviceType.Type.
+const (
+	LibassistantDeviceTypeUnspecified  int32 = 0
+	LibassistantDeviceTypeSmartDisplay int32 = 1
+	LibassistantDeviceTypeSmartSpeaker int32 = 2
+)
+
+// CoreDeviceId represents .assistant.api.core_types.DeviceId.
+type CoreDeviceId struct {
+	CastDeviceID              string // 1
+	ClientInstanceID          string // 2
+	DeviceType                string // 3
+	AlloDeviceID              string // 4
+	MultiHotwordArbitrationID string // 5
+	DeviceConfig              []byte // 6
+	QuartzDeviceID            string // 7
+	AgsaClientInstanceID      string // 8
+	LibassistantDeviceID      string // 9
+	OpaIosDeviceID            string // 10
+	HomeGraphDeviceID         string // 11
+	ConnectedDockID           string // 12
+	CanonicalDeviceID         string // 13
+	Unknown                   []byte
+}
+
+// EffectiveID returns the first populated identifier string on CoreDeviceId.
+func (m *CoreDeviceId) EffectiveID() string {
+	if m == nil {
+		return ""
+	}
+	for _, id := range []string{
+		m.ClientInstanceID,
+		m.CanonicalDeviceID,
+		m.LibassistantDeviceID,
+		m.CastDeviceID,
+		m.OpaIosDeviceID,
+		m.AgsaClientInstanceID,
+	} {
+		if id != "" {
+			return id
+		}
+	}
+	return ""
+}
+
+func (m *CoreDeviceId) MarshalPB() ([]byte, error) {
+	if m == nil {
+		return nil, nil
+	}
+	e := NewEncoder()
+	e.AppendString(1, m.CastDeviceID)
+	e.AppendString(2, m.ClientInstanceID)
+	e.AppendString(3, m.DeviceType)
+	e.AppendString(4, m.AlloDeviceID)
+	e.AppendString(5, m.MultiHotwordArbitrationID)
+	e.AppendBytes(6, m.DeviceConfig)
+	e.AppendString(7, m.QuartzDeviceID)
+	e.AppendString(8, m.AgsaClientInstanceID)
+	e.AppendString(9, m.LibassistantDeviceID)
+	e.AppendString(10, m.OpaIosDeviceID)
+	e.AppendString(11, m.HomeGraphDeviceID)
+	e.AppendString(12, m.ConnectedDockID)
+	e.AppendString(13, m.CanonicalDeviceID)
+	e.AppendRaw(m.Unknown)
+	return e.Bytes(), nil
+}
+
+func (m *CoreDeviceId) UnmarshalPB(b []byte) error {
+	d := NewDecoder(b)
+	for d.More() {
+		fn, wt, err := d.NextTag()
+		if err != nil {
+			return err
+		}
+		if wt != WireBytes {
+			raw, skipErr := d.Skip(fn, wt)
+			if skipErr != nil {
+				return skipErr
+			}
+			m.Unknown = append(m.Unknown, raw...)
+			continue
+		}
+		switch fn {
+		case 1:
+			m.CastDeviceID, err = d.ReadString()
+		case 2:
+			m.ClientInstanceID, err = d.ReadString()
+		case 3:
+			m.DeviceType, err = d.ReadString()
+		case 4:
+			m.AlloDeviceID, err = d.ReadString()
+		case 5:
+			m.MultiHotwordArbitrationID, err = d.ReadString()
+		case 6:
+			m.DeviceConfig, err = d.ReadBytes()
+		case 7:
+			m.QuartzDeviceID, err = d.ReadString()
+		case 8:
+			m.AgsaClientInstanceID, err = d.ReadString()
+		case 9:
+			m.LibassistantDeviceID, err = d.ReadString()
+		case 10:
+			m.OpaIosDeviceID, err = d.ReadString()
+		case 11:
+			m.HomeGraphDeviceID, err = d.ReadString()
+		case 12:
+			m.ConnectedDockID, err = d.ReadString()
+		case 13:
+			m.CanonicalDeviceID, err = d.ReadString()
+		default:
+			var raw []byte
+			raw, err = d.Skip(fn, wt)
+			m.Unknown = append(m.Unknown, raw...)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// DeviceRegistration represents .assistant.proactive.DeviceRegistration (RegisterDeviceResponse field 3).
 type DeviceRegistration struct {
-	DeviceID      string
-	DeliveryToken string
-	Unknown       []byte
+	TargetSurface          int32              // 1: TargetSurface.Type enum (varint)
+	DeviceID               *CoreDeviceId      // 2: .assistant.api.core_types.DeviceId
+	DeliveryAddress        []byte             // 3: DeliveryAddress submessage
+	AppVersion             string             // 4
+	LibassistantDeviceType int32              // 5: LibassistantDeviceType.Type enum (varint)
+	SmartspaceEnabled      bool               // 6
+	GeminiMacosInfo        *DesktopDeviceInfo // 7: .assistant.proactive.DesktopDeviceInfo
+	AndroidDeviceInfo      []byte             // 8: .assistant.lamda.AndroidDeviceInfo submessage
+	Unknown                []byte
 }
 
 func (m *DeviceRegistration) MarshalPB() ([]byte, error) {
@@ -1094,8 +1854,22 @@ func (m *DeviceRegistration) MarshalPB() ([]byte, error) {
 		return nil, nil
 	}
 	e := NewEncoder()
-	e.AppendString(1, m.DeviceID)
-	e.AppendString(2, m.DeliveryToken)
+	e.AppendInt32(1, m.TargetSurface)
+	if m.DeviceID != nil {
+		if err := e.AppendMessage(2, m.DeviceID); err != nil {
+			return nil, err
+		}
+	}
+	e.AppendBytes(3, m.DeliveryAddress)
+	e.AppendString(4, m.AppVersion)
+	e.AppendInt32(5, m.LibassistantDeviceType)
+	e.AppendBool(6, m.SmartspaceEnabled)
+	if m.GeminiMacosInfo != nil {
+		if err := e.AppendMessage(7, m.GeminiMacosInfo); err != nil {
+			return nil, err
+		}
+	}
+	e.AppendBytes(8, m.AndroidDeviceInfo)
 	e.AppendRaw(m.Unknown)
 	return e.Bytes(), nil
 }
@@ -1109,14 +1883,74 @@ func (m *DeviceRegistration) UnmarshalPB(b []byte) error {
 		}
 		switch fn {
 		case 1:
-			m.DeviceID, err = d.ReadString()
-		case 2:
-			m.DeliveryToken, err = d.ReadString()
-		default:
-			raw, err := d.Skip(fn, wt)
-			if err != nil {
-				return err
+			if wt == WireVarint {
+				m.TargetSurface, err = d.ReadInt32()
+			} else {
+				var raw []byte
+				raw, err = d.Skip(fn, wt)
+				m.Unknown = append(m.Unknown, raw...)
 			}
+		case 2:
+			if wt == WireBytes {
+				m.DeviceID = &CoreDeviceId{}
+				err = d.ReadMessage(m.DeviceID)
+			} else {
+				var raw []byte
+				raw, err = d.Skip(fn, wt)
+				m.Unknown = append(m.Unknown, raw...)
+			}
+		case 3:
+			if wt == WireBytes {
+				m.DeliveryAddress, err = d.ReadBytes()
+			} else {
+				var raw []byte
+				raw, err = d.Skip(fn, wt)
+				m.Unknown = append(m.Unknown, raw...)
+			}
+		case 4:
+			if wt == WireBytes {
+				m.AppVersion, err = d.ReadString()
+			} else {
+				var raw []byte
+				raw, err = d.Skip(fn, wt)
+				m.Unknown = append(m.Unknown, raw...)
+			}
+		case 5:
+			if wt == WireVarint {
+				m.LibassistantDeviceType, err = d.ReadInt32()
+			} else {
+				var raw []byte
+				raw, err = d.Skip(fn, wt)
+				m.Unknown = append(m.Unknown, raw...)
+			}
+		case 6:
+			if wt == WireVarint {
+				m.SmartspaceEnabled, err = d.ReadBool()
+			} else {
+				var raw []byte
+				raw, err = d.Skip(fn, wt)
+				m.Unknown = append(m.Unknown, raw...)
+			}
+		case 7:
+			if wt == WireBytes {
+				m.GeminiMacosInfo = &DesktopDeviceInfo{}
+				err = d.ReadMessage(m.GeminiMacosInfo)
+			} else {
+				var raw []byte
+				raw, err = d.Skip(fn, wt)
+				m.Unknown = append(m.Unknown, raw...)
+			}
+		case 8:
+			if wt == WireBytes {
+				m.AndroidDeviceInfo, err = d.ReadBytes()
+			} else {
+				var raw []byte
+				raw, err = d.Skip(fn, wt)
+				m.Unknown = append(m.Unknown, raw...)
+			}
+		default:
+			var raw []byte
+			raw, err = d.Skip(fn, wt)
 			m.Unknown = append(m.Unknown, raw...)
 		}
 		if err != nil {

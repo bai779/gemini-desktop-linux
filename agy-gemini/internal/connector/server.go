@@ -426,7 +426,7 @@ func (s *Server) Close() error {
 	return retErr
 }
 
-// buildToolDeclarations converts registered tools into proto.ToolDeclaration entries.
+// buildToolDeclarations converts registered tools into proto.ToolDeclaration (.beyond.FunctionDeclaration) entries.
 func (s *Server) buildToolDeclarations() []*proto.ToolDeclaration {
 	specs := s.registry.Declarations()
 	out := make([]*proto.ToolDeclaration, 0, len(specs))
@@ -436,12 +436,7 @@ func (s *Server) buildToolDeclarations() []*proto.ToolDeclaration {
 			Description: spec.Description,
 		}
 		if len(spec.InputSchema) > 0 {
-			if b, err := json.Marshal(spec.InputSchema); err == nil {
-				td.ParametersJSON = string(b)
-			}
-			if st, err := toProtoStruct(spec.InputSchema); err == nil {
-				td.Parameters = st
-			}
+			td.Parameters = proto.GenAISchemaFromJSONSchema(spec.InputSchema)
 		}
 		out = append(out, td)
 	}

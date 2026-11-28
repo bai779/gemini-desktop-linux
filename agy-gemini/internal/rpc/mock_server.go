@@ -568,12 +568,32 @@ func (s *MockCloudServer) handleRegisterDevice(m proto.Message) (proto.Message, 
 		DeliveryToken:     token,
 		DesktopDeviceInfo: req.DesktopDeviceInfo,
 	}
+	fcmEnc := proto.NewEncoder()
+	fcmEnc.AppendString(1, token)
+	addrEnc := proto.NewEncoder()
+	addrEnc.AppendBytes(1, fcmEnc.Bytes())
+
+	targetSurface := req.TargetSurface
+	if targetSurface == 0 {
+		targetSurface = proto.DeviceTargetSurfaceLinux
+	}
+	appVersion := ""
+	if req.DeviceInfo != nil {
+		appVersion = req.DeviceInfo.AppVersion
+	}
+
 	return &proto.RegisterDeviceResponse{
 		ResponseMetadata: &proto.ResponseMetadata{},
 		FCMToken:         token,
 		DeviceRegistration: &proto.DeviceRegistration{
-			DeviceID:      devID,
-			DeliveryToken: token,
+			TargetSurface: targetSurface,
+			DeviceID: &proto.CoreDeviceId{
+				ClientInstanceID:  devID,
+				CanonicalDeviceID: devID,
+			},
+			DeliveryAddress: addrEnc.Bytes(),
+			AppVersion:      appVersion,
+			GeminiMacosInfo: req.DesktopDeviceInfo,
 		},
 	}, CodeOK, ""
 }

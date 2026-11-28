@@ -1,0 +1,250 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+
+SELF="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")"
+APPDIR="${APPDIR:-$(dirname "$SELF")}"
+export APPDIR
+
+ELECTRON_BIN="$APPDIR/usr/lib/electron/electron"
+APP_DIR="$APPDIR/usr/lib/gemini-desktop"
+BUNDLED_CONNECTOR="$APPDIR/usr/bin/agy-gemini"
+
+# Convenience pass-through to bundled agy-gemini CLI (e.g. *.AppImage --agy --help)
+if [[ "${1:-}" == "--agy" ]]; then
+  shift
+  exec "$BUNDLED_CONNECTOR" "$@"
+fi
+
+if [[ ! -x "$ELECTRON_BIN" ]]; then
+  echo "Error: bundled Electron binary missing at $ELECTRON_BIN." >&2
+  exit 1
+fi
+if [[ ! -f "$APP_DIR/src/main.js" ]]; then
+  echo "Error: bundled Gemini Desktop app missing at $APP_DIR." >&2
+  exit 1
+fi
+
+MOCK_CLOUD=0
+NO_CONNECTOR=0
+CONNECTOR_BIN="${AGY_GEMINI_BIN:-$BUNDLED_CONNECTOR}"
+DEVICE_ID_ARG=""
+ELECTRON_ARGS=()
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --mock-cloud)
+      MOCK_CLOUD=1
+      shift
+      ;;
+    --no-connector)
+      NO_CONNECTOR=1
+      shift
+      ;;
+    --connector-bin)
+      CONNECTOR_BIN="${2:?--connector-bin requires a path}"
+      shift 2
+      ;;
+    --connector-bin=*)
+      CONNECTOR_BIN="${1#--connector-bin=}"
+      shift
+      ;;
+    --device-id)
+      DEVICE_ID_ARG="${2:?--device-id requires a value}"
+      shift 2
+      ;;
+    --device-id=*)
+      DEVICE_ID_ARG="${1#--device-id=}"
+      shift
+      ;;
+    *)
+      ELECTRON_ARGS+=("$1")
+      shift
+      ;;
+  esac
+done
+
+run_bundled_node() {
+  ELECTRON_RUN_AS_NODE=1 "$ELECTRON_BIN" "$@"
+}
+
+# Resolve deterministic localDeviceId matching Electron's Wc() (settings.json or UUIDv5 of machine-id)
+resolve_device_id() {
+  run_bundled_node -e '
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const crypto = require("node:crypto");
+
+const cfgBase = process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config");
+const candidates = [
+  path.join(cfgBase, "Gemini", "settings.json"),
+  path.join(cfgBase, "gemini", "settings.json"),
+];
+const uuidV5Re = /^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+for (const p of candidates) {
+  try {
+    const data = JSON.parse(fs.readFileSync(p, "utf8"));
+    if (typeof data.localDeviceId === "string" && uuidV5Re.test(data.localDeviceId.trim())) {
+      process.stdout.write(data.localDeviceId.trim());
+      process.exit(0);
+    }
+  } catch {}
+}
+let machineId = "";
+for (const p of ["/etc/machine-id", "/var/lib/dbus/machine-id"]) {
+  try {
+    const v = fs.readFileSync(p, "utf8").trim();
+    if (v) { machineId = v; break; }
+  } catch {}
+}
+if (machineId) {
+  const hash = crypto.createHash("sha256")
+    .update(`8b4e2f1a-6c3d-4a9e-9f2b-1d7c5e8a3b40:${machineId}`)
+    .digest();
+  const bytes = Buffer.from(hash.subarray(0, 16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x50;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = bytes.toString("hex");
+  process.stdout.write(`${hex.slice(0,8)}-${hex.slice(8,12)}-${hex.slice(12,16)}-${hex.slice(16,20)}-${hex.slice(20,32)}`);
+} else {
+  process.stdout.write(crypto.randomUUID());
+}
+'
+}
+
+if [[ -n "$DEVICE_ID_ARG" ]]; then
+  DEVICE_ID="$DEVICE_ID_ARG"
+else
+  DEVICE_ID="${AGY_DEVICE_ID:-$(resolve_device_id)}"
+fi
+export AGY_DEVICE_ID="$DEVICE_ID"
+
+CONNECTOR_PID=""
+RUN_DIR=""
+CLEANED_UP=0
+cleanup() {
+  if [[ "$CLEANED_UP" -eq 1 ]]; then
+    return
+  fi
+  CLEANED_UP=1
+  if [[ -n "$CONNECTOR_PID" ]] && kill -0 "$CONNECTOR_PID" 2>/dev/null; then
+    kill "$CONNECTOR_PID" 2>/dev/null || true
+    wait "$CONNECTOR_PID" 2>/dev/null || true
+  fi
+  if [[ -n "$RUN_DIR" && -d "$RUN_DIR" ]]; then
+    rm -rf "$RUN_DIR"
+  fi
+}
+trap cleanup EXIT INT TERM
+
+if [[ "$NO_CONNECTOR" -eq 0 && -z "${AGY_CONNECTOR_URL:-}" && -x "$CONNECTOR_BIN" ]]; then
+  CONNECTOR_ARGS=(connector --device-id "$DEVICE_ID")
+  if [[ "$MOCK_CLOUD" -eq 1 ]]; then
+    CONNECTOR_ARGS+=(--mock-cloud)
+  fi
+
+  RUNTIME_BASE="${XDG_RUNTIME_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/gemini-desktop}"
+  RUN_DIR="$RUNTIME_BASE/gemini-desktop-connector-$$"
+  mkdir -p "$RUN_DIR"
+  chmod 700 "$RUN_DIR"
+  READY_LOG="$RUN_DIR/connector.stdout"
+  : > "$READY_LOG"
+
+  "$CONNECTOR_BIN" "${CONNECTOR_ARGS[@]}" >"$READY_LOG" 2>"$RUN_DIR/connector.stderr" &
+  CONNECTOR_PID=$!
+
+  READY_LINE=""
+  for _ in $(seq 1 100); do
+    if [[ -s "$READY_LOG" ]]; then
+      IFS= read -r READY_LINE <"$READY_LOG" || true
+      if [[ -n "$READY_LINE" ]]; then
+        break
+      fi
+    fi
+    if ! kill -0 "$CONNECTOR_PID" 2>/dev/null; then
+      break
+    fi
+    sleep 0.1
+  done
+
+  if [[ -n "$READY_LINE" ]]; then
+    eval "$(run_bundled_node -e '
+const line = process.argv[1] || "";
+try {
+  const obj = JSON.parse(line);
+  if (obj.url) console.log(`export AGY_CONNECTOR_URL=${JSON.stringify(String(obj.url))}`);
+  if (obj.token) console.log(`export AGY_CONNECTOR_TOKEN=${JSON.stringify(String(obj.token))}`);
+} catch {}
+' "$READY_LINE")"
+  else
+    echo "Warning: timed out waiting for agy-gemini connector readiness line." >&2
+  fi
+fi
+
+flags_file="${XDG_CONFIG_HOME:-$HOME/.config}/gemini-desktop-flags.conf"
+flags=()
+if [[ -r "$flags_file" ]]; then
+  while IFS= read -r flag || [[ -n "$flag" ]]; do
+    if [[ "$flag" =~ ^[[:space:]]*$ || "$flag" =~ ^[[:space:]]*\# ]]; then
+      continue
+    fi
+    flags+=("$flag")
+  done < "$flags_file"
+fi
+
+needs_no_sandbox() {
+  if [[ "${GEMINI_NO_SANDBOX:-0}" == "1" ]]; then
+    return 0
+  fi
+  if [[ "${GEMINI_ENABLE_SANDBOX:-0}" == "1" ]]; then
+    return 1
+  fi
+  local arg
+  for arg in "${flags[@]}" "${ELECTRON_ARGS[@]}"; do
+    if [[ "$arg" == "--no-sandbox" ]]; then
+      return 1
+    fi
+  done
+  local sandbox_bin="$APPDIR/usr/lib/electron/chrome-sandbox"
+  if [[ -u "$sandbox_bin" && "$(stat -c '%u' "$sandbox_bin" 2>/dev/null || echo 1)" == "0" ]]; then
+    return 1
+  fi
+  if [[ -r /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]] && \
+     [[ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null)" == "1" ]]; then
+    return 0
+  fi
+  if [[ -r /proc/sys/kernel/unprivileged_userns_clone ]] && \
+     [[ "$(cat /proc/sys/kernel/unprivileged_userns_clone 2>/dev/null)" == "0" ]]; then
+    return 0
+  fi
+  if [[ -r /proc/sys/user/max_user_namespaces ]] && \
+     [[ "$(cat /proc/sys/user/max_user_namespaces 2>/dev/null)" == "0" ]]; then
+    return 0
+  fi
+  if command -v unshare >/dev/null 2>&1; then
+    if ! unshare -Ur true 2>/dev/null; then
+      return 0
+    fi
+  fi
+  return 1
+}
+
+SANDBOX_ARGS=()
+if needs_no_sandbox; then
+  SANDBOX_ARGS+=(--no-sandbox)
+fi
+
+export PATH="$APPDIR/usr/bin:$PATH"
+export ELECTRON_FORCE_IS_PACKAGED=true
+export GEMINI_DESKTOP_LAUNCHER="${APPIMAGE:-$SELF}"
+
+if [[ -n "$CONNECTOR_PID" ]]; then
+  set +e
+  "$ELECTRON_BIN" "$APP_DIR" "${SANDBOX_ARGS[@]}" "${flags[@]}" "${ELECTRON_ARGS[@]}"
+  rc=$?
+  set -e
+  exit "$rc"
+else
+  exec "$ELECTRON_BIN" "$APP_DIR" "${SANDBOX_ARGS[@]}" "${flags[@]}" "${ELECTRON_ARGS[@]}"
+fi

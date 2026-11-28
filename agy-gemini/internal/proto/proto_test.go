@@ -309,6 +309,15 @@ func TestGeminiNotifyMessagesRoundTrip(t *testing.T) {
 		t.Fatalf("StructFromMap: %v", err)
 	}
 
+	paramSchema := GenAISchemaFromJSONSchema(map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"DirectoryPath": map[string]any{"type": "string", "description": "Directory path"},
+			"Recursive":     map[string]any{"type": "boolean"},
+		},
+		"required": []any{"DirectoryPath"},
+	})
+
 	regReq := &RegisterDeviceRequest{
 		RequestMetadata: &RequestMetadata{
 			LanguageCode:     "en-US",
@@ -330,7 +339,7 @@ func TestGeminiNotifyMessagesRoundTrip(t *testing.T) {
 				{
 					Name:        "list_dir",
 					Description: "List directory entries",
-					Parameters:  argsStruct,
+					Parameters:  paramSchema,
 				},
 			},
 			ConnectedFolders: []*ConnectedFolder{{Name: "/home/user/project"}},
@@ -595,5 +604,280 @@ func TestVegaAndRemyMessagesRoundTrip(t *testing.T) {
 	}
 	if schedOut.Title != "Nightly Check" || !reflect.DeepEqual(schedOut.WeeklySchedule.DaysOfWeek, []int32{1, 3, 5}) {
 		t.Fatalf("unexpected schedule round-trip: %+v", schedOut)
+	}
+}
+
+func TestDeviceRegistrationWireFormatAndTolerance(t *testing.T) {
+	fcmEnc := NewEncoder()
+	fcmEnc.AppendString(1, "fcm-instance-42")
+	addrEnc := NewEncoder()
+	addrEnc.AppendBytes(1, fcmEnc.Bytes())
+
+	androidEnc := NewEncoder()
+	androidEnc.AppendString(1, "Pixel")
+
+	reg := &DeviceRegistration{
+		TargetSurface: DeviceTargetSurfaceLinux,
+		DeviceID: &CoreDeviceId{
+			ClientInstanceID:  "linux-dev-123",
+			CanonicalDeviceID: "canon-123",
+			DeviceType:        "LINUX_DESKTOP",
+		},
+		DeliveryAddress:        addrEnc.Bytes(),
+		AppVersion:             "1.24.3",
+		LibassistantDeviceType: LibassistantDeviceTypeSmartDisplay,
+		SmartspaceEnabled:      true,
+		GeminiMacosInfo: &DesktopDeviceInfo{
+			DeviceName: "Linux Box",
+			DeviceID:   "linux-dev-123",
+		},
+		AndroidDeviceInfo: androidEnc.Bytes(),
+	}
+
+	raw, err := Marshal(reg)
+	if err != nil {
+		t.Fatalf("marshal DeviceRegistration: %v", err)
+	}
+
+	// Assert exact wire types matching .assistant.proactive.DeviceRegistration
+	gotWireTypes := map[int32]WireType{}
+	d := NewDecoder(raw)
+	for d.More() {
+		fn, wt, err := d.NextTag()
+		if err != nil {
+			t.Fatalf("NextTag: %v", err)
+		}
+		gotWireTypes[fn] = wt
+		if _, err := d.Skip(fn, wt); err != nil {
+			t.Fatalf("Skip field %d: %v", fn, err)
+		}
+	}
+	wantWireTypes := map[int32]WireType{
+		1: WireVarint, // target_surface enum (NOT string!)
+		2: WireBytes,  // device_id message
+		3: WireBytes,  // delivery_address message
+		4: WireBytes,  // app_version string
+		5: WireVarint, // libassistant_device_type enum
+		6: WireVarint, // smartspace_enabled bool
+		7: WireBytes,  // gemini_macos_info message
+		8: WireBytes,  // android_device_info message
+	}
+	for fn, wantWT := range wantWireTypes {
+		if gotWT, ok := gotWireTypes[fn]; !ok || gotWT != wantWT {
+			t.Fatalf("DeviceRegistration field %d wire type = (%v, ok=%v), want %v", fn, gotWT, ok, wantWT)
+		}
+	}
+
+	var out DeviceRegistration
+	if err := Unmarshal(raw, &out); err != nil {
+		t.Fatalf("unmarshal DeviceRegistration: %v", err)
+	}
+	if out.TargetSurface != DeviceTargetSurfaceLinux {
+		t.Fatalf("TargetSurface = %d, want %d", out.TargetSurface, DeviceTargetSurfaceLinux)
+	}
+	if out.DeviceID == nil || out.DeviceID.ClientInstanceID != "linux-dev-123" || out.DeviceID.CanonicalDeviceID != "canon-123" || out.DeviceID.DeviceType != "LINUX_DESKTOP" {
+		t.Fatalf("unexpected DeviceID: %+v", out.DeviceID)
+	}
+	if !bytes.Equal(out.DeliveryAddress, addrEnc.Bytes()) || out.AppVersion != "1.24.3" {
+		t.Fatalf("unexpected DeliveryAddress/AppVersion: %x / %q", out.DeliveryAddress, out.AppVersion)
+	}
+	if out.LibassistantDeviceType != LibassistantDeviceTypeSmartDisplay || !out.SmartspaceEnabled {
+		t.Fatalf("unexpected libassistant/smartspace: %d / %v", out.LibassistantDeviceType, out.SmartspaceEnabled)
+	}
+	if out.GeminiMacosInfo == nil || out.GeminiMacosInfo.DeviceID != "linux-dev-123" {
+		t.Fatalf("unexpected GeminiMacosInfo: %+v", out.GeminiMacosInfo)
+	}
+	if !bytes.Equal(out.AndroidDeviceInfo, androidEnc.Bytes()) {
+		t.Fatalf("unexpected AndroidDeviceInfo: %x", out.AndroidDeviceInfo)
+	}
+
+	// Verify RegisterDeviceResponse unmarshaling tolerates unknown fields and unexpected wire types gracefully.
+	weirdEnc := NewEncoder()
+	weirdEnc.AppendString(1, "unexpected-string-for-varint-field-1")
+	weirdEnc.AppendInt32(2, 99) // unexpected varint for message field 2
+	weirdEnc.AppendString(4, "2.0.0")
+	weirdEnc.AppendString(99, "future-server-field")
+	respEnc := NewEncoder()
+	respEnc.AppendString(2, "fcm-tok-99")
+	respEnc.AppendBytes(3, weirdEnc.Bytes())
+
+	var respOut RegisterDeviceResponse
+	if err := Unmarshal(respEnc.Bytes(), &respOut); err != nil {
+		t.Fatalf("RegisterDeviceResponse must tolerate unknown/mismatched wire types, got error: %v", err)
+	}
+	if respOut.FCMToken != "fcm-tok-99" || respOut.DeviceRegistration == nil || respOut.DeviceRegistration.AppVersion != "2.0.0" {
+		t.Fatalf("unexpected RegisterDeviceResponse after tolerant decode: %+v", respOut)
+	}
+	if len(respOut.DeviceRegistration.Unknown) == 0 {
+		t.Fatalf("expected unknown/mismatched fields to be preserved in Unknown")
+	}
+}
+
+func TestToolDeclarationAndGenAISchemaWireFormat(t *testing.T) {
+	params := GenAISchemaFromJSONSchema(map[string]any{
+		"type":        "object",
+		"title":       "RunCommandInput",
+		"description": "Parameters for run_command",
+		"properties": map[string]any{
+			"CommandLine": map[string]any{
+				"type":        "string",
+				"description": "Exact bash command",
+				"format":      "bash",
+			},
+			"WaitMsBeforeAsync": map[string]any{
+				"type":    "integer",
+				"minimum": 500,
+				"maximum": 10000,
+			},
+			"RequiresNetworkAccess": map[string]any{
+				"type":     "boolean",
+				"nullable": true,
+			},
+			"Mode": map[string]any{
+				"type": "string",
+				"enum": []any{"fast", "safe"},
+			},
+			"Tags": map[string]any{
+				"type": "array",
+				"items": map[string]any{
+					"type": "string",
+				},
+			},
+			"Ratio": map[string]any{
+				"type": "number",
+			},
+		},
+		"required": []any{"CommandLine", "WaitMsBeforeAsync"},
+	})
+	respSchema := GenAISchemaFromJSONSchema(map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"stdout": map[string]any{"type": "string"},
+		},
+	})
+
+	annEnc := NewEncoder()
+	annEnc.AppendString(1, "Run Command")
+	annEnc.AppendBool(3, true) // destructive_hint
+
+	metaEnc := NewEncoder()
+	metaEnc.AppendInt32(1, 1) // BLOCKING
+
+	td := &ToolDeclaration{
+		Name:                     "run_command",
+		Description:              "Run a shell command",
+		Parameters:               params,
+		Response:                 respSchema,
+		ToolAnnotations:          annEnc.Bytes(),
+		ToolMetadata:             metaEnc.Bytes(),
+		DeferLoading:             true,
+		ShortDescription:         "Run bash",
+		PromptMetadataCategories: []string{"shell", "local"},
+	}
+
+	raw, err := Marshal(td)
+	if err != nil {
+		t.Fatalf("marshal ToolDeclaration: %v", err)
+	}
+
+	// Verify exact wire tags of .beyond.FunctionDeclaration and inner .learning.genai.beyond.Schema
+	tdWireTypes := map[int32]WireType{}
+	var paramsRaw []byte
+	d := NewDecoder(raw)
+	for d.More() {
+		fn, wt, err := d.NextTag()
+		if err != nil {
+			t.Fatalf("NextTag: %v", err)
+		}
+		tdWireTypes[fn] = wt
+		if fn == 3 {
+			paramsRaw, err = d.ReadBytes()
+			if err != nil {
+				t.Fatalf("ReadBytes field 3: %v", err)
+			}
+		} else if _, err := d.Skip(fn, wt); err != nil {
+			t.Fatalf("Skip field %d: %v", fn, err)
+		}
+	}
+	wantTDWireTypes := map[int32]WireType{
+		1: WireBytes,  // name
+		2: WireBytes,  // description
+		3: WireBytes,  // parameters (.learning.genai.beyond.Schema)
+		4: WireBytes,  // response (.learning.genai.beyond.Schema)
+		5: WireBytes,  // tool_annotations
+		6: WireBytes,  // tool_metadata
+		7: WireVarint, // defer_loading
+		8: WireBytes,  // short_description
+		9: WireBytes,  // prompt_metadata_categories
+	}
+	for fn, wantWT := range wantTDWireTypes {
+		if gotWT, ok := tdWireTypes[fn]; !ok || gotWT != wantWT {
+			t.Fatalf("ToolDeclaration field %d wire type = (%v, ok=%v), want %v", fn, gotWT, ok, wantWT)
+		}
+	}
+
+	// Inspect inner Parameters wire tags (.learning.genai.beyond.Schema)
+	schemaWireTypes := map[int32]WireType{}
+	var schemaTypeVal int32
+	sd := NewDecoder(paramsRaw)
+	for sd.More() {
+		fn, wt, err := sd.NextTag()
+		if err != nil {
+			t.Fatalf("schema NextTag: %v", err)
+		}
+		schemaWireTypes[fn] = wt
+		if fn == 1 {
+			schemaTypeVal, err = sd.ReadInt32()
+			if err != nil {
+				t.Fatalf("schema ReadInt32 type: %v", err)
+			}
+		} else if _, err := sd.Skip(fn, wt); err != nil {
+			t.Fatalf("schema Skip field %d: %v", fn, err)
+		}
+	}
+	if schemaWireTypes[1] != WireVarint || schemaTypeVal != GenAISchemaTypeObject {
+		t.Fatalf("Schema field 1 = (wt=%v, val=%d), want (WireVarint, %d)", schemaWireTypes[1], schemaTypeVal, GenAISchemaTypeObject)
+	}
+	if schemaWireTypes[3] != WireBytes || schemaWireTypes[7] != WireBytes || schemaWireTypes[8] != WireBytes || schemaWireTypes[15] != WireBytes {
+		t.Fatalf("unexpected GenAISchema wire types: %+v", schemaWireTypes)
+	}
+
+	// Full round-trip unmarshal check
+	var out ToolDeclaration
+	if err := Unmarshal(raw, &out); err != nil {
+		t.Fatalf("unmarshal ToolDeclaration: %v", err)
+	}
+	if out.Name != "run_command" || !out.DeferLoading || out.ShortDescription != "Run bash" {
+		t.Fatalf("unexpected ToolDeclaration scalar fields: %+v", out)
+	}
+	if !reflect.DeepEqual(out.PromptMetadataCategories, []string{"shell", "local"}) {
+		t.Fatalf("unexpected PromptMetadataCategories: %v", out.PromptMetadataCategories)
+	}
+	if out.Parameters == nil || out.Parameters.Type != GenAISchemaTypeObject || out.Parameters.Title != "RunCommandInput" {
+		t.Fatalf("unexpected Parameters header: %+v", out.Parameters)
+	}
+	if out.Parameters.Properties["CommandLine"].Type != GenAISchemaTypeString || out.Parameters.Properties["CommandLine"].Format != "bash" {
+		t.Fatalf("unexpected CommandLine schema: %+v", out.Parameters.Properties["CommandLine"])
+	}
+	if out.Parameters.Properties["WaitMsBeforeAsync"].Type != GenAISchemaTypeInteger || *out.Parameters.Properties["WaitMsBeforeAsync"].Maximum != 10000 {
+		t.Fatalf("unexpected WaitMsBeforeAsync schema: %+v", out.Parameters.Properties["WaitMsBeforeAsync"])
+	}
+	if out.Parameters.Properties["RequiresNetworkAccess"].Type != GenAISchemaTypeBoolean || !out.Parameters.Properties["RequiresNetworkAccess"].Nullable {
+		t.Fatalf("unexpected RequiresNetworkAccess schema: %+v", out.Parameters.Properties["RequiresNetworkAccess"])
+	}
+	if !reflect.DeepEqual(out.Parameters.Properties["Mode"].Enum, []string{"fast", "safe"}) {
+		t.Fatalf("unexpected Mode enum: %+v", out.Parameters.Properties["Mode"])
+	}
+	if out.Parameters.Properties["Tags"].Type != GenAISchemaTypeArray || out.Parameters.Properties["Tags"].Items.Type != GenAISchemaTypeString {
+		t.Fatalf("unexpected Tags schema: %+v", out.Parameters.Properties["Tags"])
+	}
+	if out.Parameters.Properties["Ratio"].Type != GenAISchemaTypeNumber {
+		t.Fatalf("unexpected Ratio schema: %+v", out.Parameters.Properties["Ratio"])
+	}
+	if !reflect.DeepEqual(out.Parameters.Required, []string{"CommandLine", "WaitMsBeforeAsync"}) {
+		t.Fatalf("unexpected Required: %v", out.Parameters.Required)
+	}
+	if out.Response == nil || out.Response.Properties["stdout"].Type != GenAISchemaTypeString {
+		t.Fatalf("unexpected Response schema: %+v", out.Response)
 	}
 }

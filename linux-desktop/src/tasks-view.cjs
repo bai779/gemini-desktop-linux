@@ -20,14 +20,9 @@ function bgColor() {
 }
 
 function layout() {
-  if (!mainWin || mainWin.isDestroyed() || !tasksView) return;
-  const {width, height} = mainWin.getContentBounds();
-  tasksView.setBounds({
-    x: 0,
-    y: topBarHeight,
-    width: Math.max(0, width),
-    height: Math.max(0, height - topBarHeight),
-  });
+  if (!mainWin || mainWin.isDestroyed() || mainWin.isMinimized?.() || !tasksView) return;
+  const {tasks} = linux.computeLayoutBounds(mainWin.getContentBounds(), topBarHeight);
+  tasksView.setBounds(tasks);
 }
 
 function notifyTopBar() {
@@ -277,8 +272,12 @@ function init(windowRef, options = {}) {
 
   const onResize = () => layout();
   const onTheme = () => {
+    const color = bgColor();
     if (tasksView && !tasksView.webContents.isDestroyed()) {
-      tasksView.setBackgroundColor(bgColor());
+      tasksView.setBackgroundColor(color);
+    }
+    if (topBarView && !topBarView.webContents.isDestroyed()) {
+      topBarView.setBackgroundColor(color);
     }
   };
 
@@ -304,6 +303,9 @@ function init(windowRef, options = {}) {
 function attachTopBar(view) {
   topBarView = view;
   if (topBarView && !topBarView.webContents.isDestroyed()) {
+    try {
+      topBarView.setBackgroundColor(bgColor());
+    } catch {}
     topBarView.webContents.on('dom-ready', () => notifyTopBar());
     notifyTopBar();
   }

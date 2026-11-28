@@ -332,6 +332,49 @@
     "fix": "$WC.on(\"before-input-event\", ($EV, $IN) => { if ($IN.type !== \"keyDown\") return; if (($IN.control || $IN.meta) && $IN.shift && !$IN.alt && ($IN.key || \"\").toLowerCase() === \"t\") { $EV.preventDefault(); require(\"./tasks-view.cjs\").toggle(); return; } $$$REST })"
   },
   {
+    "id": "linux-native-window-frame",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {
+      "pattern": "new P.BaseWindow({x:$X,y:$Y,width:$W,height:$H,minWidth:$MINW,minHeight:$MINH,title:$TITLE,icon:$ICON,show:$SHOW,backgroundColor:$BG,titleBarStyle:\"hidden\",titleBarOverlay:$OVERLAY})",
+      "inside": {"pattern": "function Kl() { $$$INIT }", "stopBy": "end"}
+    },
+    "fix": "new P.BaseWindow({x:$X,y:$Y,width:$W,height:$H,minWidth:$MINW,minHeight:$MINH,title:$TITLE,icon:$ICON,show:$SHOW,backgroundColor:$BG,frame:!0,autoHideMenuBar:!0})"
+  },
+  {
+    "id": "linux-disable-titlebar-overlay-update",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {
+      "pattern": "$WIN.setTitleBarOverlay($OPTS)",
+      "inside": {"pattern": "function Kl() { $$$INIT }", "stopBy": "end"}
+    },
+    "fix": "void 0"
+  },
+  {
+    "id": "linux-topbar-bounds-guard",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {
+      "pattern": "let r=()=>{let{width:l}=e.getContentBounds();i.setBounds({x:0,y:0,width:l,height:Me})};",
+      "inside": {"pattern": "function N_($$$ARGS) { $$$BODY }", "stopBy": "end"}
+    },
+    "fix": "let r=()=>{if(e.isDestroyed()||e.isMinimized?.())return;let{topBar}=require(\"./linux.cjs\").computeLayoutBounds(e.getContentBounds(),Me);i.setBounds(topBar)};"
+  },
+  {
+    "id": "linux-mainview-bounds-layout",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {
+      "pattern": "function $l(e=zl){$$$BODY}"
+    },
+    "fix": "function $l(e=zl){zl=e;if(!h||h.isDestroyed()||h.isMinimized?.()||!x)return;let{content}=require(\"./linux.cjs\").computeLayoutBounds(h.getContentBounds(),Me,zl);x.setBounds(content)}"
+  },
+  {
     "id": "linux-topbar-html-buttons",
     "language": "Html",
     "files": ["src/top_bar/top_bar.html"],
@@ -345,7 +388,7 @@
     "files": ["src/top_bar/top_bar.html"],
     "metadata": {"expectedMatches": "1"},
     "rule": {"pattern": "<style>$CSS</style>"},
-    "fix": "<style>$CSS .actions-area{gap:6px}.topbar-pill{-webkit-app-region:no-drag;height:24px;padding:0 10px;border-radius:var(--shape-corner-full);border:1px solid var(--card-border);background:transparent;color:var(--text-secondary);font-family:inherit;font-size:11px;font-weight:500;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;transition:background-color var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard),color var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard)}.topbar-pill[hidden]{display:none}.topbar-pill:hover{background:var(--hover-bg);color:var(--text-primary)}.topbar-pill.active{background:var(--pill-active-bg);border-color:transparent;color:var(--pill-active-text);font-weight:600}</style>"
+    "fix": "<style>$CSS :root{--window-controls-width:0px}.top-bar-container{inset-inline-start:0;inset-inline-end:0;padding-inline:12px 8px;background:var(--bg);border-bottom:1px solid var(--border-bottom);-webkit-app-region:no-drag}.app-title-area,.actions-area{-webkit-app-region:no-drag}.actions-area{gap:6px}.topbar-pill{-webkit-app-region:no-drag;height:24px;padding:0 10px;border-radius:var(--shape-corner-full);border:1px solid var(--card-border);background:transparent;color:var(--text-secondary);font-family:inherit;font-size:11px;font-weight:500;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;transition:background-color var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard),color var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard)}.topbar-pill[hidden]{display:none}.topbar-pill:hover{background:var(--hover-bg);color:var(--text-primary)}.topbar-pill.active{background:var(--pill-active-bg);border-color:transparent;color:var(--pill-active-text);font-weight:600}</style>"
   },
   {
     "id": "linux-topbar-preload-tasks",
