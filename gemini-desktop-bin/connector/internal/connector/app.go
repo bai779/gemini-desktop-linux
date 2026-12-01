@@ -1,0 +1,412 @@
+package connector
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"gemini-connector/internal/ipc"
+	"gemini-connector/internal/proto"
+	"gemini-connector/internal/rpc"
+	"gemini-connector/internal/tools"
+)
+
+// Options configures the Gemini Connector daemon.
+type Options struct {
+	SessionPipe                   string
+	ParentPID                     int
+	Env                           string
+	ServerOverride                string
+	Insecure                      bool
+	AccessToken                   string
+	AccountKey                    string
+	DevSignIn                     string
+	DeviceID                      string
+	DeviceName                    string
+	SessionRoutingKeys            []string
+	WorkingDirs                   []string
+	StateDir                      string
+	EnableRemoteCommand           bool
+	NetworkPolicy                 proto.NetworkAccessPolicy
+	EnableNetworkAccessAllowChat  bool
+	EnableVMCoexistence           bool
+	RegisterOnly                  bool
+	Logger                        *log.Logger
+}
+
+// App ties together IPC, Auth, FolderStore, Tools, DeviceRegistrar, and SessionManager.
+type App struct {
+	opts       Options
+	log        *log.Logger
+	stateDir   string
+	deviceName string
+
+	devMu    sync.Mutex
+	deviceID string
+
+	folders    *tools.FolderStore
+	sandbox    *tools.Sandbox
+	dispatcher *tools.Dispatcher
+	tokens     *TokenSink
+	rpcClient  *rpc.Client
+	registrar  *DeviceRegistrar
+	sessions   *SessionManager
+	ipcServer  *ipc.Server
+}
+
+// NewApp constructs and initializes an App according to opts.
+func NewApp(opts Options) (*App, error) {
+	logger := opts.Logger
+	if logger == nil {
+		logger = log.Default()
+	}
+
+	stateDir := strings.TrimSpace(opts.StateDir)
+	if stateDir == "" {
+		var err error
+		stateDir, err = tools.DefaultStateBaseDir()
+		if err != nil {
+			return nil, err
+		}
+	}
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		return nil, fmt.Errorf("create state dir: %w", err)
+	}
+
+	devName := strings.TrimSpace(opts.DeviceName)
+	if devName == "" {
+		if h, err := os.Hostname(); err == nil && h != "" {
+			devName = h
+		} else {
+			devName = "linux-desktop"
+		}
+	}
+
+	app := &App{
+		opts:       opts,
+		log:        logger,
+		stateDir:   stateDir,
+		deviceName: devName,
+		deviceID:   strings.TrimSpace(opts.DeviceID),
+		sandbox:    tools.NewSandbox(),
+		tokens:     NewTokenSink(logger),
+	}
+
+	var ipcSrv *ipc.Server
+	var reg *DeviceRegistrar
+	var sessMgr *SessionManager
+
+	folders, err := tools.NewFolderStore(stateDir, opts.WorkingDirs, func(affectedChats []string) {
+		if ipcSrv != nil {
+			if len(affectedChats) == 0 {
+				ipcSrv.NotifyFoldersChanged("")
+			} else {
+				for _, ch := range affectedChats {
+					ipcSrv.NotifyFoldersChanged(ch)
+				}
+			}
+		}
+		if reg != nil {
+			reg.Trigger("folders_changed")
+		}
+	}, app.sandbox.Available)
+	if err != nil {
+		return nil, err
+	}
+	app.folders = folders
+
+	backupMgr := &tools.BackupManager{
+		Folders: folders,
+		Logger:  logger,
+		OnOutcome: func(tool, outcome string, size int64) {
+			if ipcSrv != nil {
+				ipcSrv.NotifyBackupOutcome(tool, outcome, size)
+			}
+		},
+	}
+
+	app.dispatcher = tools.NewDispatcher(tools.Config{
+		Folders:             folders,
+		Backup:              backupMgr,
+		Commands:            tools.NewCommandManager(app.sandbox),
+		EnableRemoteCommand: opts.EnableRemoteCommand,
+		NetworkPolicy:       opts.NetworkPolicy,
+		Logger:              logger,
+	})
+
+	endpoint, err := rpc.ResolveEndpoint(opts.Env, opts.ServerOverride)
+	if err != nil {
+		return nil, err
+	}
+	rpcClient, err := rpc.NewClient(rpc.ClientConfig{
+		Endpoint:      endpoint,
+		Insecure:      opts.Insecure,
+		TokenProvider: app.tokens,
+	})
+	if err != nil {
+		return nil, err
+	}
+	app.rpcClient = rpcClient
+
+	app.sessions = NewSessionManager(SessionManagerConfig{
+		Opener:      rpcClient.ExecuteRemoteTools,
+		DeviceID:    app.getDeviceID,
+		AuthState:   app.tokens.State,
+		OnAuthError: app.tokens.MarkInvalid,
+		Dispatcher:  app.dispatcher,
+		Folders:     app.folders,
+		Logger:      logger,
+	})
+	sessMgr = app.sessions
+
+	app.registrar = NewDeviceRegistrar(RegistrarConfig{
+		HasDeviceID:   func() bool { return app.getDeviceID() != "" },
+		HasValidToken: app.tokens.HasValidToken,
+		RegisterFn:    app.registerDeviceOnce,
+		OnAuthError:   app.tokens.MarkInvalid,
+		Logger:        logger,
+	})
+	reg = app.registrar
+
+	// Wire token sink callbacks after registrar/sessions exist.
+	app.tokens.SetCallbacks(
+		func() {
+			if ipcSrv != nil {
+				ipcSrv.NotifyTokenRequest()
+			}
+		},
+		func(accountKey string, _ uint64) {
+			app.folders.SetActiveAccount(accountKey, "")
+			if reg != nil {
+				reg.Trigger("account_switch")
+			}
+		},
+		func(reason string) {
+			if reg != nil {
+				reg.Trigger(reason)
+			}
+		},
+	)
+
+	if opts.RegisterOnly && app.deviceID == "" {
+		id, err := loadOrCreateDeviceID(filepath.Join(stateDir, "device_id"))
+		if err != nil {
+			return nil, err
+		}
+		app.deviceID = id
+	}
+
+	if !opts.RegisterOnly {
+		srv, err := ipc.Listen(opts.SessionPipe, ipc.Hooks{
+			Folders:      app.folders,
+			SandboxAvail: app.sandbox.Available,
+			Logger:       logger,
+			OnHello: func(deviceID string) {
+				if strings.TrimSpace(deviceID) != "" {
+					app.setDeviceID(deviceID)
+				} else if app.getDeviceID() == "" {
+					if id, err := loadOrCreateDeviceID(filepath.Join(stateDir, "device_id")); err == nil {
+						app.setDeviceID(id)
+					}
+				}
+				reg.Trigger("hello")
+			},
+			OnToken: func(accessToken string, expiresAtMs int64, accountKey string) {
+				app.tokens.Set(accessToken, expiresAtMs, accountKey)
+			},
+			OnClearAccount: func(accountKey string) bool {
+				ok := app.folders.ClearAccount(accountKey)
+				if ok {
+					app.tokens.ClearAccount(accountKey)
+				}
+				return ok
+			},
+			OnSetSessions: func(keys []string) {
+				// Reconcile under application root context once Run starts.
+				sessMgr.mu.Lock()
+				seen := make(map[string]bool, len(keys))
+				clean := make([]string, 0, len(keys))
+				for _, k := range keys {
+					if k != "" && !seen[k] {
+						seen[k] = true
+						clean = append(clean, k)
+					}
+				}
+				sessMgr.desired = clean
+				sessMgr.generation++
+				sessMgr.mu.Unlock()
+			},
+		})
+		if err != nil {
+			rpcClient.Close()
+			return nil, err
+		}
+		ipcSrv = srv
+		app.ipcServer = srv
+	}
+
+	return app, nil
+}
+
+// Run executes the connector lifecycle until ctx cancels, BYE arrives, or parent exits.
+func (a *App) Run(ctx context.Context) error {
+	defer a.rpcClient.Close()
+
+	// Run startup retention sweep in background.
+	go tools.SweepTasks(
+		a.folders.TasksBaseDir(),
+		time.Now(),
+		tools.DefaultBackupRetention,
+		tools.DefaultUnusedTaskRetention,
+		a.log,
+	)
+
+	// Seed auth if CLI flags provided --access_token or --dev_sign_in=loopback.
+	if err := a.seedCLIAuth(ctx); err != nil {
+		return err
+	}
+
+	if a.opts.RegisterOnly {
+		return a.registerDeviceOnce(ctx)
+	}
+
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	if a.opts.ParentPID > 1 {
+		go ipc.WatchParent(runCtx, a.opts.ParentPID, 500*time.Millisecond, func() {
+			a.log.Printf("[connector] Parent process %d exited; shutting down.", a.opts.ParentPID)
+			cancel()
+		})
+	}
+
+	if len(a.opts.SessionRoutingKeys) > 0 {
+		if a.getDeviceID() == "" {
+			if id, err := loadOrCreateDeviceID(filepath.Join(a.stateDir, "device_id")); err == nil {
+				a.setDeviceID(id)
+			}
+		}
+		a.sessions.SetDesired(runCtx, a.opts.SessionRoutingKeys)
+	}
+
+	// Periodically reconcile desired sessions whenever auth/deviceID/desired set updates.
+	reconcileStop := make(chan struct{})
+	go func() {
+		defer close(reconcileStop)
+		ticker := time.NewTicker(300 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-runCtx.Done():
+				return
+			case <-ticker.C:
+				a.sessions.Reconcile(runCtx)
+			}
+		}
+	}()
+
+	go a.registrar.Run(runCtx)
+
+	if a.ipcServer != nil {
+		a.log.Printf("[connector] Listening on UDS %s", a.ipcServer.SocketPath())
+		err := a.ipcServer.Serve(runCtx)
+		cancel()
+		<-reconcileStop
+		a.sessions.Wait()
+		return err
+	}
+
+	<-runCtx.Done()
+	<-reconcileStop
+	a.sessions.Wait()
+	return nil
+}
+
+func (a *App) seedCLIAuth(ctx context.Context) error {
+	acct := strings.TrimSpace(a.opts.AccountKey)
+	if acct == "" {
+		acct = "dev-account"
+	}
+	if tok := strings.TrimSpace(a.opts.AccessToken); tok != "" {
+		a.tokens.Set(tok, time.Now().Add(time.Hour).UnixMilli(), acct)
+		return nil
+	}
+	if strings.EqualFold(strings.TrimSpace(a.opts.DevSignIn), "loopback") {
+		tok, err := RunLoopbackSignIn(ctx, a.stateDir, a.log)
+		if err != nil {
+			return fmt.Errorf("dev_sign_in=loopback failed: %w", err)
+		}
+		var expMs int64
+		if !tok.Expiry.IsZero() {
+			expMs = tok.Expiry.UnixMilli()
+		}
+		a.tokens.Set(tok.AccessToken, expMs, acct)
+	}
+	return nil
+}
+
+func (a *App) getDeviceID() string {
+	a.devMu.Lock()
+	defer a.devMu.Unlock()
+	return a.deviceID
+}
+
+func (a *App) setDeviceID(id string) {
+	a.devMu.Lock()
+	changed := a.deviceID != id
+	a.deviceID = id
+	a.devMu.Unlock()
+	if changed {
+		a.registrar.Trigger("device_id_changed")
+	}
+}
+
+func (a *App) registerDeviceOnce(ctx context.Context) error {
+	devID := a.getDeviceID()
+	if devID == "" {
+		return fmt.Errorf("cannot register device: device_id is empty")
+	}
+	caps := BuildCapabilities(a.opts.NetworkPolicy, a.opts.EnableNetworkAccessAllowChat, a.opts.EnableVMCoexistence)
+	req := BuildRegisterDeviceRequest(
+		devID,
+		a.deviceName,
+		a.folders.MountedPaths(),
+		a.folders.AllowFolderSearch(),
+		a.opts.EnableRemoteCommand,
+		a.opts.NetworkPolicy,
+		caps,
+		time.Now(),
+	)
+	_, err := a.rpcClient.RegisterDevice(ctx, req)
+	return err
+}
+
+func loadOrCreateDeviceID(path string) (string, error) {
+	if raw, err := os.ReadFile(path); err == nil {
+		if id := strings.TrimSpace(string(raw)); id != "" {
+			return id, nil
+		}
+	}
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	id := fmt.Sprintf("%s-%s-%s-%s-%s",
+		hex.EncodeToString(b[0:4]),
+		hex.EncodeToString(b[4:6]),
+		hex.EncodeToString(b[6:8]),
+		hex.EncodeToString(b[8:10]),
+		hex.EncodeToString(b[10:16]),
+	)
+	_ = os.WriteFile(path, []byte(id+"\n"), 0o600)
+	return id, nil
+}

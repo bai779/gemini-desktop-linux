@@ -1,0 +1,694 @@
+package tools
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+
+	"gemini-connector/internal/ipc"
+)
+
+const storeVersion = 2
+
+// Status constants matching 1.24.6 ConnectFolders & IPC replies.
+const (
+	StatusNewlyConnected     = "NEWLY_CONNECTED"
+	StatusAlreadyConnected   = "ALREADY_CONNECTED"
+	StatusFailedAccessDenied = "FAILED_ACCESS_DENIED"
+	StatusFailedUnknown      = "FAILED_UNKNOWN"
+	StatusDetached           = "DETACHED"
+	StatusUnmounted          = "UNMOUNTED"
+)
+
+var (
+	ErrPathTraversal    = errors.New("path contains '..' traversal segment or NUL byte")
+	ErrPathAccessDenied = errors.New("access denied: path is outside connected folders or restricted")
+	ErrNotDirectory     = errors.New("path is not a directory")
+)
+
+type folderStoreFile struct {
+	Version  int                            `json:"version"`
+	Accounts map[string]*folderStoreAccount `json:"accounts"`
+}
+
+type folderStoreAccount struct {
+	UserAlias         string              `json:"userAlias,omitempty"`
+	AllowFolderSearch bool                `json:"allowFolderSearch,omitempty"`
+	Mounted           []string            `json:"mounted,omitempty"`
+	ByChat            map[string][]string `json:"byChat,omitempty"`
+}
+
+// FolderStore manages per-account mounted and per-chat attached folders persisted in XDG data dir.
+type FolderStore struct {
+	mu            sync.Mutex
+	filePath      string
+	tasksBaseDir  string
+	activeAccount string
+	accounts      map[string]*folderStoreAccount
+	defaultDirs   []string
+	onChanged     func(affectedChats []string)
+	sandboxAvail  func() bool
+}
+
+// DefaultStateBaseDir returns $XDG_DATA_HOME/gemini-desktop or ~/.local/share/gemini-desktop.
+func DefaultStateBaseDir() (string, error) {
+	if dataHome := strings.TrimSpace(os.Getenv("XDG_DATA_HOME")); dataHome != "" {
+		return filepath.Join(dataHome, "gemini-desktop"), nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(home) == "" {
+		return "", errors.New("cannot determine user home directory")
+	}
+	return filepath.Join(home, ".local", "share", "gemini-desktop"), nil
+}
+
+// NewFolderStore initializes a multi-account FolderStore at stateDir/connected_folders.json.
+func NewFolderStore(stateDir string, defaultDirs []string, onChanged func([]string), sandboxAvail func() bool) (*FolderStore, error) {
+	if strings.TrimSpace(stateDir) == "" {
+		var err error
+		stateDir, err = DefaultStateBaseDir()
+		if err != nil {
+			return nil, err
+		}
+	}
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		return nil, fmt.Errorf("create folder store dir: %w", err)
+	}
+	var canonicalDefaults []string
+	for _, d := range defaultDirs {
+		if strings.TrimSpace(d) == "" {
+			continue
+		}
+		if c, err := ResolveCanonical(d); err == nil {
+			if info, statErr := os.Stat(c); statErr == nil && info.IsDir() {
+				canonicalDefaults = appendUnique(canonicalDefaults, c)
+			}
+		}
+	}
+	fs := &FolderStore{
+		filePath:      filepath.Join(stateDir, "connected_folders.json"),
+		tasksBaseDir:  filepath.Join(stateDir, "tasks"),
+		activeAccount: "default",
+		accounts:      make(map[string]*folderStoreAccount),
+		defaultDirs:   canonicalDefaults,
+		onChanged:     onChanged,
+		sandboxAvail:  sandboxAvail,
+	}
+	if err := fs.load(); err != nil {
+		return nil, err
+	}
+	return fs, nil
+}
+
+func (s *FolderStore) ensureAccountLocked(acct string) *folderStoreAccount {
+	if acct == "" {
+		acct = s.activeAccount
+	}
+	if acct == "" {
+		acct = "default"
+	}
+	a, ok := s.accounts[acct]
+	if !ok {
+		a = &folderStoreAccount{
+			ByChat: make(map[string][]string),
+		}
+		for _, d := range s.defaultDirs {
+			a.Mounted = appendUnique(a.Mounted, d)
+		}
+		s.accounts[acct] = a
+	}
+	if a.ByChat == nil {
+		a.ByChat = make(map[string][]string)
+	}
+	return a
+}
+
+// SetActiveAccount switches the active account key and optional display alias.
+func (s *FolderStore) SetActiveAccount(accountKey, userAlias string) {
+	if strings.TrimSpace(accountKey) == "" {
+		accountKey = "default"
+	}
+	s.mu.Lock()
+	s.activeAccount = accountKey
+	a := s.ensureAccountLocked(accountKey)
+	if userAlias != "" && a.UserAlias != userAlias {
+		a.UserAlias = userAlias
+		_ = s.saveLocked()
+	}
+	s.mu.Unlock()
+}
+
+// ActiveAccount returns the current active account key.
+func (s *FolderStore) ActiveAccount() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.activeAccount
+}
+
+// ClearAccount removes persisted folder state for accountKey and saves.
+func (s *FolderStore) ClearAccount(accountKey string) bool {
+	if !IsValidAccountKey(accountKey) {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var affected []string
+	if a, ok := s.accounts[accountKey]; ok {
+		for chat := range a.ByChat {
+			affected = append(affected, chat)
+		}
+		delete(s.accounts, accountKey)
+	}
+	if s.activeAccount == accountKey {
+		s.activeAccount = "default"
+	}
+	_ = s.saveLocked()
+	if len(affected) > 0 && s.onChanged != nil {
+		go s.onChanged(affected)
+	}
+	return true
+}
+
+// TasksBaseDir returns the root directory containing per-task workspaces and backups.
+func (s *FolderStore) TasksBaseDir() string {
+	return s.tasksBaseDir
+}
+
+// ChatTaskDir returns the persistent task scratch/backup directory for (account, chat).
+func (s *FolderStore) ChatTaskDir(acct, chat string) (string, error) {
+	if acct == "" {
+		acct = "default"
+	}
+	if chat == "" {
+		chat = "default"
+	}
+	safeAcct := sanitizeSegment(acct)
+	safeChat := sanitizeSegment(chat)
+	dir := filepath.Join(s.tasksBaseDir, safeAcct, safeChat)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	return ResolveCanonical(dir)
+}
+
+func sanitizeSegment(v string) string {
+	var b strings.Builder
+	for _, r := range v {
+		switch {
+		case (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('_')
+		}
+	}
+	res := b.String()
+	if res == "" {
+		return "default"
+	}
+	return res
+}
+
+// IsValidAccountKey validates non-PII account keys (rejects empty, '@', whitespace, traversal).
+func IsValidAccountKey(key string) bool {
+	if key == "" || len(key) > 128 {
+		return false
+	}
+	if strings.ContainsAny(key, "@ \t\r\n/\\") || strings.Contains(key, "..") {
+		return false
+	}
+	return true
+}
+
+// ListFolders implements ipc.FolderHandler.
+func (s *FolderStore) ListFolders(chat string) ([]ipc.FolderEntry, []string, bool, bool, error) {
+	s.mu.Lock()
+	a := s.ensureAccountLocked(s.activeAccount)
+	mounted := toFolderEntries(a.Mounted)
+	var attached []string
+	if chat != "" {
+		attached = append([]string(nil), a.ByChat[chat]...)
+	}
+	allowSearch := a.AllowFolderSearch
+	s.mu.Unlock()
+
+	avail := true
+	if s.sandboxAvail != nil {
+		avail = s.sandboxAvail()
+	}
+	return mounted, attached, allowSearch, avail, nil
+}
+
+// MountFolder adds a folder to the mounted list after canonical + safety checks.
+func (s *FolderStore) MountFolder(rawPath string) (string, []ipc.FolderEntry, error) {
+	canon, status, err := validateConnectPath(rawPath)
+	if err != nil {
+		s.mu.Lock()
+		a := s.ensureAccountLocked(s.activeAccount)
+		entries := toFolderEntries(a.Mounted)
+		s.mu.Unlock()
+		return status, entries, err
+	}
+
+	s.mu.Lock()
+	a := s.ensureAccountLocked(s.activeAccount)
+	already := slices.Contains(a.Mounted, canon)
+	if !already {
+		a.Mounted = append(a.Mounted, canon)
+		if err := s.saveLocked(); err != nil {
+			s.mu.Unlock()
+			return StatusFailedUnknown, toFolderEntries(a.Mounted), err
+		}
+	}
+	entries := toFolderEntries(a.Mounted)
+	s.mu.Unlock()
+
+	if !already && s.onChanged != nil {
+		s.onChanged(nil)
+	}
+	if already {
+		return StatusAlreadyConnected, entries, nil
+	}
+	return StatusNewlyConnected, entries, nil
+}
+
+// AttachFolder attaches an authorized folder to chat (also mounts it if not already mounted).
+func (s *FolderStore) AttachFolder(chat, rawPath string) (string, []string, error) {
+	if strings.TrimSpace(chat) == "" {
+		return StatusFailedUnknown, nil, errors.New("chat is required")
+	}
+	canon, status, err := validateConnectPath(rawPath)
+	if err != nil {
+		s.mu.Lock()
+		a := s.ensureAccountLocked(s.activeAccount)
+		attached := append([]string(nil), a.ByChat[chat]...)
+		s.mu.Unlock()
+		return status, attached, err
+	}
+
+	s.mu.Lock()
+	a := s.ensureAccountLocked(s.activeAccount)
+	mountedChanged := false
+	if !slices.Contains(a.Mounted, canon) {
+		a.Mounted = append(a.Mounted, canon)
+		mountedChanged = true
+	}
+	list := a.ByChat[chat]
+	already := slices.Contains(list, canon)
+	if !already {
+		list = append(list, canon)
+		a.ByChat[chat] = list
+	}
+	if mountedChanged || !already {
+		if err := s.saveLocked(); err != nil {
+			s.mu.Unlock()
+			return StatusFailedUnknown, append([]string(nil), a.ByChat[chat]...), err
+		}
+	}
+	attached := append([]string(nil), a.ByChat[chat]...)
+	s.mu.Unlock()
+
+	if (mountedChanged || !already) && s.onChanged != nil {
+		s.onChanged([]string{chat})
+	}
+	if already {
+		return StatusAlreadyConnected, attached, nil
+	}
+	return StatusNewlyConnected, attached, nil
+}
+
+// DetachFolder removes a folder from chat's attached list.
+func (s *FolderStore) DetachFolder(chat, rawPath string) (string, []string, error) {
+	if strings.TrimSpace(chat) == "" {
+		return StatusFailedUnknown, nil, errors.New("chat is required")
+	}
+	canon, err := ResolveCanonical(rawPath)
+	if err != nil {
+		canon = filepath.Clean(ExpandPath(rawPath))
+	}
+	s.mu.Lock()
+	a := s.ensureAccountLocked(s.activeAccount)
+	list := a.ByChat[chat]
+	next := make([]string, 0, len(list))
+	removed := false
+	for _, p := range list {
+		if p == canon || p == rawPath {
+			removed = true
+			continue
+		}
+		next = append(next, p)
+	}
+	if len(next) == 0 {
+		delete(a.ByChat, chat)
+	} else {
+		a.ByChat[chat] = next
+	}
+	if removed {
+		_ = s.saveLocked()
+	}
+	s.mu.Unlock()
+
+	if removed && s.onChanged != nil {
+		s.onChanged([]string{chat})
+	}
+	return StatusDetached, next, nil
+}
+
+// UnmountFolder removes a folder from mounted and all chats' attached lists.
+func (s *FolderStore) UnmountFolder(rawPath string) (string, []ipc.FolderEntry, error) {
+	canon, err := ResolveCanonical(rawPath)
+	if err != nil {
+		canon = filepath.Clean(ExpandPath(rawPath))
+	}
+	s.mu.Lock()
+	a := s.ensureAccountLocked(s.activeAccount)
+	nextMounted := make([]string, 0, len(a.Mounted))
+	removed := false
+	for _, p := range a.Mounted {
+		if p == canon || p == rawPath {
+			removed = true
+			continue
+		}
+		nextMounted = append(nextMounted, p)
+	}
+	a.Mounted = nextMounted
+	var affected []string
+	for chat, list := range a.ByChat {
+		nextChat := make([]string, 0, len(list))
+		chatRemoved := false
+		for _, p := range list {
+			if p == canon || p == rawPath {
+				chatRemoved = true
+				removed = true
+				continue
+			}
+			nextChat = append(nextChat, p)
+		}
+		if chatRemoved {
+			affected = append(affected, chat)
+		}
+		if len(nextChat) == 0 {
+			delete(a.ByChat, chat)
+		} else {
+			a.ByChat[chat] = nextChat
+		}
+	}
+	if removed {
+		_ = s.saveLocked()
+	}
+	entries := toFolderEntries(a.Mounted)
+	s.mu.Unlock()
+
+	if removed && s.onChanged != nil {
+		s.onChanged(affected)
+	}
+	return StatusUnmounted, entries, nil
+}
+
+// SetAllowFolderSearch updates allow_folder_search for the active account.
+func (s *FolderStore) SetAllowFolderSearch(allow bool) error {
+	s.mu.Lock()
+	a := s.ensureAccountLocked(s.activeAccount)
+	changed := a.AllowFolderSearch != allow
+	a.AllowFolderSearch = allow
+	var err error
+	if changed {
+		err = s.saveLocked()
+	}
+	s.mu.Unlock()
+	if changed && err == nil && s.onChanged != nil {
+		s.onChanged(nil)
+	}
+	return err
+}
+
+// AllowFolderSearch reports whether FindFolders is allowed for the active account.
+func (s *FolderStore) AllowFolderSearch() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.ensureAccountLocked(s.activeAccount).AllowFolderSearch
+}
+
+// MountedNames returns basenames/paths of mounted folders for RegisterDevice.
+func (s *FolderStore) MountedPaths() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	a := s.ensureAccountLocked(s.activeAccount)
+	return append([]string(nil), a.Mounted...)
+}
+
+// ChatFolders returns the writable/readable authorized folders for chat (plus task dir).
+func (s *FolderStore) ChatFolders(acct, chat string) []string {
+	s.mu.Lock()
+	if acct == "" {
+		acct = s.activeAccount
+	}
+	a := s.ensureAccountLocked(acct)
+	var dirs []string
+	if chat != "" && len(a.ByChat[chat]) > 0 {
+		dirs = append(dirs, a.ByChat[chat]...)
+	} else if len(s.defaultDirs) > 0 {
+		dirs = append(dirs, s.defaultDirs...)
+	}
+	s.mu.Unlock()
+	return dirs
+}
+
+// AuthorizePath verifies rawPath is free of traversal and sits inside an authorized folder for chat
+// (or the chat's own task scratch directory). Relative paths resolve against the first chat folder.
+func (s *FolderStore) AuthorizePath(acct, chat, rawPath string) (string, error) {
+	if HasTraversal(rawPath) {
+		return "", ErrPathTraversal
+	}
+	expanded := ExpandPath(rawPath)
+	allowed := s.ChatFolders(acct, chat)
+	taskDir, err := s.ChatTaskDir(acct, chat)
+	if err == nil && taskDir != "" {
+		allowed = appendUnique(allowed, taskDir)
+	}
+
+	if !filepath.IsAbs(expanded) {
+		if len(allowed) == 0 {
+			return "", ErrPathAccessDenied
+		}
+		expanded = filepath.Join(allowed[0], expanded)
+	}
+	canon, err := ResolveCanonical(expanded)
+	if err != nil {
+		return "", err
+	}
+	if isForbiddenSystemPath(canon) {
+		return "", ErrPathAccessDenied
+	}
+	for _, root := range allowed {
+		if IsWithin(root, canon) {
+			return canon, nil
+		}
+	}
+	return "", ErrPathAccessDenied
+}
+
+// HasTraversal checks for NUL bytes or '..' path elements before resolution.
+func HasTraversal(p string) bool {
+	if strings.ContainsRune(p, 0) {
+		return true
+	}
+	cleaned := strings.ReplaceAll(p, "\\", "/")
+	for _, part := range strings.Split(cleaned, "/") {
+		if part == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+// ExpandPath expands leading ~ or ~/ using os.UserHomeDir.
+func ExpandPath(p string) string {
+	trimmed := strings.TrimSpace(p)
+	if trimmed == "~" {
+		if h, err := os.UserHomeDir(); err == nil {
+			return h
+		}
+	}
+	if strings.HasPrefix(trimmed, "~/") {
+		if h, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(h, trimmed[2:])
+		}
+	}
+	return trimmed
+}
+
+// ResolveCanonical resolves symlinks for existing paths or the deepest existing ancestor.
+func ResolveCanonical(rawPath string) (string, error) {
+	if HasTraversal(rawPath) {
+		return "", ErrPathTraversal
+	}
+	p := ExpandPath(rawPath)
+	if p == "" {
+		return "", errors.New("empty path")
+	}
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return "", err
+	}
+	if realPath, err := filepath.EvalSymlinks(abs); err == nil {
+		return filepath.Clean(realPath), nil
+	}
+	// Walk upward until an existing ancestor is found, resolve symlinks there, and re-append tail.
+	var tail []string
+	cur := abs
+	for {
+		parent := filepath.Dir(cur)
+		base := filepath.Base(cur)
+		if cur == parent {
+			return "", fmt.Errorf("cannot resolve ancestor for %q", rawPath)
+		}
+		tail = append([]string{base}, tail...)
+		cur = parent
+		if realParent, err := filepath.EvalSymlinks(cur); err == nil {
+			joined := append([]string{realParent}, tail...)
+			return filepath.Clean(filepath.Join(joined...)), nil
+		}
+	}
+}
+
+// IsWithin reports whether target equals root or resides inside root.
+func IsWithin(root, target string) bool {
+	rel, err := filepath.Rel(root, target)
+	if err != nil {
+		return false
+	}
+	if rel == "." {
+		return true
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+func validateConnectPath(rawPath string) (string, string, error) {
+	if HasTraversal(rawPath) {
+		return "", StatusFailedAccessDenied, ErrPathTraversal
+	}
+	canon, err := ResolveCanonical(rawPath)
+	if err != nil {
+		return "", StatusFailedUnknown, err
+	}
+	if canon == "" {
+		return "", StatusFailedUnknown, errors.New("resolved to empty path")
+	}
+	if isForbiddenSystemPath(canon) {
+		return "", StatusFailedAccessDenied, ErrPathAccessDenied
+	}
+	info, err := os.Stat(canon)
+	if err != nil {
+		if os.IsPermission(err) {
+			return "", StatusFailedAccessDenied, err
+		}
+		return "", StatusFailedUnknown, err
+	}
+	if !info.IsDir() {
+		return "", StatusFailedUnknown, ErrNotDirectory
+	}
+	return canon, "", nil
+}
+
+func isForbiddenSystemPath(canon string) bool {
+	if canon == "/" {
+		return true
+	}
+	forbiddenRoots := []string{
+		"/bin", "/sbin", "/boot", "/dev", "/etc", "/lib", "/lib64",
+		"/proc", "/root", "/run", "/sys", "/usr", "/var/run",
+	}
+	for _, r := range forbiddenRoots {
+		if canon == r || IsWithin(r, canon) {
+			return true
+		}
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		for _, sub := range []string{".ssh", ".gnupg", ".aws", ".kube"} {
+			sens := filepath.Join(home, sub)
+			if canon == sens || IsWithin(sens, canon) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func toFolderEntries(paths []string) []ipc.FolderEntry {
+	out := make([]ipc.FolderEntry, 0, len(paths))
+	for _, p := range paths {
+		out = append(out, ipc.FolderEntry{
+			Path: p,
+			Name: filepath.Base(p),
+		})
+	}
+	return out
+}
+
+func appendUnique(list []string, item string) []string {
+	if slices.Contains(list, item) {
+		return list
+	}
+	return append(list, item)
+}
+
+func (s *FolderStore) load() error {
+	data, err := os.ReadFile(s.filePath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("read %s: %w", s.filePath, err)
+	}
+	var f folderStoreFile
+	if err := json.Unmarshal(data, &f); err == nil && len(f.Accounts) > 0 {
+		for acctKey, acct := range f.Accounts {
+			if acct == nil {
+				continue
+			}
+			if acct.ByChat == nil {
+				acct.ByChat = make(map[string][]string)
+			}
+			s.accounts[acctKey] = acct
+		}
+		return nil
+	}
+	// Fallback: tolerate v1 flat structure {"mounted":[...],"allowFolderSearch":bool}.
+	var legacy struct {
+		AllowFolderSearch bool                `json:"allowFolderSearch"`
+		Mounted           []string            `json:"mounted"`
+		ByChat            map[string][]string `json:"byChat"`
+	}
+	if err := json.Unmarshal(data, &legacy); err == nil {
+		if legacy.ByChat == nil {
+			legacy.ByChat = make(map[string][]string)
+		}
+		s.accounts["default"] = &folderStoreAccount{
+			AllowFolderSearch: legacy.AllowFolderSearch,
+			Mounted:           legacy.Mounted,
+			ByChat:            legacy.ByChat,
+		}
+	}
+	return nil
+}
+
+func (s *FolderStore) saveLocked() error {
+	payload := folderStoreFile{
+		Version:  storeVersion,
+		Accounts: s.accounts,
+	}
+	data, err := json.MarshalIndent(payload, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := s.filePath + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, s.filePath)
+}

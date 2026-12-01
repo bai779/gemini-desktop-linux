@@ -1,0 +1,287 @@
+package ipc
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+)
+
+type fakeFolders struct {
+	mu          sync.Mutex
+	mounted     []FolderEntry
+	attached    map[string][]string
+	allowSearch bool
+	sandboxOK   bool
+}
+
+func newFakeFolders() *fakeFolders {
+	return &fakeFolders{
+		attached:  make(map[string][]string),
+		sandboxOK: true,
+	}
+}
+
+func (f *fakeFolders) ListFolders(chat string) ([]FolderEntry, []string, bool, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]FolderEntry(nil), f.mounted...), append([]string(nil), f.attached[chat]...), f.allowSearch, f.sandboxOK, nil
+}
+
+func (f *fakeFolders) MountFolder(p string) (string, []FolderEntry, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, m := range f.mounted {
+		if m.Path == p {
+			return "ALREADY_CONNECTED", append([]FolderEntry(nil), f.mounted...), nil
+		}
+	}
+	f.mounted = append(f.mounted, FolderEntry{Path: p, Name: filepath.Base(p)})
+	return "NEWLY_CONNECTED", append([]FolderEntry(nil), f.mounted...), nil
+}
+
+func (f *fakeFolders) AttachFolder(chat, p string) (string, []string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, a := range f.attached[chat] {
+		if a == p {
+			return "ALREADY_CONNECTED", append([]string(nil), f.attached[chat]...), nil
+		}
+	}
+	f.attached[chat] = append(f.attached[chat], p)
+	return "NEWLY_CONNECTED", append([]string(nil), f.attached[chat]...), nil
+}
+
+func (f *fakeFolders) DetachFolder(chat, p string) (string, []string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var next []string
+	for _, a := range f.attached[chat] {
+		if a != p {
+			next = append(next, a)
+		}
+	}
+	f.attached[chat] = next
+	return "DETACHED", append([]string(nil), next...), nil
+}
+
+func (f *fakeFolders) UnmountFolder(p string) (string, []FolderEntry, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var next []FolderEntry
+	for _, m := range f.mounted {
+		if m.Path != p {
+			next = append(next, m)
+		}
+	}
+	f.mounted = next
+	return "UNMOUNTED", append([]FolderEntry(nil), next...), nil
+}
+
+func (f *fakeFolders) SetAllowFolderSearch(allow bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.allowSearch = allow
+	return nil
+}
+
+func TestResolveSessionPipePath(t *testing.T) {
+	t.Setenv("XDG_RUNTIME_DIR", "/run/user/1000")
+	got, err := ResolveSessionPipePath(DefaultWindowsPipe)
+	if err != nil {
+		t.Fatalf("ResolveSessionPipePath win pipe: %v", err)
+	}
+	if got != "/run/user/1000/google-gemini-connector.sock" {
+		t.Fatalf("got %q", got)
+	}
+
+	gotEmpty, err := ResolveSessionPipePath("")
+	if err != nil || gotEmpty != "/run/user/1000/google-gemini-connector.sock" {
+		t.Fatalf("empty got (%q, %v)", gotEmpty, err)
+	}
+
+	t.Setenv("XDG_RUNTIME_DIR", "")
+	t.Setenv("XDG_STATE_HOME", "/home/u/.local/state")
+	gotFallback, err := ResolveSessionPipePath(DefaultWindowsPipe)
+	if err != nil || gotFallback != "/home/u/.local/state/gemini-desktop/google-gemini-connector.sock" {
+		t.Fatalf("fallback got (%q, %v)", gotFallback, err)
+	}
+
+	explicit, err := ResolveSessionPipePath("/custom/dir/c.sock")
+	if err != nil || explicit != "/custom/dir/c.sock" {
+		t.Fatalf("explicit got (%q, %v)", explicit, err)
+	}
+}
+
+func TestUDSServerNDJSONProtocol(t *testing.T) {
+	dir := t.TempDir()
+	sock := filepath.Join(dir, "connector.sock")
+
+	// Create a stale file to ensure Listen removes it.
+	if err := os.WriteFile(sock, []byte("stale"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ff := newFakeFolders()
+	var gotDevice, gotToken, gotAcct, gotCleared string
+	var gotKeys []string
+	var byeCalled bool
+
+	srv, err := Listen(sock, Hooks{
+		Folders: ff,
+		OnHello: func(id string) { gotDevice = id },
+		OnToken: func(tok string, exp int64, acct string) {
+			gotToken = tok
+			gotAcct = acct
+		},
+		OnClearAccount: func(acct string) bool {
+			gotCleared = acct
+			return acct == "acct-1"
+		},
+		OnSetSessions: func(keys []string) { gotKeys = append([]string(nil), keys...) },
+		OnBye:         func() { byeCalled = true },
+	})
+	if err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+	defer srv.Close()
+
+	info, err := os.Stat(sock)
+	if err != nil {
+		t.Fatalf("stat sock: %v", err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("expected 0600 socket perm, got %o", info.Mode().Perm())
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	srvDone := make(chan error, 1)
+	go func() { srvDone <- srv.Serve(ctx) }()
+
+	conn, err := net.Dial("unix", sock)
+	if err != nil {
+		t.Fatalf("dial unix: %v", err)
+	}
+	defer conn.Close()
+
+	r := bufio.NewReader(conn)
+	sendAndRecv := func(msg any) Reply {
+		b, _ := json.Marshal(msg)
+		b = append(b, '\n')
+		if _, err := conn.Write(b); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+		line, err := r.ReadBytes('\n')
+		if err != nil {
+			t.Fatalf("read reply: %v", err)
+		}
+		var rep Reply
+		if err := json.Unmarshal(line, &rep); err != nil {
+			t.Fatalf("unmarshal reply: %v", err)
+		}
+		return rep
+	}
+
+	if rep := sendAndRecv(map[string]any{"id": "1", "cmd": "HELLO", "device_id": "dev-42"}); !rep.OK {
+		t.Fatalf("HELLO reply: %#v", rep)
+	}
+	if rep := sendAndRecv(map[string]any{"id": "2", "cmd": "TOKEN", "access_token": "tok-1", "expires_at_ms": 9999999999999, "account_key": "acct-1"}); !rep.OK {
+		t.Fatalf("TOKEN reply: %#v", rep)
+	}
+	if rep := sendAndRecv(map[string]any{"id": "3", "cmd": "SET_SESSIONS", "keys": []string{"c1", "c2"}}); !rep.OK {
+		t.Fatalf("SET_SESSIONS reply: %#v", rep)
+	}
+	if rep := sendAndRecv(map[string]any{"id": "4", "cmd": "MOUNT_FOLDER", "path": "/work"}); !rep.OK || rep.Status != "NEWLY_CONNECTED" || len(rep.Mounted) != 1 {
+		t.Fatalf("MOUNT_FOLDER reply: %#v", rep)
+	}
+	if rep := sendAndRecv(map[string]any{"id": "5", "cmd": "ATTACH_FOLDER", "chat": "c1", "path": "/work"}); !rep.OK || len(rep.Attached) != 1 {
+		t.Fatalf("ATTACH_FOLDER reply: %#v", rep)
+	}
+	allow := true
+	if rep := sendAndRecv(map[string]any{"id": "6", "cmd": "SET_ALLOW_FOLDER_SEARCH", "allow_folder_search": &allow}); !rep.OK || rep.AllowFolderSearch == nil || !*rep.AllowFolderSearch {
+		t.Fatalf("SET_ALLOW_FOLDER_SEARCH reply: %#v", rep)
+	}
+	if rep := sendAndRecv(map[string]any{"id": "7", "cmd": "LIST_FOLDERS", "chat": "c1"}); !rep.OK || rep.SandboxAvailable == nil || !*rep.SandboxAvailable || len(rep.Attached) != 1 {
+		t.Fatalf("LIST_FOLDERS reply: %#v", rep)
+	}
+	if rep := sendAndRecv(map[string]any{"id": "8", "cmd": "DETACH_FOLDER", "chat": "c1", "path": "/work"}); !rep.OK || len(rep.Attached) != 0 {
+		t.Fatalf("DETACH_FOLDER reply: %#v", rep)
+	}
+	if rep := sendAndRecv(map[string]any{"id": "9", "cmd": "UNMOUNT_FOLDER", "path": "/work"}); !rep.OK || len(rep.Mounted) != 0 {
+		t.Fatalf("UNMOUNT_FOLDER reply: %#v", rep)
+	}
+	if rep := sendAndRecv(map[string]any{"id": "10", "cmd": "CLEAR_ACCOUNT", "account_key": "acct-1"}); !rep.OK {
+		t.Fatalf("CLEAR_ACCOUNT reply: %#v", rep)
+	}
+
+	// Test server push events.
+	srv.NotifyFoldersChanged("c1")
+	srv.NotifyTokenRequest()
+	srv.NotifyBackupOutcome("WriteToFile", "saved", 128)
+
+	seenCmds := map[string]bool{}
+	for i := 0; i < 3; i++ {
+		line, err := r.ReadBytes('\n')
+		if err != nil {
+			t.Fatalf("read event %d: %v", i, err)
+		}
+		var m map[string]any
+		if err := json.Unmarshal(line, &m); err != nil {
+			t.Fatalf("unmarshal event: %v", err)
+		}
+		seenCmds[m["cmd"].(string)] = true
+	}
+	for _, want := range []string{"FOLDERS_CHANGED", "TOKEN_REQUEST", "BACKUP_OUTCOME"} {
+		if !seenCmds[want] {
+			t.Fatalf("missing push event %s, got %#v", want, seenCmds)
+		}
+	}
+
+	if rep := sendAndRecv(map[string]any{"id": "11", "cmd": "BYE"}); !rep.OK {
+		t.Fatalf("BYE reply: %#v", rep)
+	}
+
+	select {
+	case err := <-srvDone:
+		if err != nil {
+			t.Fatalf("Serve error: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Serve did not stop after BYE")
+	}
+
+	if gotDevice != "dev-42" || gotToken != "tok-1" || gotAcct != "acct-1" || gotCleared != "acct-1" || !byeCalled || len(gotKeys) != 2 {
+		t.Fatalf("unexpected hook captures: dev=%q tok=%q acct=%q clr=%q bye=%v keys=%v", gotDevice, gotToken, gotAcct, gotCleared, byeCalled, gotKeys)
+	}
+}
+
+func TestWatchParent(t *testing.T) {
+	cmd := exec.Command("sleep", "10")
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start child: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	exited := make(chan struct{})
+	go WatchParent(ctx, cmd.Process.Pid, 25*time.Millisecond, func() {
+		close(exited)
+	})
+
+	_ = cmd.Process.Kill()
+	_, _ = cmd.Process.Wait()
+
+	select {
+	case <-exited:
+	case <-time.After(2 * time.Second):
+		t.Fatal("WatchParent did not detect killed process")
+	}
+}

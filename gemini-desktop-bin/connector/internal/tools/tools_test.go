@@ -1,0 +1,312 @@
+package tools
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"gemini-connector/internal/proto"
+)
+
+func setupTestEnv(t *testing.T) (*Dispatcher, *FolderStore, string, []string, *[]string) {
+	t.Helper()
+	stateDir := t.TempDir()
+	workDir := t.TempDir()
+
+	var events []string
+	var evMu sync.Mutex
+	store, err := NewFolderStore(stateDir, nil, func(chats []string) {
+		evMu.Lock()
+		events = append(events, chats...)
+		evMu.Unlock()
+	}, func() bool { return false })
+	if err != nil {
+		t.Fatalf("NewFolderStore: %v", err)
+	}
+	store.SetActiveAccount("acct-1", "User One")
+	if _, _, err := store.AttachFolder("chat-1", workDir); err != nil {
+		t.Fatalf("AttachFolder: %v", err)
+	}
+
+	var backupEvents []string
+	bm := &BackupManager{
+		Folders: store,
+		OnOutcome: func(tool, outcome string, size int64) {
+			backupEvents = append(backupEvents, tool+":"+outcome)
+		},
+	}
+
+	sb := NewSandbox()
+	sb.SetForceFallbackForTest(true)
+	disp := NewDispatcher(Config{
+		Folders:             store,
+		Backup:              bm,
+		Commands:            NewCommandManager(sb),
+		EnableRemoteCommand: true,
+		NetworkPolicy:       proto.NetworkAccessAsk,
+	})
+	return disp, store, workDir, nil, &backupEvents
+}
+
+func TestFolderStorePersistenceAndSecurity(t *testing.T) {
+	stateDir := t.TempDir()
+	workDir := t.TempDir()
+
+	store, err := NewFolderStore(stateDir, nil, nil, func() bool { return true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.SetActiveAccount("acct-A", "Alice")
+	st, _, err := store.AttachFolder("c1", workDir)
+	if err != nil || st != StatusNewlyConnected {
+		t.Fatalf("AttachFolder got (%q, %v)", st, err)
+	}
+
+	// Reload from disk and verify multi-account JSON v2 format.
+	raw, err := os.ReadFile(filepath.Join(stateDir, "connected_folders.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parsed folderStoreFile
+	if err := json.Unmarshal(raw, &parsed); err != nil || parsed.Version != 2 || parsed.Accounts["acct-A"] == nil {
+		t.Fatalf("invalid connected_folders.json: %s (%v)", string(raw), err)
+	}
+
+	store2, err := NewFolderStore(stateDir, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store2.SetActiveAccount("acct-A", "")
+	mounted, attached, _, avail, err := store2.ListFolders("c1")
+	if err != nil || len(mounted) != 1 || len(attached) != 1 || !avail {
+		t.Fatalf("reloaded ListFolders = (%v, %v, %v, %v)", mounted, attached, avail, err)
+	}
+
+	// Reject traversal, /etc, and symlink escape.
+	if _, err := store2.AuthorizePath("acct-A", "c1", filepath.Join(workDir, "..", "escape")); err == nil {
+		t.Fatal("expected traversal error")
+	}
+	if _, _, err := store2.MountFolder("/etc"); err == nil {
+		t.Fatal("expected /etc mount denial")
+	}
+	outside := t.TempDir()
+	linkPath := filepath.Join(workDir, "sym")
+	if err := os.Symlink(outside, linkPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store2.AuthorizePath("acct-A", "c1", filepath.Join(linkPath, "secret.txt")); err == nil {
+		t.Fatal("expected symlink escape denial")
+	}
+}
+
+func TestWriteReplaceMultiReplaceAndBackup(t *testing.T) {
+	disp, _, workDir, _, backupEvents := setupTestEnv(t)
+	ctx := context.Background()
+	ec := ExecContext{ChatID: "chat-1", AccountKey: "acct-1"}
+	target := filepath.Join(workDir, "hello.txt")
+
+	// WriteToFile (PascalCase)
+	res := disp.Dispatch(ctx, ec, "WriteToFile", map[string]any{
+		"TargetFile": target,
+		"Content":    "line1\nline2\nline3\n",
+	})
+	if res.Data["error"] != nil {
+		t.Fatalf("WriteToFile failed: %#v", res.Data)
+	}
+
+	// Overwrite protection
+	res = disp.Dispatch(ctx, ec, "write_to_file", map[string]any{
+		"target_file": target,
+		"content":     "new",
+	})
+	if res.Data["error"] == nil {
+		t.Fatalf("expected overwrite protection error")
+	}
+
+	// ReplaceFileContent (snake_case) triggers backup
+	res = disp.Dispatch(ctx, ec, "replace_file_content", map[string]any{
+		"target_file":         target,
+		"target_content":      "line2",
+		"replacement_content": "LINE_TWO",
+	})
+	if res.Data["success"] != true || res.Data["replacements"] != 1 {
+		t.Fatalf("replace_file_content unexpected result: %#v", res.Data)
+	}
+
+	// MultiReplaceFileContent with JSON string chunks
+	res = disp.Dispatch(ctx, ec, "MultiReplaceFileContent", map[string]any{
+		"TargetFile":        target,
+		"ReplacementChunks": `[{"StartLine":1,"EndLine":1,"TargetContent":"line1","ReplacementContent":"LINE_ONE"},{"start_line":3,"end_line":3,"target_content":"line3","replacement_content":"LINE_THREE"}]`,
+	})
+	if res.Data["success"] != true || res.Data["total_chunks"] != 2 || res.Data["total_replacements"] != 2 {
+		t.Fatalf("MultiReplaceFileContent unexpected result: %#v", res.Data)
+	}
+
+	// ViewFile verifies result
+	vf := disp.Dispatch(ctx, ec, "view_file", map[string]any{
+		"absolute_path": target,
+		"start_line":    1,
+		"end_line":      3,
+	})
+	content, _ := vf.Data["content"].(string)
+	if !strings.Contains(content, "LINE_ONE") || !strings.Contains(content, "LINE_TWO") || !strings.Contains(content, "LINE_THREE") {
+		t.Fatalf("unexpected view_file content: %q", content)
+	}
+
+	// Backup events should include saved and already_saved
+	if len(*backupEvents) < 2 || (*backupEvents)[0] != "ReplaceFileContent:saved" || (*backupEvents)[1] != "MultiReplaceFileContent:already_saved" {
+		t.Fatalf("unexpected backup events: %v", *backupEvents)
+	}
+
+	// Base64 WriteToFile with Overwrite
+	b64 := base64.StdEncoding.EncodeToString([]byte("abc\n"))
+	res = disp.Dispatch(ctx, ec, "WriteToFile", map[string]any{
+		"TargetFile":    target,
+		"Base64Content": b64,
+		"Overwrite":     true,
+	})
+	if res.Data["error"] != nil {
+		t.Fatalf("Base64 overwrite failed: %#v", res.Data)
+	}
+}
+
+func TestSearchListAndCommands(t *testing.T) {
+	disp, _, workDir, _, _ := setupTestEnv(t)
+	ctx := context.Background()
+	ec := ExecContext{ChatID: "chat-1", AccountKey: "acct-1"}
+
+	_ = os.WriteFile(filepath.Join(workDir, "alpha.go"), []byte("package main\n// FindMe marker\n"), 0o644)
+	_ = os.MkdirAll(filepath.Join(workDir, "sub"), 0o755)
+	_ = os.WriteFile(filepath.Join(workDir, "sub", "beta.txt"), []byte("hello world\n"), 0o644)
+
+	ld := disp.Dispatch(ctx, ec, "ListDir", map[string]any{"DirectoryPath": workDir})
+	outStr, _ := ld.Data["output"].(string)
+	if !strings.Contains(outStr, "File\talpha.go\t") || !strings.Contains(outStr, "Directory\tsub\t0") {
+		t.Fatalf("ListDir output mismatch: %q", outStr)
+	}
+
+	fn := disp.Dispatch(ctx, ec, "find_by_name", map[string]any{
+		"search_directory": workDir,
+		"pattern":          "*.txt",
+	})
+	if fn.Data["count"] != 1 {
+		t.Fatalf("find_by_name unexpected: %#v", fn.Data)
+	}
+
+	gs := disp.Dispatch(ctx, ec, "GrepSearch", map[string]any{
+		"SearchPath":      workDir,
+		"Query":           "findme",
+		"CaseInsensitive": true,
+	})
+	if gs.Data["match_count"] != 1 {
+		t.Fatalf("GrepSearch unexpected: %#v", gs.Data)
+	}
+
+	// RunCommand + CommandStatus + SendCommandInput
+	rc := disp.Dispatch(ctx, ec, "RunCommand", map[string]any{
+		"CommandLine": "printf 'hi-linux\n'",
+		"Cwd":         workDir,
+	})
+	if rc.Data["status"] != "completed" || rc.Data["exit_code"] != 0 || !strings.Contains(rc.Data["stdout"].(string), "hi-linux") {
+		t.Fatalf("RunCommand sync failed: %#v", rc.Data)
+	}
+
+	// Async background command + input
+	bg := disp.Dispatch(ctx, ec, "run_command", map[string]any{
+		"command_line":         "read line && echo got:$line",
+		"cwd":                  workDir,
+		"wait_ms_before_async": 100,
+	})
+	if bg.Data["status"] != "background" {
+		t.Fatalf("expected background status, got %#v", bg.Data)
+	}
+	cmdID := bg.Data["command_id"].(string)
+
+	si := disp.Dispatch(ctx, ec, "SendCommandInput", map[string]any{
+		"CommandId": cmdID,
+		"Input":     "payload\n",
+		"WaitMs":    1000,
+	})
+	if si.Data["status"] != "completed" || !strings.Contains(si.Data["stdout"].(string), "got:payload") {
+		t.Fatalf("SendCommandInput failed: %#v", si.Data)
+	}
+
+	cs := disp.Dispatch(ctx, ec, "command_status", map[string]any{"command_id": cmdID})
+	if cs.Data["status"] != "completed" {
+		t.Fatalf("command_status failed: %#v", cs.Data)
+	}
+
+	// Unknown and ListMcpServers soft responses
+	mcp := disp.Dispatch(ctx, ec, "ListMcpServers", nil)
+	if _, ok := mcp.Data["tools"]; !ok {
+		t.Fatalf("ListMcpServers unexpected: %#v", mcp.Data)
+	}
+	unk := disp.Dispatch(ctx, ec, "SomeUnknownTool", nil)
+	if unk.Data["error"] == nil {
+		t.Fatalf("expected soft error for unknown tool")
+	}
+}
+
+func TestFindFoldersConnectFoldersAndRetention(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	proj := filepath.Join(home, "my-workspace")
+	if err := os.MkdirAll(proj, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(proj, "go.mod"), []byte("module x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	disp, store, _, _, _ := setupTestEnv(t)
+	ctx := context.Background()
+	ec := ExecContext{ChatID: "chat-2", AccountKey: "acct-1"}
+
+	// Disabled by default
+	ffDisabled := disp.Dispatch(ctx, ec, "FindFolders", map[string]any{"FolderPattern": "*workspace*"})
+	if ffDisabled.Data["error"] == nil {
+		t.Fatalf("expected error when allow_folder_search is false")
+	}
+
+	if err := store.SetAllowFolderSearch(true); err != nil {
+		t.Fatal(err)
+	}
+	ff := disp.Dispatch(ctx, ec, "find_folders", map[string]any{
+		"folder_pattern": "*workspace*",
+		"file_pattern":   "go.mod",
+	})
+	matches, _ := ff.Data["matches"].([]map[string]any)
+	if len(matches) != 1 || matches[0]["path"] != proj {
+		t.Fatalf("FindFolders mismatch: %#v", ff.Data)
+	}
+
+	cf := disp.Dispatch(ctx, ec, "ConnectFolders", map[string]any{"Paths": []any{proj, "/etc"}})
+	results, _ := cf.Data["results"].([]map[string]any)
+	if len(results) != 2 || results[0]["status"] != StatusNewlyConnected || results[1]["status"] != StatusFailedAccessDenied {
+		t.Fatalf("ConnectFolders mismatch: %#v", cf.Data)
+	}
+
+	// Test Retention SweepTasks
+	oldChatDir, err := store.ChatTaskDir("acct-1", "expired-chat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldBackups := filepath.Join(oldChatDir, "backups")
+	if err := os.MkdirAll(oldBackups, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	oldTime := time.Now().Add(-40 * 24 * time.Hour)
+	_ = os.Chtimes(oldBackups, oldTime, oldTime)
+	_ = os.Chtimes(oldChatDir, oldTime, oldTime)
+
+	unused, backups := SweepTasks(store.TasksBaseDir(), time.Now(), 30*24*time.Hour, 30*24*time.Hour, nil)
+	if backups != 1 || unused != 1 {
+		t.Fatalf("SweepTasks got unused=%d backups=%d, want 1, 1", unused, backups)
+	}
+}

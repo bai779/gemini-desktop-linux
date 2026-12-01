@@ -1,0 +1,377 @@
+package tools
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os/exec"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+)
+
+const (
+	defaultOutputCapBytes = 64 * 1024
+	maxCommandLifetime    = 30 * time.Minute
+	finishedTTL           = 15 * time.Minute
+	maxRetainedCommands   = 64
+)
+
+type outputBuffer struct {
+	mu      sync.Mutex
+	head    []byte
+	tail    []byte
+	cap     int
+	dropped int64
+}
+
+func newOutputBuffer(capBytes int) *outputBuffer {
+	if capBytes <= 0 {
+		capBytes = defaultOutputCapBytes
+	}
+	return &outputBuffer{cap: capBytes}
+}
+
+func (b *outputBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	n := len(p)
+	if n == 0 {
+		return 0, nil
+	}
+	half := b.cap / 2
+	if len(b.head) < half {
+		take := half - len(b.head)
+		if take > n {
+			take = n
+		}
+		b.head = append(b.head, p[:take]...)
+		p = p[take:]
+	}
+	if len(p) > 0 {
+		if len(p) >= half {
+			b.dropped += int64(len(b.tail)) + int64(len(p)-half)
+			b.tail = append(b.tail[:0], p[len(p)-half:]...)
+		} else {
+			combined := len(b.tail) + len(p)
+			if combined > half {
+				excess := combined - half
+				b.dropped += int64(excess)
+				copy(b.tail, b.tail[excess:])
+				b.tail = b.tail[:len(b.tail)-excess]
+			}
+			b.tail = append(b.tail, p...)
+		}
+	}
+	return n, nil
+}
+
+func (b *outputBuffer) String(limit int) (string, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var buf bytes.Buffer
+	buf.Write(b.head)
+	truncated := b.dropped > 0
+	if truncated {
+		fmt.Fprintf(&buf, "\n... [%d bytes truncated] ...\n", b.dropped)
+	}
+	buf.Write(b.tail)
+	s := buf.String()
+	if limit > 0 && len(s) > limit {
+		s = s[len(s)-limit:]
+		truncated = true
+	}
+	return s, truncated
+}
+
+type runningCommand struct {
+	id         string
+	chatID     string
+	command    string
+	workingDir string
+	cmd        *exec.Cmd
+	cancel     context.CancelFunc
+	started    time.Time
+	stdin      io.WriteCloser
+	stdout     *outputBuffer
+	stderr     *outputBuffer
+	done       chan struct{}
+
+	mu        sync.Mutex
+	completed bool
+	exitCode  int
+	finished  time.Time
+	execErr   error
+}
+
+// CommandManager manages foreground and background command execution per session.
+type CommandManager struct {
+	Sandbox *Sandbox
+
+	mu    sync.Mutex
+	seq   atomic.Uint64
+	items map[string]*runningCommand
+}
+
+// NewCommandManager constructs a CommandManager using sb.
+func NewCommandManager(sb *Sandbox) *CommandManager {
+	if sb == nil {
+		sb = NewSandbox()
+	}
+	return &CommandManager{
+		Sandbox: sb,
+		items:   make(map[string]*runningCommand),
+	}
+}
+
+// Start executes commandLine inside workingDir, waiting up to waitMs before moving to background.
+func (m *CommandManager) Start(chatID, commandLine, workingDir string, writableDirs []string, scratchTmp string, allowNetwork bool, waitMs int) (map[string]any, error) {
+	m.sweepExpired()
+
+	cmdCtx, cancel := context.WithTimeout(context.Background(), maxCommandLifetime)
+	cmd, _, err := m.Sandbox.PrepareCommand(cmdCtx, SandboxConfig{
+		CommandLine:  commandLine,
+		WorkingDir:   workingDir,
+		WritableDirs: writableDirs,
+		AllowNetwork: allowNetwork,
+		ScratchTmp:   scratchTmp,
+	})
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	// Put child into its own process group so Terminate cleanly stops descendant processes.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+
+	stdinPipe, err := cmd.StdinPipe()
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	outBuf := newOutputBuffer(defaultOutputCapBytes)
+	errBuf := newOutputBuffer(defaultOutputCapBytes)
+	cmd.Stdout = outBuf
+	cmd.Stderr = errBuf
+
+	if err := cmd.Start(); err != nil {
+		_ = stdinPipe.Close()
+		cancel()
+		return nil, err
+	}
+
+	id := fmt.Sprintf("cmd-%d", m.seq.Add(1))
+	rc := &runningCommand{
+		id:         id,
+		chatID:     chatID,
+		command:    commandLine,
+		workingDir: workingDir,
+		cmd:        cmd,
+		cancel:     cancel,
+		started:    time.Now(),
+		stdin:      stdinPipe,
+		stdout:     outBuf,
+		stderr:     errBuf,
+		done:       make(chan struct{}),
+	}
+
+	m.mu.Lock()
+	m.items[id] = rc
+	m.mu.Unlock()
+
+	go func() {
+		waitErr := cmd.Wait()
+		code := 0
+		if waitErr != nil {
+			var ee *exec.ExitError
+			if errors.As(waitErr, &ee) {
+				code = ee.ExitCode()
+			} else {
+				code = -1
+			}
+		}
+		rc.mu.Lock()
+		rc.completed = true
+		rc.exitCode = code
+		rc.finished = time.Now()
+		rc.execErr = waitErr
+		rc.mu.Unlock()
+		_ = stdinPipe.Close()
+		cancel()
+		close(rc.done)
+	}()
+
+	if waitMs <= 0 {
+		waitMs = 5000
+	}
+	if waitMs > 30000 {
+		waitMs = 30000
+	}
+	timer := time.NewTimer(time.Duration(waitMs) * time.Millisecond)
+	defer timer.Stop()
+
+	select {
+	case <-rc.done:
+	case <-timer.C:
+	}
+	return commandOutcomeStruct(rc, 0), nil
+}
+
+// Status waits up to waitSeconds and returns the current command outcome.
+func (m *CommandManager) Status(chatID, id string, waitSeconds, outputLimit int) (map[string]any, error) {
+	rc, err := m.lookup(chatID, id)
+	if err != nil {
+		return nil, err
+	}
+	if waitSeconds > 0 {
+		if waitSeconds > 60 {
+			waitSeconds = 60
+		}
+		timer := time.NewTimer(time.Duration(waitSeconds) * time.Second)
+		select {
+		case <-rc.done:
+			timer.Stop()
+		case <-timer.C:
+		}
+	}
+	return commandOutcomeStruct(rc, outputLimit), nil
+}
+
+// SendInput writes input to stdin or terminates a running command.
+func (m *CommandManager) SendInput(chatID, id, input string, terminate bool, waitMs int) (map[string]any, error) {
+	if input != "" && terminate {
+		return nil, errors.New("Input and Terminate cannot both be specified.")
+	}
+	if input == "" && !terminate {
+		return nil, errors.New("One of Input or Terminate must be specified.")
+	}
+	rc, err := m.lookup(chatID, id)
+	if err != nil {
+		return nil, err
+	}
+
+	rc.mu.Lock()
+	done := rc.completed
+	rc.mu.Unlock()
+
+	if terminate {
+		if !done && rc.cmd.Process != nil {
+			_ = syscall.Kill(-rc.cmd.Process.Pid, syscall.SIGTERM)
+			select {
+			case <-rc.done:
+			case <-time.After(1500 * time.Millisecond):
+				_ = syscall.Kill(-rc.cmd.Process.Pid, syscall.SIGKILL)
+			}
+		}
+		rc.cancel()
+	} else {
+		if done {
+			return nil, fmt.Errorf("command %s has already exited", id)
+		}
+		if _, err := io.WriteString(rc.stdin, input); err != nil {
+			return nil, err
+		}
+	}
+
+	if waitMs <= 0 {
+		waitMs = 500
+	}
+	if waitMs > 10000 {
+		waitMs = 10000
+	}
+	timer := time.NewTimer(time.Duration(waitMs) * time.Millisecond)
+	select {
+	case <-rc.done:
+		timer.Stop()
+	case <-timer.C:
+	}
+	return commandOutcomeStruct(rc, 0), nil
+}
+
+// TerminateChat cancels all running commands belonging to chatID.
+func (m *CommandManager) TerminateChat(chatID string) {
+	m.mu.Lock()
+	var toStop []*runningCommand
+	for _, rc := range m.items {
+		if rc.chatID == chatID {
+			toStop = append(toStop, rc)
+		}
+	}
+	m.mu.Unlock()
+	for _, rc := range toStop {
+		if rc.cmd != nil && rc.cmd.Process != nil {
+			_ = syscall.Kill(-rc.cmd.Process.Pid, syscall.SIGKILL)
+		}
+		rc.cancel()
+	}
+}
+
+func (m *CommandManager) lookup(chatID, id string) (*runningCommand, error) {
+	m.mu.Lock()
+	rc, ok := m.items[strings.TrimSpace(id)]
+	m.mu.Unlock()
+	if !ok || (chatID != "" && rc.chatID != "" && rc.chatID != chatID) {
+		return nil, fmt.Errorf("command %q not found", id)
+	}
+	return rc, nil
+}
+
+func (m *CommandManager) sweepExpired() {
+	now := time.Now()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.items) <= maxRetainedCommands {
+		return
+	}
+	for id, rc := range m.items {
+		rc.mu.Lock()
+		expired := rc.completed && now.Sub(rc.finished) > finishedTTL
+		rc.mu.Unlock()
+		if expired {
+			delete(m.items, id)
+		}
+	}
+}
+
+func commandOutcomeStruct(rc *runningCommand, outputLimit int) map[string]any {
+	rc.mu.Lock()
+	completed := rc.completed
+	exitCode := rc.exitCode
+	rc.mu.Unlock()
+
+	outStr, outTrunc := rc.stdout.String(outputLimit)
+	errStr, errTrunc := rc.stderr.String(outputLimit)
+
+	if completed {
+		res := map[string]any{
+			"command_id":        rc.id,
+			"command":           rc.command,
+			"working_directory": rc.workingDir,
+			"status":            "completed",
+			"exit_code":         exitCode,
+			"stdout":            outStr,
+			"stderr":            errStr,
+		}
+		if outTrunc || errTrunc {
+			res["note"] = "Output was truncated due to size limits."
+		}
+		return res
+	}
+
+	res := map[string]any{
+		"command_id":        rc.id,
+		"command":           rc.command,
+		"working_directory": rc.workingDir,
+		"status":            "background",
+		"message":           fmt.Sprintf("Command %s is still running in the background; poll with CommandStatus.", rc.id),
+		"stdout_snapshot":   outStr,
+		"stderr_snapshot":   errStr,
+	}
+	if outTrunc || errTrunc {
+		res["note"] = "Output snapshot was truncated due to size limits."
+	}
+	return res
+}

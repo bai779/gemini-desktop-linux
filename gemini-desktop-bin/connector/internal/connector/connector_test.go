@@ -1,0 +1,268 @@
+package connector
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"reflect"
+	"sync"
+	"testing"
+	"time"
+
+	"gemini-connector/internal/ipc"
+	"gemini-connector/internal/proto"
+	"gemini-connector/internal/rpc"
+)
+
+func TestBuildCapabilitiesAndRegisterRequest(t *testing.T) {
+	capsAsk := BuildCapabilities(proto.NetworkAccessAsk, true, true)
+	wantAsk := []int32{379, 451, 467, 453, 491, 506, 524, 567, 559}
+	if !reflect.DeepEqual(capsAsk, wantAsk) {
+		t.Fatalf("capsAsk = %v, want %v", capsAsk, wantAsk)
+	}
+
+	capsNever := BuildCapabilities(proto.NetworkAccessNever, false, false)
+	wantNever := []int32{379, 451, 467, 453, 491, 506, 524, 503}
+	if !reflect.DeepEqual(capsNever, wantNever) {
+		t.Fatalf("capsNever = %v, want %v", capsNever, wantNever)
+	}
+
+	req := BuildRegisterDeviceRequest("dev-1", "box", []string{"/w1"}, true, true, proto.NetworkAccessAlways, capsAsk, time.Unix(1770000000, 0))
+	if req.DeviceInfo.AppVersion != "1.8.0" || req.FCMToken != "dev-1" {
+		t.Fatalf("unexpected RegisterDeviceRequest header fields: %#v", req)
+	}
+	if req.TargetSurface != proto.TargetSurfaceUnspecified {
+		t.Fatalf("TargetSurface should remain unset, got %v", req.TargetSurface)
+	}
+	if len(req.DesktopDeviceInfo.ConnectedFolders) != 1 || req.DesktopDeviceInfo.ConnectedFolders[0].Name != "/w1" {
+		t.Fatalf("unexpected connected folders: %#v", req.DesktopDeviceInfo.ConnectedFolders)
+	}
+}
+
+func TestTokenSinkValidation(t *testing.T) {
+	var reqCount int
+	ts := NewTokenSink(nil)
+	ts.SetCallbacks(func() { reqCount++ }, nil, nil)
+
+	// Reject PII account_key containing '@'.
+	ts.Set("tok-1", time.Now().Add(time.Hour).UnixMilli(), "alice@example.com")
+	if ts.HasValidToken() {
+		t.Fatal("expected PII account_key token to be rejected")
+	}
+
+	// Expired token triggers TOKEN_REQUEST and is not valid.
+	ts.Set("tok-exp", time.Now().Add(-time.Minute).UnixMilli(), "acct-123")
+	if ts.HasValidToken() || reqCount == 0 {
+		t.Fatalf("expected expired token invalid and token request sent (reqCount=%d)", reqCount)
+	}
+
+	// Valid non-PII token succeeds.
+	ts.Set("tok-ok", time.Now().Add(time.Hour).UnixMilli(), "acct-123")
+	if !ts.HasValidToken() {
+		t.Fatal("expected valid token")
+	}
+	gotTok, err := ts.AccessToken(context.Background())
+	if err != nil || gotTok != "tok-ok" {
+		t.Fatalf("AccessToken = (%q, %v)", gotTok, err)
+	}
+
+	// Sign-out clears token.
+	ts.Set("", 0, "")
+	if ts.HasValidToken() {
+		t.Fatal("expected signed out state")
+	}
+}
+
+func TestEndToEndAppUDSAndToolStream(t *testing.T) {
+	stateDir := t.TempDir()
+	workDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(workDir, "note.txt"), []byte("hello connector"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sockPath := filepath.Join(t.TempDir(), "conn.sock")
+
+	var mu sync.Mutex
+	var registeredReq *proto.RegisterDeviceRequest
+	var toolResp *proto.FunctionResponse
+
+	p := new(http.Protocols)
+	p.SetUnencryptedHTTP2(true)
+	h2cSrv := &http.Server{
+		Protocols: p,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case rpc.MethodRegister:
+				frame, err := rpc.ReadFrame(r.Body)
+				if err != nil {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				var req proto.RegisterDeviceRequest
+				_ = proto.Unmarshal(frame, &req)
+				mu.Lock()
+				registeredReq = &req
+				mu.Unlock()
+
+				rb, _ := proto.Marshal(&proto.RegisterDeviceResponse{FCMToken: req.FCMToken})
+				w.Header().Set("Content-Type", "application/grpc")
+				w.Header().Set("Trailer", "Grpc-Status")
+				w.WriteHeader(http.StatusOK)
+				_ = rpc.WriteFrame(w, rb)
+				w.Header().Set("Grpc-Status", "0")
+			case rpc.MethodExecuteRemote:
+				f1, err := rpc.ReadFrame(r.Body)
+				if err != nil {
+					return
+				}
+				var cReq proto.ExecuteRemoteToolsRequest
+				_ = proto.Unmarshal(f1, &cReq)
+
+				w.Header().Set("Content-Type", "application/grpc")
+				w.Header().Set("Trailer", "Grpc-Status")
+				w.WriteHeader(http.StatusOK)
+
+				ack, _ := proto.Marshal(&proto.ExecuteRemoteToolsResponse{
+					ConnectAck: &proto.RemoteToolConnectResponse{Connected: true, SessionID: "s-1"},
+				})
+				_ = rpc.WriteFrame(w, ack)
+				args, _ := proto.StructFromMap(map[string]any{"directory_path": workDir})
+				call, _ := proto.Marshal(&proto.ExecuteRemoteToolsResponse{
+					ConversationID: "chat-e2e",
+					ToolCall: &proto.ClientFunctionCallArgs{
+						FunctionCalls: []*proto.FunctionCall{
+							{Name: "ListDir", ID: "call-1", Args: args},
+						},
+					},
+				})
+				_ = rpc.WriteFrame(w, call)
+				if fl, ok := w.(http.Flusher); ok {
+					fl.Flush()
+				}
+
+				f2, err := rpc.ReadFrame(r.Body)
+				if err == nil {
+					var resReq proto.ExecuteRemoteToolsRequest
+					if proto.Unmarshal(f2, &resReq) == nil && resReq.ToolResult != nil && len(resReq.ToolResult.FunctionResponses) == 1 {
+						mu.Lock()
+						toolResp = resReq.ToolResult.FunctionResponses[0]
+						mu.Unlock()
+					}
+				}
+				done, _ := proto.Marshal(&proto.ExecuteRemoteToolsResponse{
+					SessionComplete: &proto.RemoteToolSessionComplete{},
+				})
+				_ = rpc.WriteFrame(w, done)
+				w.Header().Set("Grpc-Status", "0")
+			}
+		}),
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = h2cSrv.Serve(ln) }()
+	defer h2cSrv.Close()
+
+	app, err := NewApp(Options{
+		SessionPipe:         sockPath,
+		ServerOverride:      ln.Addr().String(),
+		Insecure:            true,
+		StateDir:            stateDir,
+		EnableRemoteCommand: true,
+		NetworkPolicy:       proto.NetworkAccessAsk,
+	})
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	// Speed up registrar debounce for test.
+	app.registrar.debounce = 50 * time.Millisecond
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	appDone := make(chan error, 1)
+	go func() { appDone <- app.Run(ctx) }()
+
+	conn, err := net.Dial("unix", sockPath)
+	if err != nil {
+		t.Fatalf("dial unix: %v", err)
+	}
+	defer conn.Close()
+	r := bufio.NewReader(conn)
+	send := func(m any) ipc.Reply {
+		b, _ := json.Marshal(m)
+		_, _ = conn.Write(append(b, '\n'))
+		for {
+			line, err := r.ReadBytes('\n')
+			if err != nil {
+				t.Fatalf("read line: %v", err)
+			}
+			var probe map[string]any
+			_ = json.Unmarshal(line, &probe)
+			if probe["cmd"] == "REPLY" {
+				var rep ipc.Reply
+				_ = json.Unmarshal(line, &rep)
+				return rep
+			}
+		}
+	}
+
+	if rep := send(map[string]any{"id": "1", "cmd": "HELLO", "device_id": "dev-e2e"}); !rep.OK {
+		t.Fatalf("HELLO failed: %#v", rep)
+	}
+	if rep := send(map[string]any{
+		"id":            "2",
+		"cmd":           "TOKEN",
+		"access_token":  "tok-e2e",
+		"expires_at_ms": time.Now().Add(time.Hour).UnixMilli(),
+		"account_key":   "acct-e2e",
+	}); !rep.OK {
+		t.Fatalf("TOKEN failed: %#v", rep)
+	}
+	if rep := send(map[string]any{"id": "3", "cmd": "ATTACH_FOLDER", "chat": "chat-e2e", "path": workDir}); !rep.OK {
+		t.Fatalf("ATTACH_FOLDER failed: %#v", rep)
+	}
+	if rep := send(map[string]any{"id": "4", "cmd": "SET_SESSIONS", "keys": []string{"chat-e2e"}}); !rep.OK {
+		t.Fatalf("SET_SESSIONS failed: %#v", rep)
+	}
+
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		regOK := registeredReq != nil
+		trOK := toolResp != nil
+		mu.Unlock()
+		if regOK && trOK {
+			break
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if registeredReq == nil || registeredReq.DeviceInfo.AppVersion != "1.8.0" {
+		t.Fatalf("missing or bad RegisterDeviceRequest: %#v", registeredReq)
+	}
+	if toolResp == nil || toolResp.Response == nil {
+		t.Fatalf("missing ListDir FunctionResponse")
+	}
+	outStr, _ := toolResp.Response.AsMap()["output"].(string)
+	if outStr == "" {
+		t.Fatalf("expected non-empty ListDir output, got %#v", toolResp.Response.AsMap())
+	}
+
+	if rep := send(map[string]any{"id": "5", "cmd": "BYE"}); !rep.OK {
+		t.Fatalf("BYE failed: %#v", rep)
+	}
+	select {
+	case err := <-appDone:
+		if err != nil {
+			t.Fatalf("App.Run exited with error: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("App.Run did not exit on BYE")
+	}
+}

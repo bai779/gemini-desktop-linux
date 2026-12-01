@@ -1,0 +1,527 @@
+// Package ipc implements the Unix Domain Socket NDJSON protocol and parent watchdog
+// between the Electron/Rust Shell and the Gemini Connector.
+package ipc
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+)
+
+const (
+	DefaultWindowsPipe = `\\.\pipe\Google.Gemini.Connector`
+	DefaultSocketName  = "google-gemini-connector.sock"
+	maxNDJSONLineBytes = 4 << 20
+)
+
+// Message represents an incoming NDJSON command from the desktop shell.
+type Message struct {
+	ID                string   `json:"id,omitempty"`
+	Cmd               string   `json:"cmd"`
+	Keys              []string `json:"keys"`
+	DeviceID          string   `json:"device_id"`
+	AccessToken       string   `json:"access_token"`
+	ExpiresAtMs       int64    `json:"expires_at_ms"`
+	AccountKey        string   `json:"account_key"`
+	Chat              string   `json:"chat"`
+	Path              string   `json:"path"`
+	AllowFolderSearch *bool    `json:"allow_folder_search,omitempty"`
+}
+
+// FolderEntry represents a mounted folder item in REPLY.
+type FolderEntry struct {
+	Path string `json:"path"`
+	Name string `json:"name"`
+}
+
+// Reply represents an outgoing REPLY message for a shell request.
+type Reply struct {
+	Cmd               string        `json:"cmd"`
+	ID                string        `json:"id"`
+	OK                bool          `json:"ok"`
+	Status            string        `json:"status,omitempty"`
+	Error             string        `json:"error,omitempty"`
+	Mounted           []FolderEntry `json:"mounted,omitempty"`
+	Attached          []string      `json:"attached,omitempty"`
+	AllowFolderSearch *bool         `json:"allow_folder_search,omitempty"`
+	SandboxAvailable  *bool         `json:"sandbox_available,omitempty"`
+}
+
+// Event represents FOLDERS_CHANGED or TOKEN_REQUEST push events.
+type Event struct {
+	Cmd  string `json:"cmd"`
+	Chat string `json:"chat"`
+}
+
+// BackupOutcomeEvent represents a BACKUP_OUTCOME push event.
+type BackupOutcomeEvent struct {
+	Cmd     string `json:"cmd"`
+	Tool    string `json:"tool"`
+	Outcome string `json:"outcome"`
+	Size    int64  `json:"size"`
+}
+
+// FolderHandler handles folder management IPC commands.
+type FolderHandler interface {
+	ListFolders(chat string) (mounted []FolderEntry, attached []string, allowSearch bool, sandboxAvail bool, err error)
+	MountFolder(path string) (status string, mounted []FolderEntry, err error)
+	AttachFolder(chat, path string) (status string, attached []string, err error)
+	DetachFolder(chat, path string) (status string, attached []string, err error)
+	UnmountFolder(path string) (status string, mounted []FolderEntry, err error)
+	SetAllowFolderSearch(allow bool) error
+}
+
+// Hooks connects incoming shell IPC messages to connector subsystems.
+type Hooks struct {
+	OnHello        func(deviceID string)
+	OnBye          func()
+	OnToken        func(accessToken string, expiresAtMs int64, accountKey string)
+	OnClearAccount func(accountKey string) bool
+	OnSetSessions  func(keys []string)
+	Folders        FolderHandler
+	SandboxAvail   func() bool
+	Logger         *log.Logger
+}
+
+// ResolveSessionPipePath maps --session_pipe to a Linux Unix Domain Socket path.
+// Empty values or Windows named pipe paths (e.g. \\.\pipe\Google.Gemini.Connector)
+// map to $XDG_RUNTIME_DIR/google-gemini-connector.sock, falling back to
+// $XDG_STATE_HOME/gemini-desktop/google-gemini-connector.sock or
+// ~/.local/state/gemini-desktop/google-gemini-connector.sock.
+func ResolveSessionPipePath(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed != "" && !isWindowsNamedPipe(trimmed) {
+		return trimmed, nil
+	}
+	if rt := strings.TrimSpace(os.Getenv("XDG_RUNTIME_DIR")); rt != "" {
+		return filepath.Join(rt, DefaultSocketName), nil
+	}
+	if st := strings.TrimSpace(os.Getenv("XDG_STATE_HOME")); st != "" {
+		return filepath.Join(st, "gemini-desktop", DefaultSocketName), nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(home) == "" {
+		return "", errors.New("ipc: cannot determine socket path (XDG_RUNTIME_DIR and HOME unset)")
+	}
+	return filepath.Join(home, ".local", "state", "gemini-desktop", DefaultSocketName), nil
+}
+
+func isWindowsNamedPipe(s string) bool {
+	lower := strings.ToLower(s)
+	return strings.EqualFold(s, DefaultWindowsPipe) ||
+		strings.HasPrefix(lower, `\\.\pipe\`) ||
+		strings.HasPrefix(lower, `//./pipe/`)
+}
+
+// Server serves NDJSON commands and push events over a Unix domain socket.
+type Server struct {
+	sockPath string
+	hooks    Hooks
+	ln       net.Listener
+	log      *log.Logger
+
+	wmu  sync.Mutex
+	conn net.Conn
+
+	pushCh chan any
+	done   chan struct{}
+	once   sync.Once
+}
+
+// Listen creates a Server bound to the resolved UDS path with 0600 permissions.
+func Listen(rawPipe string, hooks Hooks) (*Server, error) {
+	sockPath, err := ResolveSessionPipePath(rawPipe)
+	if err != nil {
+		return nil, err
+	}
+	dir := filepath.Dir(sockPath)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, fmt.Errorf("ipc: create socket dir %q: %w", dir, err)
+	}
+	// Remove any stale socket left by an earlier crash.
+	if info, err := os.Lstat(sockPath); err == nil {
+		if info.IsDir() {
+			return nil, fmt.Errorf("ipc: socket path %q is a directory", sockPath)
+		}
+		if err := os.Remove(sockPath); err != nil {
+			return nil, fmt.Errorf("ipc: remove stale socket %q: %w", sockPath, err)
+		}
+	}
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		return nil, fmt.Errorf("ipc: listen unix %q: %w", sockPath, err)
+	}
+	if err := os.Chmod(sockPath, 0o600); err != nil {
+		_ = ln.Close()
+		_ = os.Remove(sockPath)
+		return nil, fmt.Errorf("ipc: chmod 0600 %q: %w", sockPath, err)
+	}
+	logger := hooks.Logger
+	if logger == nil {
+		logger = log.Default()
+	}
+	return &Server{
+		sockPath: sockPath,
+		hooks:    hooks,
+		ln:       ln,
+		log:      logger,
+		pushCh:   make(chan any, 64),
+		done:     make(chan struct{}),
+	}, nil
+}
+
+// SocketPath returns the active Unix domain socket path.
+func (s *Server) SocketPath() string {
+	return s.sockPath
+}
+
+// Serve accepts shell connections and processes NDJSON until ctx is canceled or BYE arrives.
+func (s *Server) Serve(ctx context.Context) error {
+	defer s.Close()
+
+	go func() {
+		<-ctx.Done()
+		_ = s.ln.Close()
+	}()
+	go s.pushLoop(ctx)
+
+	for {
+		conn, err := s.ln.Accept()
+		if err != nil {
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-s.done:
+				return nil
+			default:
+				if errors.Is(err, net.ErrClosed) {
+					return nil
+				}
+				return fmt.Errorf("ipc: accept: %w", err)
+			}
+		}
+		s.handleConn(ctx, conn)
+	}
+}
+
+// Close shuts down the UDS listener, active connection, and removes the socket file.
+func (s *Server) Close() error {
+	var err error
+	s.once.Do(func() {
+		close(s.done)
+		err = s.ln.Close()
+		s.wmu.Lock()
+		if s.conn != nil {
+			_ = s.conn.Close()
+			s.conn = nil
+		}
+		s.wmu.Unlock()
+		_ = os.Remove(s.sockPath)
+	})
+	return err
+}
+
+// NotifyFoldersChanged enqueues a FOLDERS_CHANGED event to the shell.
+func (s *Server) NotifyFoldersChanged(chat string) {
+	s.enqueueEvent(Event{Cmd: "FOLDERS_CHANGED", Chat: chat})
+}
+
+// NotifyTokenRequest enqueues a TOKEN_REQUEST event to the shell.
+func (s *Server) NotifyTokenRequest() {
+	s.enqueueEvent(Event{Cmd: "TOKEN_REQUEST", Chat: ""})
+}
+
+// NotifyBackupOutcome enqueues a BACKUP_OUTCOME event (drops if queue is full, matching 1.24.6).
+func (s *Server) NotifyBackupOutcome(tool, outcome string, size int64) {
+	ev := BackupOutcomeEvent{
+		Cmd:     "BACKUP_OUTCOME",
+		Tool:    tool,
+		Outcome: outcome,
+		Size:    size,
+	}
+	select {
+	case s.pushCh <- ev:
+	default:
+		s.log.Printf("[connector] Session pipe: dropped a BACKUP_OUTCOME push: the queue for the shell is full.")
+	}
+}
+
+func (s *Server) enqueueEvent(ev any) {
+	select {
+	case <-s.done:
+		return
+	default:
+	}
+	select {
+	case s.pushCh <- ev:
+	default:
+		s.log.Printf("[connector] Session pipe: dropped push event: queue full.")
+	}
+}
+
+func (s *Server) pushLoop(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.done:
+			return
+		case ev := <-s.pushCh:
+			_ = s.writeJSON(ev)
+		}
+	}
+}
+
+func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
+	s.wmu.Lock()
+	if s.conn != nil {
+		_ = s.conn.Close()
+	}
+	s.conn = conn
+	s.wmu.Unlock()
+
+	defer func() {
+		s.wmu.Lock()
+		if s.conn == conn {
+			s.conn = nil
+		}
+		s.wmu.Unlock()
+		_ = conn.Close()
+	}()
+
+	reader := bufio.NewReaderSize(conn, 64*1024)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.done:
+			return
+		default:
+		}
+		line, err := readLineLimited(reader, maxNDJSONLineBytes)
+		if err != nil {
+			if !errors.Is(err, io.EOF) && !errors.Is(err, net.ErrClosed) {
+				s.log.Printf("[connector] Session pipe read error: %v", err)
+			}
+			return
+		}
+		trimmed := strings.TrimSpace(string(line))
+		if trimmed == "" {
+			continue
+		}
+		var msg Message
+		if err := json.Unmarshal([]byte(trimmed), &msg); err != nil {
+			s.log.Printf("[connector] Session pipe: invalid JSON message: %v", err)
+			continue
+		}
+		if s.handleMessage(&msg) {
+			_ = s.Close()
+			return
+		}
+	}
+}
+
+func readLineLimited(r *bufio.Reader, limit int) ([]byte, error) {
+	var out []byte
+	for {
+		frag, isPrefix, err := r.ReadLine()
+		if len(frag) > 0 {
+			if len(out)+len(frag) > limit {
+				return nil, fmt.Errorf("line exceeds %d bytes", limit)
+			}
+			out = append(out, frag...)
+		}
+		if err != nil {
+			return out, err
+		}
+		if !isPrefix {
+			return out, nil
+		}
+	}
+}
+
+func (s *Server) writeJSON(v any) error {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	s.wmu.Lock()
+	defer s.wmu.Unlock()
+	if s.conn == nil {
+		return nil
+	}
+	_, err = s.conn.Write(data)
+	return err
+}
+
+func (s *Server) sendReply(rep Reply) {
+	rep.Cmd = "REPLY"
+	if err := s.writeJSON(rep); err != nil {
+		s.log.Printf("[connector] Session pipe write error: %v", err)
+	}
+}
+
+// handleMessage returns true if BYE was received and the server should shut down.
+func (s *Server) handleMessage(msg *Message) bool {
+	cmd := strings.ToUpper(strings.TrimSpace(msg.Cmd))
+	switch cmd {
+	case "HELLO":
+		if msg.DeviceID != "" {
+			s.log.Printf("[connector] Session pipe: updated shell device id from HELLO.")
+		}
+		if s.hooks.OnHello != nil {
+			s.hooks.OnHello(msg.DeviceID)
+		}
+		if msg.ID != "" {
+			var avail *bool
+			if s.hooks.SandboxAvail != nil {
+				v := s.hooks.SandboxAvail()
+				avail = &v
+			}
+			s.sendReply(Reply{ID: msg.ID, OK: true, SandboxAvailable: avail})
+		}
+	case "BYE":
+		s.log.Printf("[connector] Session pipe: shell sent BYE; shutting down with the app.")
+		if msg.ID != "" {
+			s.sendReply(Reply{ID: msg.ID, OK: true})
+		}
+		if s.hooks.OnBye != nil {
+			s.hooks.OnBye()
+		}
+		return true
+	case "TOKEN":
+		if s.hooks.OnToken == nil {
+			s.log.Printf("[connector] Session pipe: TOKEN received but no token sink is attached; ignoring.")
+		} else {
+			s.hooks.OnToken(msg.AccessToken, msg.ExpiresAtMs, msg.AccountKey)
+		}
+		if msg.ID != "" {
+			s.sendReply(Reply{ID: msg.ID, OK: true})
+		}
+	case "CLEAR_ACCOUNT":
+		ok := false
+		if s.hooks.OnClearAccount != nil {
+			ok = s.hooks.OnClearAccount(msg.AccountKey)
+		}
+		if !ok {
+			s.log.Printf("[connector] Session pipe: ignoring CLEAR_ACCOUNT with missing or invalid account_key.")
+		}
+		if msg.ID != "" {
+			rep := Reply{ID: msg.ID, OK: ok}
+			if !ok {
+				rep.Error = "missing or invalid account_key"
+			}
+			s.sendReply(rep)
+		}
+	case "SET_SESSIONS":
+		if s.hooks.OnSetSessions != nil {
+			s.hooks.OnSetSessions(msg.Keys)
+		}
+		s.log.Printf("[connector] Session pipe: desired set updated (%d conversation(s)).", len(msg.Keys))
+		if msg.ID != "" {
+			s.sendReply(Reply{ID: msg.ID, OK: true})
+		}
+	case "LIST_FOLDERS", "MOUNT_FOLDER", "ATTACH_FOLDER", "DETACH_FOLDER", "UNMOUNT_FOLDER", "SET_ALLOW_FOLDER_SEARCH":
+		s.handleFolderRequest(cmd, msg)
+	default:
+		s.log.Printf("[connector] Session pipe: ignoring unknown cmd %q.", msg.Cmd)
+		if msg.ID != "" {
+			s.sendReply(Reply{ID: msg.ID, OK: false, Error: fmt.Sprintf("unknown cmd %q", msg.Cmd)})
+		}
+	}
+	return false
+}
+
+func (s *Server) handleFolderRequest(cmd string, msg *Message) {
+	if s.hooks.Folders == nil {
+		s.sendReply(Reply{ID: msg.ID, OK: false, Error: "folder requests are not available"})
+		return
+	}
+	switch cmd {
+	case "LIST_FOLDERS":
+		mounted, attached, allowSearch, sandboxAvail, err := s.hooks.Folders.ListFolders(msg.Chat)
+		if err != nil {
+			s.sendReply(Reply{ID: msg.ID, OK: false, Error: err.Error()})
+			return
+		}
+		s.sendReply(Reply{
+			ID:                msg.ID,
+			OK:                true,
+			Mounted:           mounted,
+			Attached:          attached,
+			AllowFolderSearch: &allowSearch,
+			SandboxAvailable:  &sandboxAvail,
+		})
+	case "MOUNT_FOLDER":
+		if strings.TrimSpace(msg.Path) == "" {
+			s.sendReply(Reply{ID: msg.ID, OK: false, Error: "path is required"})
+			return
+		}
+		status, mounted, err := s.hooks.Folders.MountFolder(msg.Path)
+		s.log.Printf("[connector] Session pipe: %s -> ok=%v status=%s", cmd, err == nil, status)
+		if err != nil {
+			s.sendReply(Reply{ID: msg.ID, OK: false, Status: status, Error: err.Error()})
+			return
+		}
+		s.sendReply(Reply{ID: msg.ID, OK: true, Status: status, Mounted: mounted})
+	case "ATTACH_FOLDER":
+		if strings.TrimSpace(msg.Chat) == "" || strings.TrimSpace(msg.Path) == "" {
+			s.sendReply(Reply{ID: msg.ID, OK: false, Error: "chat and path are required"})
+			return
+		}
+		status, attached, err := s.hooks.Folders.AttachFolder(msg.Chat, msg.Path)
+		s.log.Printf("[connector] Session pipe: %s -> ok=%v status=%s", cmd, err == nil, status)
+		if err != nil {
+			s.sendReply(Reply{ID: msg.ID, OK: false, Status: status, Error: err.Error()})
+			return
+		}
+		s.sendReply(Reply{ID: msg.ID, OK: true, Status: status, Attached: attached})
+	case "DETACH_FOLDER":
+		if strings.TrimSpace(msg.Chat) == "" || strings.TrimSpace(msg.Path) == "" {
+			s.sendReply(Reply{ID: msg.ID, OK: false, Error: "chat and path are required"})
+			return
+		}
+		status, attached, err := s.hooks.Folders.DetachFolder(msg.Chat, msg.Path)
+		s.log.Printf("[connector] Session pipe: %s -> ok=%v status=%s", cmd, err == nil, status)
+		if err != nil {
+			s.sendReply(Reply{ID: msg.ID, OK: false, Status: status, Error: err.Error()})
+			return
+		}
+		s.sendReply(Reply{ID: msg.ID, OK: true, Status: status, Attached: attached})
+	case "UNMOUNT_FOLDER":
+		if strings.TrimSpace(msg.Path) == "" {
+			s.sendReply(Reply{ID: msg.ID, OK: false, Error: "path is required"})
+			return
+		}
+		status, mounted, err := s.hooks.Folders.UnmountFolder(msg.Path)
+		s.log.Printf("[connector] Session pipe: %s -> ok=%v status=%s", cmd, err == nil, status)
+		if err != nil {
+			s.sendReply(Reply{ID: msg.ID, OK: false, Status: status, Error: err.Error()})
+			return
+		}
+		s.sendReply(Reply{ID: msg.ID, OK: true, Status: status, Mounted: mounted})
+	case "SET_ALLOW_FOLDER_SEARCH":
+		if msg.AllowFolderSearch == nil {
+			s.sendReply(Reply{ID: msg.ID, OK: false, Error: "allow_folder_search is required"})
+			return
+		}
+		err := s.hooks.Folders.SetAllowFolderSearch(*msg.AllowFolderSearch)
+		s.log.Printf("[connector] Session pipe: %s -> ok=%v", cmd, err == nil)
+		if err != nil {
+			s.sendReply(Reply{ID: msg.ID, OK: false, Error: err.Error()})
+			return
+		}
+		allow := *msg.AllowFolderSearch
+		s.sendReply(Reply{ID: msg.ID, OK: true, AllowFolderSearch: &allow})
+	}
+}

@@ -1,0 +1,268 @@
+package connector
+
+import (
+	"context"
+	"log"
+	"sync"
+	"time"
+
+	"gemini-connector/internal/proto"
+	"gemini-connector/internal/rpc"
+)
+
+const (
+	AppVersion = "1.8.0"
+
+	defaultRegisterDebounce  = 2 * time.Second
+	defaultRegisterHeartbeat = 600 * time.Second
+	defaultRetryBase         = 2 * time.Second
+	defaultRetryMax          = 60 * time.Second
+)
+
+// BuildCapabilities returns the exact 1.24.6 ClientCapability numbers for the active flags.
+func BuildCapabilities(netPolicy proto.NetworkAccessPolicy, allowPerChat, vmCoexist bool) []int32 {
+	caps := []int32{
+		proto.CapabilityCoreA,
+		proto.CapabilityCoreB,
+		proto.CapabilityCoreC,
+		proto.CapabilityCoreD,
+		proto.CapabilityCoreE,
+		proto.CapabilityCoreF,
+		proto.CapabilityCoreG,
+	}
+	if allowPerChat {
+		caps = append(caps, proto.CapabilityNetworkPerChat)
+	}
+	if vmCoexist {
+		caps = append(caps, proto.CapabilityVMCoexistence)
+	}
+	if netPolicy == proto.NetworkAccessNever {
+		caps = append(caps, proto.CapabilityNetworkNever)
+	}
+	return caps
+}
+
+// BuildRegisterDeviceRequest builds a RegisterDeviceRequest aligned 1:1 with 1.24.6.
+func BuildRegisterDeviceRequest(
+	deviceID string,
+	deviceName string,
+	mountedFolders []string,
+	allowFolderSearch bool,
+	enableRemoteCommand bool,
+	netPolicy proto.NetworkAccessPolicy,
+	capabilities []int32,
+	now time.Time,
+) *proto.RegisterDeviceRequest {
+	cfs := make([]*proto.ConnectedFolder, 0, len(mountedFolders))
+	for _, f := range mountedFolders {
+		if f != "" {
+			cfs = append(cfs, &proto.ConnectedFolder{Name: f})
+		}
+	}
+	return &proto.RegisterDeviceRequest{
+		FCMToken: deviceID,
+		DeviceInfo: &proto.DeviceInfo{
+			AppVersion: AppVersion,
+		},
+		DesktopDeviceInfo: &proto.DesktopDeviceInfo{
+			DeviceName:                  deviceName,
+			ConnectedFolders:            cfs,
+			LastRegisteredTime:          proto.TimestampFromTime(now.UTC()),
+			DeviceID:                    deviceID,
+			SupportedClientCapabilities: capabilities,
+			EnableRemoteCommand:         enableRemoteCommand,
+			Consent: &proto.Consent{
+				FindFoldersConsented: allowFolderSearch,
+				NetworkAccessPolicy:  netPolicy,
+			},
+		},
+	}
+}
+
+// DeviceRegistrar debounces and periodically heartbeats RegisterDevice calls.
+type DeviceRegistrar struct {
+	debounce      time.Duration
+	heartbeat     time.Duration
+	retryBase     time.Duration
+	retryMax      time.Duration
+	hasDeviceID   func() bool
+	hasValidToken func() bool
+	registerFn    func(context.Context) error
+	onAuthError   func()
+	log           *log.Logger
+
+	mu            sync.Mutex
+	pending       bool
+	pendingReason string
+	wakeCh        chan struct{}
+}
+
+// RegistrarConfig configures a DeviceRegistrar.
+type RegistrarConfig struct {
+	Debounce      time.Duration
+	Heartbeat     time.Duration
+	RetryBase     time.Duration
+	RetryMax      time.Duration
+	HasDeviceID   func() bool
+	HasValidToken func() bool
+	RegisterFn    func(context.Context) error
+	OnAuthError   func()
+	Logger        *log.Logger
+}
+
+// NewDeviceRegistrar constructs a DeviceRegistrar with 1.24.6 default timings (2s debounce, 600s heartbeat).
+func NewDeviceRegistrar(cfg RegistrarConfig) *DeviceRegistrar {
+	debounce := cfg.Debounce
+	if debounce <= 0 {
+		debounce = defaultRegisterDebounce
+	}
+	heartbeat := cfg.Heartbeat
+	if heartbeat <= 0 {
+		heartbeat = defaultRegisterHeartbeat
+	}
+	retryBase := cfg.RetryBase
+	if retryBase <= 0 {
+		retryBase = defaultRetryBase
+	}
+	retryMax := cfg.RetryMax
+	if retryMax <= 0 {
+		retryMax = defaultRetryMax
+	}
+	logger := cfg.Logger
+	if logger == nil {
+		logger = log.Default()
+	}
+	return &DeviceRegistrar{
+		debounce:      debounce,
+		heartbeat:     heartbeat,
+		retryBase:     retryBase,
+		retryMax:      retryMax,
+		hasDeviceID:   cfg.HasDeviceID,
+		hasValidToken: cfg.HasValidToken,
+		registerFn:    cfg.RegisterFn,
+		onAuthError:   cfg.OnAuthError,
+		log:           logger,
+		wakeCh:        make(chan struct{}, 1),
+	}
+}
+
+// Trigger schedules a debounced RegisterDevice call with reason.
+func (r *DeviceRegistrar) Trigger(reason string) {
+	r.mu.Lock()
+	r.pending = true
+	if r.pendingReason == "" {
+		r.pendingReason = reason
+	} else if reason != "" && r.pendingReason != reason {
+		r.pendingReason = reason
+	}
+	r.mu.Unlock()
+
+	select {
+	case r.wakeCh <- struct{}{}:
+	default:
+	}
+}
+
+// Run executes the registration debounce/heartbeat/retry loop until ctx is canceled.
+func (r *DeviceRegistrar) Run(ctx context.Context) {
+	var debounceTimer *time.Timer
+	var debounceC <-chan time.Time
+	heartbeatTicker := time.NewTicker(r.heartbeat)
+	defer heartbeatTicker.Stop()
+
+	retryDelay := r.retryBase
+	var retryTimer *time.Timer
+	var retryC <-chan time.Time
+
+	stopTimers := func() {
+		if debounceTimer != nil {
+			debounceTimer.Stop()
+		}
+		if retryTimer != nil {
+			retryTimer.Stop()
+		}
+	}
+	defer stopTimers()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-r.wakeCh:
+			if debounceTimer == nil {
+				debounceTimer = time.NewTimer(r.debounce)
+			} else {
+				if !debounceTimer.Stop() {
+					select {
+					case <-debounceTimer.C:
+					default:
+					}
+				}
+				debounceTimer.Reset(r.debounce)
+			}
+			debounceC = debounceTimer.C
+		case <-heartbeatTicker.C:
+			r.mu.Lock()
+			r.pending = true
+			if r.pendingReason == "" {
+				r.pendingReason = "heartbeat"
+			}
+			r.mu.Unlock()
+			r.attempt(ctx, &retryDelay, &retryTimer, &retryC)
+		case <-debounceC:
+			debounceC = nil
+			r.attempt(ctx, &retryDelay, &retryTimer, &retryC)
+		case <-retryC:
+			retryC = nil
+			r.attempt(ctx, &retryDelay, &retryTimer, &retryC)
+		}
+	}
+}
+
+func (r *DeviceRegistrar) attempt(ctx context.Context, retryDelay *time.Duration, retryTimer **time.Timer, retryC *<-chan time.Time) {
+	r.mu.Lock()
+	if !r.pending {
+		r.mu.Unlock()
+		return
+	}
+	reason := r.pendingReason
+	r.mu.Unlock()
+
+	if (r.hasDeviceID != nil && !r.hasDeviceID()) || (r.hasValidToken != nil && !r.hasValidToken()) {
+		return
+	}
+
+	callCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	err := r.registerFn(callCtx)
+	cancel()
+
+	if err == nil {
+		r.mu.Lock()
+		r.pending = false
+		r.pendingReason = ""
+		r.mu.Unlock()
+		*retryDelay = r.retryBase
+		r.log.Printf("[connector] RegisterDevice succeeded (%s).", reason)
+		return
+	}
+
+	if ctx.Err() != nil {
+		return
+	}
+	r.log.Printf("[connector] RegisterDevice failed (%s): %v", reason, err)
+	if rpc.IsAuthError(err) && r.onAuthError != nil {
+		r.onAuthError()
+	}
+
+	delay := *retryDelay
+	if *retryTimer == nil {
+		*retryTimer = time.NewTimer(delay)
+	} else {
+		(*retryTimer).Reset(delay)
+	}
+	*retryC = (*retryTimer).C
+	*retryDelay *= 2
+	if *retryDelay > r.retryMax {
+		*retryDelay = r.retryMax
+	}
+}

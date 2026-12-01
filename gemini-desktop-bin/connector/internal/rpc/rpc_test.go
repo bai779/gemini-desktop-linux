@@ -1,0 +1,215 @@
+package rpc
+
+import (
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"gemini-connector/internal/proto"
+)
+
+func TestResolveEndpoint(t *testing.T) {
+	cases := []struct {
+		env    string
+		server string
+		want   string
+		err    bool
+	}{
+		{"", "", "robinfrontend-pa.googleapis.com:443", false},
+		{"prod", "", "robinfrontend-pa.googleapis.com:443", false},
+		{"preprod", "", "preprod-robinfrontend-pa.googleapis.com:443", false},
+		{"staging", "", "staging-robinfrontend-pa.sandbox.googleapis.com:443", false},
+		{"autopush", "", "autopush-robinfrontend-pa.sandbox.googleapis.com:443", false},
+		{"staging", "localhost:8443", "localhost:8443", false},
+		{"invalid", "", "", true},
+	}
+	for _, tc := range cases {
+		got, err := ResolveEndpoint(tc.env, tc.server)
+		if tc.err && err == nil {
+			t.Fatalf("ResolveEndpoint(%q, %q) expected error", tc.env, tc.server)
+		}
+		if !tc.err && (err != nil || got != tc.want) {
+			t.Fatalf("ResolveEndpoint(%q, %q) = (%q, %v), want %q", tc.env, tc.server, got, err, tc.want)
+		}
+	}
+}
+
+func TestUnaryHeadersAndRegisterDevice(t *testing.T) {
+	var gotAuth, gotAPIKey, gotBundle, gotPath string
+
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		gotAPIKey = r.Header.Get("X-Goog-Api-Key")
+		gotBundle = r.Header.Get("X-Ios-Bundle-Identifier")
+		gotPath = r.URL.Path
+
+		frame, err := ReadFrame(r.Body)
+		if err != nil {
+			t.Errorf("server ReadFrame: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		var req proto.RegisterDeviceRequest
+		if err := proto.Unmarshal(frame, &req); err != nil {
+			t.Errorf("server Unmarshal: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if req.DeviceInfo == nil || req.DeviceInfo.AppVersion != "1.8.0" {
+			t.Errorf("unexpected AppVersion: %#v", req.DeviceInfo)
+		}
+
+		resp := &proto.RegisterDeviceResponse{
+			FCMToken: req.FCMToken,
+		}
+		rb, _ := proto.Marshal(resp)
+		w.Header().Set("Content-Type", "application/grpc")
+		w.Header().Set("Trailer", "Grpc-Status, Grpc-Message")
+		w.WriteHeader(http.StatusOK)
+		_ = WriteFrame(w, rb)
+		w.Header().Set("Grpc-Status", "0")
+	}))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	defer srv.Close()
+
+	client, err := NewClient(ClientConfig{
+		Endpoint:      srv.URL,
+		TLSConfig:     srv.Client().Transport.(*http.Transport).TLSClientConfig,
+		TokenProvider: StaticTokenProvider("ya29.test-token"),
+	})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer client.Close()
+
+	resp, err := client.RegisterDevice(context.Background(), &proto.RegisterDeviceRequest{
+		FCMToken:   "dev-1",
+		DeviceInfo: &proto.DeviceInfo{AppVersion: "1.8.0"},
+	})
+	if err != nil {
+		t.Fatalf("RegisterDevice: %v", err)
+	}
+	if resp.FCMToken != "dev-1" {
+		t.Fatalf("unexpected FCMToken: %q", resp.FCMToken)
+	}
+	if gotPath != MethodRegister {
+		t.Fatalf("unexpected path: %q", gotPath)
+	}
+	if gotAuth != "Bearer ya29.test-token" {
+		t.Fatalf("unexpected Authorization header: %q", gotAuth)
+	}
+	if gotAPIKey != "" || gotBundle != "" {
+		t.Fatalf("forbidden macOS/iOS headers sent: api=%q bundle=%q", gotAPIKey, gotBundle)
+	}
+}
+
+func TestExecuteRemoteToolsStreamAndUnauthenticated(t *testing.T) {
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "Bearer expired" {
+			w.Header().Set("Content-Type", "application/grpc")
+			w.Header().Set("Grpc-Status", "16")
+			w.Header().Set("Grpc-Message", "token expired")
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		f1, err := ReadFrame(r.Body)
+		if err != nil {
+			t.Errorf("read connect frame: %v", err)
+			return
+		}
+		var req1 proto.ExecuteRemoteToolsRequest
+		if err := proto.Unmarshal(f1, &req1); err != nil || req1.Connect == nil {
+			t.Errorf("expected Connect request, got %#v (%v)", req1, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/grpc")
+		w.Header().Set("Trailer", "Grpc-Status")
+		w.WriteHeader(http.StatusOK)
+		ack, _ := proto.Marshal(&proto.ExecuteRemoteToolsResponse{
+			ConnectAck: &proto.RemoteToolConnectResponse{Connected: true, SessionID: "sess-1"},
+		})
+		_ = WriteFrame(w, ack)
+		if fl, ok := w.(http.Flusher); ok {
+			fl.Flush()
+		}
+
+		f2, err := ReadFrame(r.Body)
+		if err != nil {
+			t.Errorf("read result frame: %v", err)
+			return
+		}
+		var req2 proto.ExecuteRemoteToolsRequest
+		if err := proto.Unmarshal(f2, &req2); err != nil || req2.ToolResult == nil {
+			t.Errorf("expected ToolResult, got %#v (%v)", req2, err)
+			return
+		}
+		done, _ := proto.Marshal(&proto.ExecuteRemoteToolsResponse{
+			SessionComplete: &proto.RemoteToolSessionComplete{},
+		})
+		_ = WriteFrame(w, done)
+		w.Header().Set("Grpc-Status", "0")
+	}))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	defer srv.Close()
+
+	badClient, err := NewClient(ClientConfig{
+		Endpoint:      srv.URL,
+		TLSConfig:     srv.Client().Transport.(*http.Transport).TLSClientConfig,
+		TokenProvider: StaticTokenProvider("expired"),
+	})
+	if err != nil {
+		t.Fatalf("NewClient bad: %v", err)
+	}
+	defer badClient.Close()
+	_, err = badClient.RegisterDevice(context.Background(), &proto.RegisterDeviceRequest{})
+	if !IsAuthError(err) {
+		t.Fatalf("expected IsAuthError, got %v", err)
+	}
+
+	okClient, err := NewClient(ClientConfig{
+		Endpoint:      srv.URL,
+		TLSConfig:     srv.Client().Transport.(*http.Transport).TLSClientConfig,
+		TokenProvider: StaticTokenProvider("valid"),
+	})
+	if err != nil {
+		t.Fatalf("NewClient ok: %v", err)
+	}
+	defer okClient.Close()
+
+	stream, err := okClient.ExecuteRemoteTools(context.Background())
+	if err != nil {
+		t.Fatalf("ExecuteRemoteTools: %v", err)
+	}
+	defer stream.Close()
+
+	if err := stream.Send(&proto.ExecuteRemoteToolsRequest{
+		Connect: &proto.RemoteToolConnectRequest{SessionRoutingKey: "rk-1", DeviceID: "dev-1"},
+	}); err != nil {
+		t.Fatalf("Send connect: %v", err)
+	}
+	m1, err := stream.Recv()
+	if err != nil || m1.ConnectAck == nil || !m1.ConnectAck.Connected {
+		t.Fatalf("Recv connect ack = (%#v, %v)", m1, err)
+	}
+
+	rs, _ := proto.RobinStructFromMap(map[string]any{"output": "ok"})
+	if err := stream.Send(&proto.ExecuteRemoteToolsRequest{
+		ToolResult: &proto.ClientFunctionCallResult{
+			FunctionResponses: []*proto.FunctionResponse{{Name: "ListDir", ID: "1", Response: rs}},
+		},
+	}); err != nil {
+		t.Fatalf("Send result: %v", err)
+	}
+	m2, err := stream.Recv()
+	if err != nil || m2.SessionComplete == nil {
+		t.Fatalf("Recv session complete = (%#v, %v)", m2, err)
+	}
+	_, err = stream.Recv()
+	if err != io.EOF {
+		t.Fatalf("expected EOF on stream end, got %v", err)
+	}
+}

@@ -1,0 +1,193 @@
+package proto
+
+import (
+	"bytes"
+	"reflect"
+	"testing"
+	"time"
+)
+
+func TestStructVsRobinStructWireFormat(t *testing.T) {
+	input := map[string]any{
+		"status": "completed",
+		"code":   0,
+		"nested": map[string]any{
+			"ok": true,
+		},
+		"items": []any{"a", 2.0, nil},
+	}
+
+	gStruct, err := StructFromMap(input)
+	if err != nil {
+		t.Fatalf("StructFromMap: %v", err)
+	}
+	gBytes, err := gStruct.MarshalPB()
+	if err != nil {
+		t.Fatalf("Struct.MarshalPB: %v", err)
+	}
+	var gOut Struct
+	if err := gOut.UnmarshalPB(gBytes); err != nil {
+		t.Fatalf("Struct.UnmarshalPB: %v", err)
+	}
+	if !reflect.DeepEqual(gOut.AsMap(), map[string]any{
+		"status": "completed",
+		"code":   float64(0),
+		"nested": map[string]any{"ok": true},
+		"items":  []any{"a", float64(2), nil},
+	}) {
+		t.Fatalf("google.protobuf.Struct mismatch: %#v", gOut.AsMap())
+	}
+
+	rStruct, err := RobinStructFromMap(input)
+	if err != nil {
+		t.Fatalf("RobinStructFromMap: %v", err)
+	}
+	rBytes, err := rStruct.MarshalPB()
+	if err != nil {
+		t.Fatalf("RobinStruct.MarshalPB: %v", err)
+	}
+	// Note: map<string, Value> fields=1 and repeated Field fields=1 produce matching wire bytes
+	// when keys are sorted and no beyond-specific fields (like will_continue=9) are set.
+	if len(rBytes) == 0 || !bytes.Equal(gBytes, rBytes) {
+		t.Fatalf("expected deterministic map/field encoding match for basic values")
+	}
+
+	var rOut RobinStruct
+	if err := rOut.UnmarshalPB(rBytes); err != nil {
+		t.Fatalf("RobinStruct.UnmarshalPB: %v", err)
+	}
+	if !reflect.DeepEqual(rOut.AsMap(), map[string]any{
+		"status": "completed",
+		"code":   float64(0),
+		"nested": map[string]any{"ok": true},
+		"items":  []any{"a", float64(2), nil},
+	}) {
+		t.Fatalf("beyond.Struct mismatch: %#v", rOut.AsMap())
+	}
+}
+
+func TestRobinValueWillContinueTag9(t *testing.T) {
+	v := &RobinValue{
+		Kind:         ValueKindString,
+		StringValue:  "partial",
+		WillContinue: true,
+	}
+	b, err := v.MarshalPB()
+	if err != nil {
+		t.Fatalf("MarshalPB: %v", err)
+	}
+	var dec RobinValue
+	if err := dec.UnmarshalPB(b); err != nil {
+		t.Fatalf("UnmarshalPB: %v", err)
+	}
+	if !dec.WillContinue || dec.StringValue != "partial" {
+		t.Fatalf("unexpected decoded RobinValue: %#v", dec)
+	}
+	// Verify field 9 varint tag (9<<3 | 0 = 0x48 = 72) is present.
+	if !bytes.Contains(b, []byte{0x48, 0x01}) {
+		t.Fatalf("expected tag 9 (0x48 0x01) in wire bytes %x", b)
+	}
+}
+
+func TestRegisterDeviceRequestRoundtripAndOmittedFields(t *testing.T) {
+	now := time.Unix(1770000000, 123456000).UTC()
+	req := &RegisterDeviceRequest{
+		RequestMetadata: &RequestMetadata{RequestID: "req-1"},
+		FCMToken:        "dev-123",
+		DeviceInfo:      &DeviceInfo{AppVersion: "1.8.0"},
+		DesktopDeviceInfo: &DesktopDeviceInfo{
+			DeviceName:                  "linux-host",
+			ConnectedFolders:            []*ConnectedFolder{{Name: "/home/user/proj"}},
+			LastRegisteredTime:          TimestampFromTime(now),
+			DeviceID:                    "dev-123",
+			SupportedClientCapabilities: []int32{379, 451, 467, 453, 491, 506, 524, 567, 559},
+			EnableRemoteCommand:         true,
+			Consent: &Consent{
+				FindFoldersConsented: true,
+				NetworkAccessPolicy:  NetworkAccessAsk,
+			},
+		},
+	}
+
+	b, err := Marshal(req)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+
+	// Ensure forbidden fields 2, 10, 11 of DesktopDeviceInfo are not encoded.
+	var dec RegisterDeviceRequest
+	if err := Unmarshal(b, &dec); err != nil {
+		t.Fatalf("Unmarshal: %v", err)
+	}
+	if len(dec.DesktopDeviceInfo.Unknown) != 0 {
+		t.Fatalf("unexpected unknown bytes in DesktopDeviceInfo: %x", dec.DesktopDeviceInfo.Unknown)
+	}
+	if dec.DeviceInfo.AppVersion != "1.8.0" || dec.FCMToken != "dev-123" {
+		t.Fatalf("unexpected device info: %#v", dec)
+	}
+	if dec.DesktopDeviceInfo.Consent.NetworkAccessPolicy != NetworkAccessAsk {
+		t.Fatalf("unexpected consent policy: %v", dec.DesktopDeviceInfo.Consent.NetworkAccessPolicy)
+	}
+	if !dec.DesktopDeviceInfo.LastRegisteredTime.AsTime().Equal(now) {
+		t.Fatalf("timestamp mismatch: got %v want %v", dec.DesktopDeviceInfo.LastRegisteredTime.AsTime(), now)
+	}
+}
+
+func TestExecuteRemoteToolsRoundtrip(t *testing.T) {
+	respStruct, err := RobinStructFromMap(map[string]any{
+		"output": "File\tREADME.md\t42",
+	})
+	if err != nil {
+		t.Fatalf("RobinStructFromMap: %v", err)
+	}
+	req := &ExecuteRemoteToolsRequest{
+		ToolResult: &ClientFunctionCallResult{
+			FunctionResponses: []*FunctionResponse{
+				{
+					Name:     "ListDir",
+					ID:       "call-1",
+					Response: respStruct,
+				},
+			},
+		},
+	}
+	b, err := Marshal(req)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	var out ExecuteRemoteToolsRequest
+	if err := Unmarshal(b, &out); err != nil {
+		t.Fatalf("Unmarshal: %v", err)
+	}
+	if got := out.ToolResult.FunctionResponses[0].Response.AsMap()["output"]; got != "File\tREADME.md\t42" {
+		t.Fatalf("unexpected response field: %v", got)
+	}
+
+	argsStruct, err := StructFromMap(map[string]any{"directory_path": "/tmp/work"})
+	if err != nil {
+		t.Fatalf("StructFromMap: %v", err)
+	}
+	srvResp := &ExecuteRemoteToolsResponse{
+		ConversationID:   "c-1",
+		IsLocalExecution: true,
+		ToolCall: &ClientFunctionCallArgs{
+			FunctionCalls: []*FunctionCall{
+				{Name: "ListDir", ID: "call-1", Args: argsStruct},
+			},
+		},
+	}
+	sb, err := Marshal(srvResp)
+	if err != nil {
+		t.Fatalf("Marshal resp: %v", err)
+	}
+	var decSrv ExecuteRemoteToolsResponse
+	if err := Unmarshal(sb, &decSrv); err != nil {
+		t.Fatalf("Unmarshal resp: %v", err)
+	}
+	if !decSrv.IsLocalExecution || decSrv.ConversationID != "c-1" {
+		t.Fatalf("unexpected server response: %#v", decSrv)
+	}
+	if decSrv.ToolCall.FunctionCalls[0].Args.AsMap()["directory_path"] != "/tmp/work" {
+		t.Fatalf("unexpected args: %#v", decSrv.ToolCall.FunctionCalls[0].Args.AsMap())
+	}
+}
