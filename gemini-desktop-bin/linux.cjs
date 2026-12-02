@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 'use strict';
 
-const {app, BaseWindow, Menu, Tray, globalShortcut, nativeImage, screen, shell, dialog} = require('electron');
+const {app, BaseWindow, Menu, Tray, desktopCapturer, globalShortcut, nativeImage, screen, shell, dialog} = require('electron');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -317,16 +317,53 @@ function toggleMainWindow(win, showFn, hideFn) {
   }
 }
 
+function syncMinichatMouseEvents(win, state, stopPoll) {
+  if (!state) return;
+  if (state.ignoresMouseEvents) {
+    state.ignoresMouseEvents = false;
+    stopPoll?.();
+    if (win && !win.isDestroyed()) {
+      try { win.setIgnoreMouseEvents(false); } catch {}
+    }
+  }
+}
+
 function trackMinichatBounds(win, onMove, onResize) {
   if (!win || win.isDestroyed() || minichatBoundsTracked.has(win)) return;
   minichatBoundsTracked.add(win);
   const state = getBoundsState(win, 250);
   state.suppressUntil = Math.max(state.suppressUntil, Date.now() + 250);
   wrapSetBounds(win, state);
+  let showRefreshTimer = null;
+
+  const clearShowRefreshTimer = () => {
+    if (showRefreshTimer !== null) {
+      clearTimeout(showRefreshTimer);
+      showRefreshTimer = null;
+    }
+  };
+
+  const refreshMinichatSurface = () => {
+    if (!win || win.isDestroyed()) return;
+    try { win.setIgnoreMouseEvents(false); } catch {}
+    try { win.webContents?.invalidate?.(); } catch {}
+  };
 
   win.on('show', () => {
     state.suppressUntil = Math.max(state.suppressUntil, Date.now() + 200);
+    if (!isWaylandSession()) return;
+    clearShowRefreshTimer();
+    refreshMinichatSurface();
+    showRefreshTimer = setTimeout(() => {
+      showRefreshTimer = null;
+      if (!win.isDestroyed() && win.isVisible()) {
+        refreshMinichatSurface();
+      }
+    }, 60);
+    showRefreshTimer.unref?.();
   });
+  win.on('hide', clearShowRefreshTimer);
+  win.on('closed', clearShowRefreshTimer);
   win.on('move', () => {
     if (win.isDestroyed() || !win.isVisible() || Date.now() < state.suppressUntil) return;
     onMove?.();
@@ -755,6 +792,8 @@ const LINUX_SETTINGS_MESSAGES = {
     linux_oauth_failed_title: 'Authorization Failed',
     linux_oauth_failed_detail: 'Unable to authorize local tasks. Please try again from Gemini.',
     linux_desktop_settings_menu_item: 'Desktop settings',
+    linux_capture_entire_screen: 'Entire screen',
+    linux_capture_shared_source: 'Shared screen or window',
   },
   zh_CN: {
     linux_tasks_auth_label: 'Google 任务授权',
@@ -781,6 +820,8 @@ const LINUX_SETTINGS_MESSAGES = {
     linux_oauth_failed_title: '授权失败',
     linux_oauth_failed_detail: '无法授权本地任务，请返回 Gemini 重试。',
     linux_desktop_settings_menu_item: '桌面版设置',
+    linux_capture_entire_screen: '整个屏幕',
+    linux_capture_shared_source: '共享的屏幕或窗口',
   },
   zh_TW: {
     linux_tasks_auth_label: 'Google 任務授權',
@@ -807,6 +848,8 @@ const LINUX_SETTINGS_MESSAGES = {
     linux_oauth_failed_title: '授權失敗',
     linux_oauth_failed_detail: '無法授權本機任務，請返回 Gemini 重試。',
     linux_desktop_settings_menu_item: '桌面版設定',
+    linux_capture_entire_screen: '整個螢幕',
+    linux_capture_shared_source: '共用的螢幕或視窗',
   },
   ja: {
     linux_tasks_auth_label: 'Google タスク認証',
@@ -833,6 +876,8 @@ const LINUX_SETTINGS_MESSAGES = {
     linux_oauth_failed_title: '認証に失敗しました',
     linux_oauth_failed_detail: 'ローカル タスクを認証できませんでした。Gemini からもう一度お試しください。',
     linux_desktop_settings_menu_item: 'デスクトップ設定',
+    linux_capture_entire_screen: '画面全体',
+    linux_capture_shared_source: '共有画面またはウィンドウ',
   },
   ko: {
     linux_tasks_auth_label: 'Google 작업 인증',
@@ -859,6 +904,8 @@ const LINUX_SETTINGS_MESSAGES = {
     linux_oauth_failed_title: '인증 실패',
     linux_oauth_failed_detail: '로컬 작업을 인증할 수 없습니다. Gemini에서 다시 시도하세요.',
     linux_desktop_settings_menu_item: '데스크톱 설정',
+    linux_capture_entire_screen: '전체 화면',
+    linux_capture_shared_source: '공유 화면 또는 창',
   },
 };
 
@@ -1183,12 +1230,186 @@ function initConnectorAuth(hooks) {
   }
 }
 
+// --- Linux Wayland Screen & Window Capture (xdg-desktop-portal + PipeWire) ---
+
+const WINDOW_THUMBNAIL_SIZE = {width: 320, height: 200};
+const WINDOW_CAPTURE_MAX_EDGE = 2560;
+const WINDOW_CAPTURE_FALLBACK_SIZE = {width: 1920, height: 1080};
+const WINDOW_CAPTURE_MAX_SOURCES = 50;
+const WAYLAND_CAPTURE_CACHE_MS = 15_000;
+
+const captureSourceRegistry = new Map();
+let nextSyntheticSourceId = 900000;
+let windowCaptureInProgress = false;
+
+function computeCaptureSize() {
+  let maxW = 0;
+  let maxH = 0;
+  try {
+    for (const display of screen.getAllDisplays()) {
+      const scale = display.scaleFactor > 0 ? display.scaleFactor : 1;
+      maxW = Math.max(maxW, Math.round(display.size.width * scale));
+      maxH = Math.max(maxH, Math.round(display.size.height * scale));
+    }
+  } catch {}
+  if (!(maxW > 0 && maxH > 0)) return {...WINDOW_CAPTURE_FALLBACK_SIZE};
+  const maxEdge = Math.max(maxW, maxH);
+  if (maxEdge <= WINDOW_CAPTURE_MAX_EDGE) return {width: maxW, height: maxH};
+  const ratio = WINDOW_CAPTURE_MAX_EDGE / maxEdge;
+  return {
+    width: Math.max(1, Math.round(maxW * ratio)),
+    height: Math.max(1, Math.round(maxH * ratio)),
+  };
+}
+
+function nativeImageToDataUrl(img) {
+  if (!img) return '';
+  try {
+    if (img.isEmpty()) return '';
+    const size = img.getSize();
+    if (!size || size.width <= 0 || size.height <= 0) return '';
+    return img.toDataURL();
+  } catch {
+    return '';
+  }
+}
+
+function nativeImageToThumbnailDataUrl(img, maxW = WINDOW_THUMBNAIL_SIZE.width, maxH = WINDOW_THUMBNAIL_SIZE.height) {
+  if (!img) return '';
+  try {
+    if (img.isEmpty()) return '';
+    const size = img.getSize();
+    if (!size || size.width <= 0 || size.height <= 0) return '';
+    if (size.width <= maxW && size.height <= maxH) {
+      return img.toDataURL();
+    }
+    const scale = Math.min(maxW / size.width, maxH / size.height);
+    const width = Math.max(1, Math.round(size.width * scale));
+    const height = Math.max(1, Math.round(size.height * scale));
+    return img.resize({width, height}).toDataURL();
+  } catch {
+    return '';
+  }
+}
+
+function defaultCaptureName(rawId, index) {
+  const dict = LINUX_SETTINGS_MESSAGES[resolveLocale()] || LINUX_SETTINGS_MESSAGES.en;
+  if (String(rawId || '').startsWith('screen:')) {
+    return `${dict.linux_capture_entire_screen}${index > 0 ? ` ${index + 1}` : ''}`;
+  }
+  return dict.linux_capture_shared_source;
+}
+
+function pruneCaptureRegistry(keepIds) {
+  for (const [id, entry] of captureSourceRegistry) {
+    if (!keepIds.has(id)) {
+      entry.fullDataUrl = '';
+    }
+  }
+  while (captureSourceRegistry.size > 64) {
+    const oldestKey = captureSourceRegistry.keys().next().value;
+    if (oldestKey === undefined) break;
+    if (keepIds.has(oldestKey) && captureSourceRegistry.size <= keepIds.size) break;
+    captureSourceRegistry.delete(oldestKey);
+  }
+}
+
+async function listWindowSources() {
+  const result = [];
+  let sources;
+  try {
+    sources = await desktopCapturer.getSources({
+      types: ['screen', 'window'],
+      thumbnailSize: computeCaptureSize(),
+      fetchWindowIcons: false,
+    });
+  } catch (err) {
+    console.warn('[linux] window_capture: Wayland getSources failed:', err?.message || err);
+    return [];
+  }
+
+  for (const src of sources) {
+    const fullDataUrl = nativeImageToDataUrl(src.thumbnail);
+    if (!fullDataUrl) {
+      console.warn('[linux] window_capture: skipping Wayland source with empty thumbnail:', src.id, src.name);
+      continue;
+    }
+    const thumbnailDataUrl = nativeImageToThumbnailDataUrl(src.thumbnail, WINDOW_THUMBNAIL_SIZE.width, WINDOW_THUMBNAIL_SIZE.height);
+    if (!thumbnailDataUrl) continue;
+
+    const exposedId = `window:${++nextSyntheticSourceId}:0`;
+    const name = (typeof src.name === 'string' ? src.name.trim() : '') || defaultCaptureName(src.id, result.length);
+    const appIconDataUrl = nativeImageToDataUrl(src.appIcon);
+
+    captureSourceRegistry.set(exposedId, {
+      rawId: src.id,
+      fullDataUrl,
+      capturedAtMs: Date.now(),
+      consumed: false,
+    });
+    result.push({
+      id: exposedId,
+      name,
+      thumbnailDataUrl,
+      ...(appIconDataUrl ? {appIconDataUrl} : {}),
+    });
+    if (result.length >= WINDOW_CAPTURE_MAX_SOURCES) break;
+  }
+
+  if (result.length > 0) {
+    pruneCaptureRegistry(new Set(result.map(item => item.id)));
+  }
+  return result;
+}
+
+async function captureWindowSource(exposedId) {
+  if (typeof exposedId !== 'string') throw new Error('Invalid window source.');
+  const entry = captureSourceRegistry.get(exposedId);
+  if (!entry) throw new Error('Invalid window source.');
+
+  if (windowCaptureInProgress) {
+    throw new Error('A window capture is already in progress.');
+  }
+  windowCaptureInProgress = true;
+  try {
+    if (entry.fullDataUrl && (!entry.consumed || Date.now() - entry.capturedAtMs < WAYLAND_CAPTURE_CACHE_MS)) {
+      entry.consumed = true;
+      return entry.fullDataUrl;
+    }
+    let sources;
+    try {
+      sources = await desktopCapturer.getSources({
+        types: ['screen', 'window'],
+        thumbnailSize: computeCaptureSize(),
+        fetchWindowIcons: false,
+      });
+    } catch (err) {
+      console.warn('[linux] window_capture: Wayland capture failed:', err?.message || err);
+      throw new Error('Failed to capture window.');
+    }
+    const matched =
+      sources.find(s => s.id === entry.rawId && nativeImageToDataUrl(s.thumbnail)) ||
+      sources.find(s => nativeImageToDataUrl(s.thumbnail));
+    const png = nativeImageToDataUrl(matched?.thumbnail);
+    if (!png) {
+      throw new Error('Window is no longer available.');
+    }
+    entry.fullDataUrl = png;
+    entry.capturedAtMs = Date.now();
+    entry.consumed = true;
+    return png;
+  } finally {
+    windowCaptureInProgress = false;
+  }
+}
+
 module.exports = {
   start,
   send,
   stop,
   closeToTray,
   computeLayoutBounds,
+  isWaylandSession,
   logDir,
   crashDir,
   stateDir,
@@ -1217,4 +1438,7 @@ module.exports = {
   showMainWindow,
   toggleMainWindow,
   trackMinichatBounds,
+  syncMinichatMouseEvents,
+  listWindowSources,
+  captureWindowSource,
 };

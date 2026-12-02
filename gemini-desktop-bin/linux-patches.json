@@ -955,5 +955,41 @@
       "inside": {"kind": "pair", "has": {"field": "key", "regex": "^\"settings_tasks_sandbox_warning\"$", "stopBy": "end"}, "stopBy": "end"}
     },
     "fix": "\"message\": \"本機資料夾與裝置端任務在 Linux 上需要安裝 bubblewrap (bwrap)。安裝前任務模式將繼續在雲端沙盒中執行。\""
+  },
+  {
+    "id": "linux-window-capture-list",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {
+      "kind": "function_declaration",
+      "pattern": "async function $FN() { $$$BODY }",
+      "has": {"pattern": "\"Listed shareable windows:\"", "stopBy": "end"}
+    },
+    "fix": "async function $FN() { if (require(\"./linux.cjs\").isWaylandSession()) return require(\"./linux.cjs\").listWindowSources(); $$$BODY }"
+  },
+  {
+    "id": "linux-window-capture-grab",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {
+      "kind": "function_declaration",
+      "pattern": "async function $FN($ID) { $$$BODY }",
+      "has": {"pattern": "\"A window capture is already in progress.\"", "stopBy": "end"}
+    },
+    "fix": "async function $FN($ID) { if (require(\"./linux.cjs\").isWaylandSession()) return require(\"./linux.cjs\").captureWindowSource($ID); $$$BODY }"
+  },
+  {
+    "id": "linux-minichat-mouse-events",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {
+      "kind": "function_declaration",
+      "pattern": "function $FN($WIN) { $$$BODY }",
+      "has": {"pattern": "$WIN.setIgnoreMouseEvents(!0, {forward: !0})", "stopBy": "end"}
+    },
+    "fix": "function $FN($WIN) { if (require(\"./linux.cjs\").isWaylandSession()) { require(\"./linux.cjs\").syncMinichatMouseEvents($WIN, u, sp); return; } $$$BODY }"
   }
 ]
