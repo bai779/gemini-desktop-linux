@@ -1,0 +1,258 @@
+# Gemini Desktop for Linux
+
+[中文](README.md) | English
+
+Unofficial Linux (`x86_64`) port of the Google Gemini desktop client. Built on top of Windows Teamfood `1.24.6`, it runs the official application resources via Electron while using a Rust native module and a Go connector for Linux desktop integration and local Tasks.
+
+## Installation
+
+Arch Linux users can install from the AUR (the prebuilt `-bin` package from CI is recommended, as it does not require fetching the upstream bundle or compiling locally):
+
+```bash
+yay -S gemini-desktop-linux-bin   # Prebuilt binary (recommended; pulls GitHub Release artifacts)
+yay -S gemini-desktop-linux       # Built from source (tracks release tags)
+yay -S gemini-desktop-linux-git   # Development build (tracks latest main branch)
+```
+
+You can also download builds for your distribution from [GitHub Releases](https://github.com/xxnuo/gemini-desktop-linux/releases). The Arch package uses the system `electron44`, while all other package formats bundle Electron.
+
+| Platform | Package Format | Install or Run |
+| --- | --- | --- |
+| Arch Linux | `.pkg.tar.zst` | `sudo pacman -U ./gemini-desktop-linux-*.pkg.tar.zst` |
+| Debian / Ubuntu | `.deb` | `sudo apt install ./gemini-desktop-linux_*.deb` |
+| Fedora | `.rpm` | `sudo dnf install ./gemini-desktop-linux-*.rpm` |
+| AppImage-capable distros | `.AppImage` | `chmod +x ./Gemini-Desktop-*.AppImage` then run directly |
+
+After installation, launch **Gemini** from your application menu or run `gemini-desktop`. The upstream built-in updater is disabled; please update through your original installation channel.
+
+## Desktop Features
+
+- The tray menu supports showing/hiding the window, opening settings, switching accounts, and quitting. The default toggle shortcut is `Alt+G` and can be customized in Settings.
+- Supports Mini Chat, launch on startup, and silent startup with `--hide`. You can open Settings directly with `gemini-desktop --open-settings`.
+- Global shortcuts on Wayland rely on your desktop environment's `xdg-desktop-portal` backend providing `GlobalShortcuts`. Window context and text insertion rely on AT-SPI support in the target application. X11 can fall back to the clipboard and XTEST; fallback text insertion overwrites the current clipboard contents.
+- Experimental **Speak to Window** can be enabled with `GEMINI_ENABLE_SPEAK_TO_WINDOW=true gemini-desktop` (default shortcut: `Alt+Shift+D`).
+
+## Local Tasks
+
+Native OAuth sign-in via the system browser is supported, and the connector automatically reuses the account's credentials. Only when running in fallback mode without native sign-in do you need to go to **Settings → Tasks → Authorize Tasks** to authorize separately in the browser, then connect the folders you want Tasks to access. The connector refreshes authorization tokens automatically, and connected folders and search settings are stored per account.
+
+- **Files & commands** support directory listing, search, reading, writing, content replacement, running commands, and checking command status. `view_file` / `read_file` support multimodal attachments for images, PDFs, Office documents, and audio/video (automatically uploaded to Scotty, with automatic downsampling for oversized images), while `write_to_file` supports saving chat attachments to disk via `DownloadUri`. Supported file edits create backups before overwriting. Command sandboxing and file access scope can be configured independently in Settings; by default, file tools are restricted to connected folders.
+- **Python** runs `run_python` using `python3` from `PATH`, inheriting the local command sandbox settings.
+- **Local MCP** is built on the official MCP Go SDK (`v1.9.0`), launching or connecting to configured servers via stdio, Streamable HTTP, or Legacy SSE to discover and invoke their tools in Tasks, and passing returned images, audio, and resources to the model as multimodal attachments. Configure `mcpServers` in `${XDG_CONFIG_HOME:-~/.config}/gemini-desktop/mcp_config.json` (or enable **Use Antigravity MCP configuration** in **Settings → Tasks** to read `~/.gemini/config/mcp_config.json`). Each server entry specifies `command` (or remote `url`/`serverUrl`, optionally with `type: "sse"`), along with optional `args`, `env`, `cwd`, `headers`, and similar fields.
+- **Browser tools** are disabled by default. After enabling **Built-in browser tools (CDP)** in **Settings → Tasks**, Tasks can manage tabs, navigate, click, type, and capture page snapshots or screenshots via a local Chrome or Cromite instance. Script execution requires separately enabling **Allow Gemini to run scripts on pages**. The connector probes local ports `9222` and `9223`, or uses the endpoint configured via `GEMINI_BROWSER_CDP_URL` or `cdpUrl` in `browser.json`. Only expose local CDP to trusted browser sessions.
+
+Command isolation uses `bubblewrap`; installing it and ensuring your system supports the required namespaces is recommended. When `bubblewrap` is unavailable, the connector falls back to a controlled working directory and a stripped environment without namespace isolation.
+
+## Configuration & Logs
+
+| Path or Variable | Purpose |
+| --- | --- |
+| `${XDG_CONFIG_HOME:-~/.config}/gemini-desktop/` | Tasks authorization, sandbox, MCP, and browser config, plus app settings and session data under `electron/` |
+| `${XDG_DATA_HOME:-~/.local/share}/gemini-desktop/` | Connected folders and Tasks data |
+| `${XDG_STATE_HOME:-~/.local/state}/gemini-desktop/` | Application log `logs/gemini.log` and connector log `connector.log` |
+| `${XDG_CACHE_HOME:-~/.cache}/gemini-desktop/` | Cloud skills cache |
+| `${XDG_CONFIG_HOME:-~/.config}/gemini-desktop-flags.conf` | Extra Electron flags, one per line (`#` for comments) |
+| `GEMINI_ACCESS_TOKEN` | Provides a static OAuth access token for the local connector |
+| `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY` | Configures the gRPC proxy for the connector |
+
+## Development & Packaging
+
+```bash
+make help
+make dev DEV_ISOLATED=1
+make test
+```
+
+`make dev` prepares a development build and launches Electron, using CDP port `9224` by default. `DEV_ISOLATED=1` isolates development config, data, and logs under `.tmp/dev/home/`. `make test` checks JavaScript syntax, runs Go tests, and executes `cargo check`.
+
+- `make build-arch`, `make build-deb`, `make build-rpm`, and `make build-appimage` build their respective formats; `make build` builds all formats, outputting artifacts to `dist/`.
+- Packaging extracts `app.asar` from Google's Windows CRX3 distribution package, verifies the download, applies Linux patches, and compiles the Rust native module and Go connector. See [`PKGBUILD`](gemini-desktop-bin/PKGBUILD) for Arch build dependencies and the [release workflow](.github/workflows/release.yml) for the CI build environment for other formats.
+- The core implementation lives in [`gemini-desktop-bin/`](gemini-desktop-bin/): `prepare.cjs` and `linux-patches.json` handle build-time patching, `linux.cjs` handles Electron main-process integration, `linux-auth.cjs` handles native browser OAuth sign-in and credential management, `native*.rs` provides native desktop bindings, and `connector/` implements local Tasks.
+
+## Change History & Upstream Regression Checklist
+
+The notes below summarize the Linux porting work and feature changes since `75953f2`, serving as a reference to verify interface changes and prevent functional or security regressions when updating to newer upstream Windows / macOS releases.
+
+<details>
+<summary>Expand upstream update verification workflow and regression check matrix</summary>
+
+> Commit range covered: `75953f2..ddb9216` (53 commits)
+
+### Upstream Update Verification Workflow
+
+1. **Build & Patch Anchor Verification**
+   - After replacing the upstream bundle, verify that the expected `src/main.js` SHA256 in [`gemini-desktop-bin/prepare.cjs`](gemini-desktop-bin/prepare.cjs) and the `expectedMatches` counts for every `ast-grep` rule in [`gemini-desktop-bin/linux-patches.json`](gemini-desktop-bin/linux-patches.json) still match exactly.
+   - Run `make test` to verify JS syntax (`prepare.cjs`, `linux.cjs`, `linux-auth.cjs`), Go connector unit tests (`go test ./...`), and the Rust native module (`cargo check --locked`).
+   - Run `DEV_PREPARE_ONLY=1 make dev` to complete CRX3 extraction, patch application, and N-API module compilation/load verification (confirming `gemini_native.node` `ping()` returns `gemini-native-linux`).
+2. **Protocol & Upstream Diff Inspection**
+   - Compare against the new Windows / macOS artifacts to verify `ClientCapability` IDs (core `379/451/467/453/491/506/524`, toggleable `471/497/503/559/567/569/570`), `GeminiNotifyService` gRPC paths, and protobuf message fields.
+   - Verify upstream OAuth Client ID, Scopes, `scopedCredentialExchange` logic, and `argoLib` export contracts, as well as DOM selectors for the main window, top bar, and Settings page, plus `_locales/*/messages.json` localization keys.
+3. **Isolated Runtime & Multi-Format Packaging Regression**
+   - Run `DEV_ISOLATED=1 make dev` (config and state isolated under `.tmp/dev/home/`, default CDP port `9224`) and verify every item in the checklist below.
+   - Separately verify that `make build-arch`, `make build-deb`, `make build-rpm`, and `make build-appimage` build, install, and launch cleanly.
+
+### Feature Changes & Regression Check Matrix
+
+#### 1. Upstream `1.24.6` Port & Repository Restructuring
+
+- **Commits**: `a654d12`, `718ce7d`, `8b13a1b`, `57615b8`, `f4dd74d`, `8299672`, `849e0e4`, `a9196df`, `4aff1c3`, `a1bbb35`, `e477cfd`, `222ee45`, `8be80af`
+- **Key changes**:
+  - Migrated from the legacy `1.21.1` directory layout (`linux-desktop/`, `agy-gemini/`, `packaging/`) to the unified [`gemini-desktop-bin/`](gemini-desktop-bin/) architecture based on Windows Teamfood `1.24.6` (`prepare.cjs` + `linux-patches.json` + `linux.cjs` + `native*.rs` + Go `connector/`).
+  - Removed connector source symlinks, switched `PKGBUILD` source to the GitHub `gemini-desktop-linux` repository, trimmed tracked directories, and updated documentation.
+- **Regression checks**:
+  - `prepare.cjs` strictly matches and applies all `ast-grep` patches without match drift or missed replacements.
+  - `gemini_native.node` loads cleanly under both system `electron44` and bundled Electron.
+  - Upstream built-in auto-updates (check, install, timer, notifications, and staged updates via `linux-check-updates` and related rules) remain disabled without error dialogs.
+
+#### 2. Window Frame, Top Bar Layout, Shortcuts, Window Persistence & Localization
+
+- **Commits**: `a654d12`, `718ce7d`, `20eace9`, `66e7419`, `8bf691e`, `97cd068`, `32124b2`, `561e9f3`, `0718db6`
+- **Key changes**:
+  - Enabled native Linux window frames (`linux-native-window-frame`), disabled Windows titlebar overlay updates (`linux-disable-titlebar-overlay-update`), and raised the `BaseWindow` max listeners limit (`linux-basewindow-max-listeners`).
+  - Fixed coordinate overlap between the top bar and the main view / back bar / sign-in page, trimming top bar height and layout under native frames (`linux-topbar-*`, `linux-mainview-bounds-layout`, `linux-backbar-bounds-layout`, `linux-signin-bounds-layout`, `97cd068`); subsequently removed the custom top bar, enabled auto-hiding the native menu bar, and injected a `Desktop settings` item into the Preferences menu (`32124b2`).
+  - Wayland global shortcuts, full-screen sharing & Mini Chat fixes (`561e9f3`, `0718db6`): enabled `GlobalShortcutsPortalPreferredTrigger` in `linux.cjs` for GNOME Wayland registration; skipped `bounds`-based full-screen shortcut suppression under Wayland sessions to prevent tiling WMs from swallowing shortcuts and avoid synchronous AT-SPI stalls; added `--toggle` (`linux-second-instance-toggle` + `toggleMainWindow`); added Wayland full-screen sharing and window capture fallbacks; fixed Mini Chat UI freeze upon reopening.
+  - Persisted and restored main window and Mini Chat bounds across move, resize, hide-to-tray, show, and multi-monitor work-area clamping (`8bf691e`).
+  - Added `en`/`zh_CN`/`zh_TW`/`ja`/`ko` localized strings for Linux custom Tasks, command sandbox, full filesystem access, CDP browser tools, script execution, and Antigravity MCP settings, patched into `_locales/*/messages.json` (`20eace9`, `66e7419`).
+- **Regression checks**:
+  - Main window and Mini Chat accurately restore size and position within current display work areas after move/resize, hide-to-tray + restore, and full restart; reopening Mini Chat repeatedly does not freeze.
+  - No leftover Windows pseudo window-control buttons in the top bar; top web controls, back bar, and sign-in view are unobstructed.
+  - Global shortcuts, screen/window sharing, and `gemini-desktop --toggle` work properly across Wayland desktops (KDE / GNOME / tiling WMs).
+  - Settings page layout does not clip or overlap in narrow windows (`linux-narrow-settings-layout`); switching between `en`, `zh_CN`, `zh_TW`, `ja`, and `ko` shows no missing keys or unintended English fallbacks.
+
+#### 3. XDG Directory Compliance & Unified Electron `userData`
+
+- **Commits**: `fa0b0b4`
+- **Key changes**:
+  - Consolidated configuration and Electron `userData` into `${XDG_CONFIG_HOME:-~/.config}/gemini-desktop/` (with Electron data under `electron/` and automatic migration from legacy `~/.config/Gemini`).
+  - Placed connected folders and task data under `XDG_DATA_HOME/gemini-desktop`, application and connector logs under `XDG_STATE_HOME/gemini-desktop`, and cloud skill caches under `XDG_CACHE_HOME/gemini-desktop`.
+  - Aligned [`gemini-desktop-bin/gemini-desktop`](gemini-desktop-bin/gemini-desktop) wrapper script and `DEV_ISOLATED=1` environment variables in `scripts/build.sh`.
+- **Regression checks**:
+  - `DEV_ISOLATED=1 make dev` stays strictly isolated under `.tmp/dev/home/` without reading or writing the host's real `~/.config/gemini-desktop` or other XDG directories.
+  - Production runs write `logs/gemini.log`, `connector.log`, `mcp_config.json`, and `electron/` session/config files under standard XDG paths, and migrate login state and connected folders cleanly from legacy directories.
+
+#### 4. Native Browser OAuth Sign-In (`argoLib`) & Connector Auth Integration
+
+- **Commits**: `7cb0da7`, `0186538`, `a7fc8f1`, `1dbed7a`
+- **Key changes**:
+  - Added [`gemini-desktop-bin/linux-auth.cjs`](gemini-desktop-bin/linux-auth.cjs) to emulate upstream's `argoLib` native auth module, implementing system browser OAuth callbacks and `scopedCredentialExchange` (paired with `linux-native-addon-argolib` and `linux-enable-native-signin-*` patches).
+  - When native sign-in is active, the connector automatically reuses the signed-in account's OAuth credentials (`linux-connector-auth-init`/`signout`/`pick-auto-auth`) and hides the redundant standalone Tasks authorization row in Settings (`1dbed7a`).
+  - Preserved the manual Tasks authorization entry in fallback mode and automatic migration of folders connected prior to authorization (`7cb0da7`).
+  - Implemented proactive OAuth token refresh before expiration and on-demand refresh upon unauthorized responses, along with synchronized sign-out cleanup (`0186538`).
+- **Regression checks**:
+  - Initial sign-in opens the system browser for OAuth, establishes the application session, and persists across restarts.
+  - When native sign-in is active, the redundant standalone Tasks authorization row is hidden in Settings, and local Tasks start the connector using the same account token.
+  - Switching or signing out clears both the session and connector credentials with no account crossover or leftover permissions; expired tokens or 401 responses refresh automatically without breaking device registration or the Notify stream.
+  - Re-verify `argoLib` exported status enums/method signatures and OAuth scopes on every upstream update.
+
+#### 5. Local Tasks Connector Core, gRPC Transport & P0 Security Hardening
+
+- **Commits**: `718ce7d`, `7cb0da7`, `3d7c7e4`, `57615b8`, `cdd2db0`, `97de29e`, `782cbaa`, `561e9f3`, `8b50245`
+- **Key changes**:
+  - Implemented on-demand launching of the Go connector ([`gemini-desktop-bin/connector/`](gemini-desktop-bin/connector/)), Unix Socket IPC, and platform adaptation patches (`linux-connector-*`); hardened UDS shutdown and proactively notified the folder UI on initial connect (`8b50245`).
+  - Fixed the `GeminiNotifyService` gRPC service path and added `HTTPS_PROXY`/`HTTP_PROXY`/`NO_PROXY` proxy support and standalone `connector.log` output (`3d7c7e4`).
+  - Implemented P0 security hardening (`cdd2db0`, `782cbaa`): `bubblewrap` command sandbox namespace isolation with controlled fallback when `bwrap` is unavailable, symlink-escape-safe file reads/writes (`safeopen.go` / `view_file`), automatic pre-edit backups with retention pruning, `connector.log` rotation (`logrotate.go`), runtime health monitoring and environment recovery (`monitor.go`), and zombie child-process reaping.
+  - Added Settings toggles for command sandboxing and full filesystem access (switching between restricted connected folders and reporting `CapabilityFullFSAccess = 497`, `97de29e`, `85f9308`), plus hot-reloading of sandbox policies and real-time capability sync (`SET_SANDBOX_POLICY` forwarding `browser_tools`/`browser_script_tools`, `561e9f3`).
+- **Regression checks**:
+  - Enabling local Tasks launches the connector on demand; `RegisterDevice`, heartbeats, and bidirectional streams work behind proxies, and `connector.log` rotates at expected size thresholds.
+  - With restricted file access enabled, `list_dir`, `view_file`, `write_to_file`, `replace_file_content`, `multi_replace_file_content`, `find_by_name`, `grep_search`, `find_folders`, and `connect_folders` all reject out-of-bounds paths and symlink escapes; enabling full filesystem access reports capability `497`.
+  - Pre-edit backups are created before overwriting/replacing files; command tools (`run_command`, `command_status`, `send_command_input`) obey sandbox policy and leave no zombie processes after completion or timeout.
+
+#### 6. Connector Extended Tools: Local MCP, `run_python`, CDP Browser Tools, Cloud Skills & Multimodal Attachments
+
+- **Commits**: `57615b8`, `85f9308`, `1a53316`, `d1d44f5`, `9a8c430`, `def81f0`, `b3084fc`, `ddb9216`
+- **Key changes**:
+  - **Local MCP** (`57615b8`, `85f9308`, `def81f0`, `ddb9216`): supports `list_mcp` / `list_mcp_servers` aliases and `execute_mcp`; migrated to the official `github.com/modelcontextprotocol/go-sdk v1.9.0` (supporting stdio, Streamable HTTP, and automatic Legacy SSE fallback, uploading returned images/audio/resources via Scotty as `FunctionResponse.Attachments`); added a Settings toggle to read Antigravity's `~/.gemini/config/mcp_config.json`.
+  - **Chat & tool multimodal attachments** (`ddb9216`): completed `UserQueryAttachment` / `AttachmentBlob` / `FileRawContents` protos; `view_file` / `read_file` support uploading images, PDFs, Office documents, and audio/video via Scotty (images > 4 MiB or > 4096px are automatically downsampled to JPEG); `write_to_file` supports downloading chat attachments to disk via `DownloadUri` (`https://contribution*.usercontent.google.com`).
+  - **Python tool** (`1a53316`): implemented `run_python` and reported capability `471`, reusing `python3` and command sandbox settings.
+  - **CDP browser tools** (`d1d44f5`, `9a8c430`): implemented 13 browser automation tools (`browser_list_pages`, `browser_new_page`, `browser_select_page`, `browser_navigate`, `browser_snapshot`, `browser_find`, `browser_scroll`, `browser_click`, `browser_fill`, `browser_fill_form`, `browser_wait_for`, `browser_handle_dialog`, `browser_evaluate_script`) corresponding to capabilities `569`/`570`; disabled by default, with Settings toggles for browser tools and script execution, probing local ports `9222`/`9223` or reading `GEMINI_BROWSER_CDP_URL` / `browser.json`.
+  - **Cloud skills** (`b3084fc`): implemented `install_cloud_skill` and `package_and_upload_skill` (core capability `524`), caching skills in `${XDG_CACHE_HOME:-~/.cache}/gemini-desktop/` and mounting them read-only or on demand into the command/Python sandbox.
+- **Regression checks**:
+  - stdio, Streamable HTTP, and Legacy SSE MCP servers enumerate and execute tools when configured or when the Antigravity toggle is on, and multimodal tool outputs reach the model as attachments.
+  - `view_file` / `read_file` upload and attach images (including oversized image downsampling), PDFs, and Office documents without regressing plain text or non-multimodal binaries; `write_to_file` downloads chat attachments from valid `DownloadUri` URLs and rejects invalid domains/schemes.
+  - `run_python` executes properly and respects the active command sandbox setting.
+  - Browser tools remain disabled by default without reporting `569`/`570`; enabling the main toggle reports `569` while blocking `browser_evaluate_script`; enabling the script sub-toggle reports `570` and supports full page actions via Chrome (`9222`) or Cromite (`9223`).
+  - Cloud skill installation and packaging/upload work end-to-end, and installed skill directories are readable inside the command/Python sandbox.
+
+#### 7. Development Debugging, Multi-Distro Packaging & CI/CD Releases
+
+- **Commits**: `2f1b6a7`, `1239243`, `0d0f429`, `782cbaa`, `b3f959f`, `6c85a07`, `979d808`, `859a47c`, `fa6e7ef`, `afe83a5`, `fb0b83b`, `7db17b3`, `f2777ea`, `d0d6d5a`, `ddb9216`
+- **Key changes**:
+  - Added [`Makefile`](Makefile), [`scripts/build.sh`](scripts/build.sh), [`scripts/release.sh`](scripts/release.sh), and [`.github/workflows/release.yml`](.github/workflows/release.yml) to unify testing, local dev debugging, multi-distro packaging (`.pkg.tar.zst`, `.deb`, `.rpm`, `.AppImage`), and AUR / GitHub Release publishing (iterated from `1.24.6-2` through `v1.24.6-8` and subsequent releases); `PKGBUILD`, `scripts/aur.sh`, and `scripts/build.sh` support pre-fetching Go modules into `GOMODCACHE` for offline packaging test compatibility (`ddb9216`).
+  - Automated CI publishing for all three AUR packages (`gemini-desktop-linux`, `-bin`, `-git`) with unofficial notices in package descriptions (`fb0b83b`, `7db17b3`), and ignored `makepkg` build artifacts under `gemini-desktop-bin` in `.gitignore` (`f2777ea`).
+  - Updated `make dev` to invoke the real `/usr/lib/electron44/electron` binary directly, bypassing the Arch wrapper that strips debug flags (`1239243`).
+  - Installed Arch `PKGBUILD` build dependencies and disabled debug split packages in the CI workflow (`0d0f429`), and enabled container `--init` reaping to prevent test hangs from orphaned/zombie grandchild processes (`782cbaa`).
+- **Regression checks**:
+  - `make test` passes completely in both local and containerized environments.
+  - `make dev` launches with `--remote-debugging-port=9224` ready for CDP debugging connections.
+  - `make bump PKGVER=... CRX_URL=...` cleanly updates `PKGBUILD` and `.SRCINFO` for upstream upgrades and builds all 4 distribution package formats.
+
+</details>
+
+### Commit Index
+
+<details>
+<summary>Expand full commit log (chronological)</summary>
+
+> Commit range: `75953f2..ddb9216` (53 commits)
+
+| Commit | Date | Area | Summary |
+| --- | --- | --- | --- |
+| `a654d12` | 2026-11-28 | Desktop Layout / Protocol / AppImage | Add self-contained AppImage packaging, fix Linux top bar overlap, and align notify protos |
+| `718ce7d` | 2026-12-01 | 1.24.6 Port | Port `gemini-desktop-bin` from Windows Teamfood `1.24.6` with connector integration and titlebar fixes |
+| `7cb0da7` | 2026-12-02 | Connector / Tasks Auth | Launch connector on demand, add Tasks auth UI in Settings, and migrate pre-auth connected folders |
+| `3d7c7e4` | 2026-12-02 | Connector / gRPC | Fix `GeminiNotifyService` gRPC path, add proxy env var support and `connector.log` |
+| `a1bbb35` | 2026-12-02 | Docs | Document Windows `1.24.6` Arch Linux port and end-to-end verification results |
+| `8b13a1b` | 2026-12-02 | Maintenance | Clean up code |
+| `4aff1c3` | 2026-12-02 | Docs | Add root `README.md` |
+| `57615b8` | 2026-12-02 | Connector / MCP | Remove connector source symlink and support `list_mcp` tool name alias |
+| `f4dd74d` | 2026-12-02 | Packaging | Point `PKGBUILD` source to GitHub `gemini-desktop-linux` |
+| `cdd2db0` | 2026-12-02 | Connector Security | P0 hardening: `bwrap` isolation, safe `view_file` open, log rotation, monitoring, and env recovery |
+| `b3f959f` | 2026-12-02 | Release | Bump version to `1.24.6-2` (with P0 connector hardening) |
+| `97de29e` | 2026-12-02 | Tasks Settings | Add user-configurable command sandbox and file tool access scope toggles |
+| `6c85a07` | 2026-12-02 | Release | Bump version to `1.24.6-3` (with sandbox toggles) |
+| `e477cfd` | 2026-12-02 | Docs | Add `gemini-desktop-linux` AUR publishing guide |
+| `8299672` | 2026-12-02 | Maintenance | Untrack `agy-gemini` directory |
+| `20eace9` | 2026-12-02 | Localization | Add multi-language localization strings for Linux custom Tasks settings |
+| `979d808` | 2026-12-02 | Release | Bump version to `1.24.6-4` (with localized settings strings) |
+| `849e0e4` | 2026-12-02 | Maintenance | Untrack `docs` directory |
+| `a9196df` | 2026-12-02 | Maintenance | Remove redundant legacy `gemini-desktop-bin/README.md` |
+| `85f9308` | 2026-12-02 | Connector / MCP / FS | Add local stdio MCP bridge and align full filesystem capability `497` |
+| `2f1b6a7` | 2026-12-02 | Build / CI | Add `Makefile`, multi-distro packaging scripts, and GitHub Release workflow |
+| `1a53316` | 2026-12-02 | Connector / Python | Implement `run_python` tool and capability `471` |
+| `1239243` | 2026-12-02 | Dev Script | Bypass Arch `electron44` wrapper so `make dev` debug flags take effect |
+| `0186538` | 2026-12-02 | Connector / Auth | Implement proactive and on-demand automatic refresh for expired OAuth tokens |
+| `859a47c` | 2026-12-02 | Release | Bump release to `v1.24.6-5` |
+| `d1d44f5` | 2026-12-02 | Connector / Browser | Implement 13 CDP browser tools and capabilities `569`/`570` |
+| `9a8c430` | 2026-12-02 | Tasks Settings | Add default-off CDP browser tools toggle and script execution sub-toggle in Settings |
+| `222ee45` | 2026-12-02 | Docs | Update Linux desktop features and multi-distro installation instructions |
+| `8be80af` | 2026-12-02 | Docs | Add documentation for Tasks browser control settings |
+| `def81f0` | 2026-12-02 | Connector / MCP | Add Antigravity MCP config toggle and Streamable HTTP transport support |
+| `0d0f429` | 2026-12-02 | CI | Install `PKGBUILD` dependencies and disable debug split package in `build-arch` |
+| `66e7419` | 2026-12-02 | Localization | Export browser tool settings message keys for multi-language localization |
+| `782cbaa` | 2026-12-02 | CI / Tests | Enable container init reaper and handle zombie grandchild processes in tests |
+| `8bf691e` | 2026-12-02 | Desktop Window | Persist and restore main window and Mini Chat bounds on move/resize and show |
+| `fa6e7ef` | 2026-12-02 | Release | Bump release to `v1.24.6-6` |
+| `b3084fc` | 2026-12-02 | Connector / Skills | Implement `install_cloud_skill` and `package_and_upload_skill` (capability `524`) |
+| `fa0b0b4` | 2026-12-02 | XDG Config Unification | Consolidate config and Electron `userData` under XDG `gemini-desktop` directories |
+| `a7fc8f1` | 2026-12-02 | Native Sign-In | Add `linux-auth.cjs` implementing native browser OAuth sign-in (`argoLib`) |
+| `1dbed7a` | 2026-12-02 | Settings UI | Hide redundant standalone Tasks authorization row when native sign-in is active |
+| `97cd068` | 2026-12-02 | Top Bar Styling | Streamline top bar styling and layout under native window frames |
+| `7ff3ae8` | 2026-12-02 | Docs | Compile change history and upstream regression checklist since `75953f2` |
+| `32124b2` | 2026-12-02 | Desktop Layout / Menu | Remove custom top bar, auto-hide native menu bar, and add Desktop settings item in Preferences menu |
+| `afe83a5` | 2026-12-02 | Release | Bump release to `v1.24.6-7` |
+| `fb0b83b` | 2026-12-02 | CI / AUR | Automate publishing of source, bin, and git AUR packages |
+| `7db17b3` | 2026-12-02 | AUR | Mark package descriptions as unofficial |
+| `f2777ea` | 2026-12-02 | Maintenance | Ignore `makepkg` build artifacts under `gemini-desktop-bin` in `.gitignore` |
+| `561e9f3` | 2026-12-02 | Tasks / Wayland Shortcuts | Hot-reload sandbox policy and sync capabilities; fix Wayland global shortcuts (`GlobalShortcutsPortalPreferredTrigger`, skip `bounds` full-screen suppression on Wayland) and add `--toggle` |
+| `d0d6d5a` | 2026-12-02 | Release | Bump release to `v1.24.6-8` |
+| `b9f7e16` | 2026-12-02 | Docs | Document Wayland shortcut fixes and collapse change history section |
+| `5c453ce` | 2026-12-02 | Docs | Add commit range marker inside collapsed sections |
+| `8b50245` | 2026-12-02 | Connector / IPC | Harden UDS shutdown flow and notify folder UI on initial connect |
+| `0718db6` | 2026-12-02 | Wayland / Mini Chat | Support Wayland full-screen sharing and fix Mini Chat UI freeze on reopen |
+| `ddb9216` | 2026-12-02 | Connector / MCP / Attachments | Migrate MCP client to official Go SDK v1.9.0 and support full chat/tool attachments |
+
+</details>
+
+## License
+
+The Linux integration code in this repository is licensed under the [MIT License](gemini-desktop-bin/LICENSE). The Google Gemini desktop application and its assets are provided by Google; see the [Upstream Software Notice](gemini-desktop-bin/UPSTREAM-NOTICE) and the [Google Terms of Service](https://policies.google.com/terms).

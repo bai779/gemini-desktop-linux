@@ -1,5 +1,7 @@
 # Gemini Desktop for Linux
 
+中文 | [English](README.en.md)
+
 Google Gemini 桌面客户端的非官方 Linux 移植，面向 `x86_64`。项目以 Windows Teamfood `1.24.6` 为上游，通过 Electron 运行官方应用资源，并用 Rust 原生模块和 Go 连接器实现 Linux 桌面集成与本地 Tasks。
 
 ## 安装
