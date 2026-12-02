@@ -34,9 +34,9 @@ yay -S gemini-desktop-linux-git   # 开发版（跟踪最新 main 分支）
 
 当前已支持通过系统浏览器完成原生 OAuth 登录，连接器会自动复用该账号凭证；仅在未启用原生登录回退模式时，才需进入 **设置 → Tasks → 授权 Tasks** 在浏览器里完成单独授权，随后连接要交给任务访问的文件夹。连接器可自动刷新授权令牌，连接目录和搜索设置按账号保存。
 
-- **文件与命令**支持目录浏览、查找、读写、内容替换、运行命令及查看命令状态。受支持的文件编辑会在写入前备份原文件。设置中可分别控制命令沙箱和文件访问范围，默认限制文件工具访问已连接目录。
+- **文件与命令**支持目录浏览、查找、读写、内容替换、运行命令及查看命令状态；`view_file` / `read_file` 支持图片、PDF、Office 文档和音视频多模态附件（自动上传 Scotty 并在图片超限时自动降采样），`write_to_file` 支持通过 `DownloadUri` 下载聊天附件落盘。受支持的文件编辑会在写入前备份原文件。设置中可分别控制命令沙箱和文件访问范围，默认限制文件工具访问已连接目录。
 - **Python** 使用 PATH 中的 `python3` 执行 `run_python`，沿用本地命令的沙箱设置。
-- **本地 MCP** 通过 stdio 或 Streamable HTTP 启动或连接已配置的服务，并在 Tasks 中发现和调用它们的工具。在 `${XDG_CONFIG_HOME:-~/.config}/gemini-desktop/mcp_config.json` 中配置 `mcpServers`（也可在 **设置 → Tasks** 中开启接入 Antigravity `~/.gemini/config/mcp_config.json`）。每个服务填写 `command`（或远程 `url`/`serverUrl`），可选填写 `args`、`env`、`cwd`、`headers` 等。
+- **本地 MCP** 基于官方 MCP Go SDK（`v1.9.0`），通过 stdio、Streamable HTTP 或 Legacy SSE 启动或连接已配置的服务，在 Tasks 中发现和调用它们的工具，并将工具返回的图片、音频和资源作为多模态附件传给模型。在 `${XDG_CONFIG_HOME:-~/.config}/gemini-desktop/mcp_config.json` 中配置 `mcpServers`（也可在 **设置 → Tasks** 中开启接入 Antigravity `~/.gemini/config/mcp_config.json`）。每个服务填写 `command`（或远程 `url`/`serverUrl`，可选 `type: "sse"`），可选填写 `args`、`env`、`cwd`、`headers` 等。
 - **浏览器工具**默认关闭。在 **设置 → Tasks** 中打开 **内置浏览器工具（CDP）** 后，Tasks 可通过本机 Chrome 或 Cromite 操作标签页、导航、点击、输入、获取页面快照和截图。脚本执行需另行打开 **允许 Gemini 在页面上运行脚本**。连接器会探测本机 `9222` 和 `9223` 端口，也可通过 `GEMINI_BROWSER_CDP_URL` 或 `browser.json` 中的 `cdpUrl` 指定端点。仅对可信的浏览器会话开放本机 CDP。
 
 命令隔离使用 `bubblewrap`，建议安装并确保系统支持所需的命名空间。`bubblewrap` 不可用时，连接器会回退到受控工作目录和精简环境变量，此时缺少命名空间隔离。
@@ -74,7 +74,7 @@ make test
 <details>
 <summary>展开上游版本跟进验证流程与功能改动检查矩阵</summary>
 
-> 覆盖提交范围：`75953f2..d0d6d5a`（共 48 个提交）
+> 覆盖提交范围：`75953f2..ddb9216`（共 53 个提交）
 
 ### 上游版本跟进验证流程
 
@@ -104,17 +104,17 @@ make test
 
 #### 2. 桌面窗口框架、顶栏布局、快捷键、窗口记忆与多语言本地化
 
-- **涉及提交**：`a654d12`、`718ce7d`、`20eace9`、`66e7419`、`8bf691e`、`97cd068`、`32124b2`、`561e9f3`
+- **涉及提交**：`a654d12`、`718ce7d`、`20eace9`、`66e7419`、`8bf691e`、`97cd068`、`32124b2`、`561e9f3`、`0718db6`
 - **主要改动**：
   - 启用 Linux 原生窗口边框（`linux-native-window-frame`）并禁用 Windows titlebar overlay 更新（`linux-disable-titlebar-overlay-update`），提高 `BaseWindow` max listeners 上限（`linux-basewindow-max-listeners`）。
   - 修复顶栏与主视图/返回栏/登录页坐标重叠，并在原生边框下精简顶栏高度与布局（`linux-topbar-*`、`linux-mainview-bounds-layout`、`linux-backbar-bounds-layout`、`linux-signin-bounds-layout`、`97cd068`）；随后移除自定义顶栏、启用自动隐藏原生菜单，并在 Preferences 菜单注入“桌面版设置”入口（`32124b2`）。
-  - Wayland 全局快捷键修复与 `--toggle` 支持（`561e9f3`）：在 `linux.cjs` 追加启用 `GlobalShortcutsPortalPreferredTrigger` 以支持 GNOME Wayland 注册；在 Wayland 会话下跳过基于窗口 `bounds` 的全屏快捷键抑制，避免平铺 WM 误吞快捷键与 AT-SPI 同步阻塞；在 `second-instance` 中新增 `--toggle`（`linux-second-instance-toggle` + `toggleMainWindow`），供不支持 `GlobalShortcuts` Portal 的平铺 WM 通过合成器命令切换主窗口显隐。
+  - Wayland 全局快捷键、全屏共享与 Mini Chat 修复（`561e9f3`、`0718db6`）：在 `linux.cjs` 追加启用 `GlobalShortcutsPortalPreferredTrigger` 以支持 GNOME Wayland 注册；在 Wayland 会话下跳过基于窗口 `bounds` 的全屏快捷键抑制，避免平铺 WM 误吞快捷键与 AT-SPI 同步阻塞；新增 `--toggle`（`linux-second-instance-toggle` + `toggleMainWindow`）；支持 Wayland 全屏共享与窗口捕获回退，并修复 Mini Chat 重开时的界面卡死问题。
   - 持久化并恢复主窗口与 Mini Chat 位置与尺寸，覆盖 move、resize、hide 到托盘、show 与多显示器工作区越界校正（`8bf691e`）。
   - 为 Linux 自定义 Tasks、命令沙箱、全文件系统访问、CDP 浏览器工具、脚本执行与 Antigravity MCP 设置项补充 `en`/`zh_CN`/`zh_TW`/`ja`/`ko` 本地化消息并同步覆盖 `_locales/*/messages.json` 文案（`20eace9`、`66e7419`）。
 - **回归验证项**：
-  - 主窗口与 Mini Chat 拖动/缩放、关闭到托盘再唤起、完整重启后尺寸与位置准确恢复且不超出当前屏幕工作区。
+  - 主窗口与 Mini Chat 拖动/缩放、关闭到托盘再唤起、完整重启后尺寸与位置准确恢复且不超出当前屏幕工作区；Mini Chat 多次关闭重开不卡死。
   - 顶栏无 Windows 伪窗口控制按钮残留，不遮挡网页顶部控件、返回条或登录视图。
-  - Wayland 桌面（KDE / GNOME / 平铺 WM）下全局快捷键正常生效且平铺窗口占满屏幕时不被误吞；运行 `gemini-desktop --toggle` 可正常切换主窗口显示与隐藏。
+  - Wayland 桌面（KDE / GNOME / 平铺 WM）下全局快捷键、屏幕/窗口共享及 `gemini-desktop --toggle` 均正常生效。
   - 窄窗口下设置页布局无截断重叠（`linux-narrow-settings-layout`）；切换中/英/日/韩等语言时设置页面无缺失键或英文硬编码回退异常。
 
 #### 3. XDG 目录规范与 Electron `userData` 统一
@@ -144,9 +144,9 @@ make test
 
 #### 5. 本地 Tasks 连接器核心、gRPC 通信与 P0 安全加固
 
-- **涉及提交**：`718ce7d`、`7cb0da7`、`3d7c7e4`、`57615b8`、`cdd2db0`、`97de29e`、`782cbaa`、`561e9f3`
+- **涉及提交**：`718ce7d`、`7cb0da7`、`3d7c7e4`、`57615b8`、`cdd2db0`、`97de29e`、`782cbaa`、`561e9f3`、`8b50245`
 - **主要改动**：
-  - 实现 Go 连接器（[`gemini-desktop-bin/connector/`](gemini-desktop-bin/connector/)）按需拉起、Unix Socket IPC 通信及平台适配补丁（`linux-connector-*`）。
+  - 实现 Go 连接器（[`gemini-desktop-bin/connector/`](gemini-desktop-bin/connector/)）按需拉起、Unix Socket IPC 通信及平台适配补丁（`linux-connector-*`），并加固 UDS 关闭流程及首次连接时主动通知目录 UI 同步状态（`8b50245`）。
   - 修正 `GeminiNotifyService` gRPC 服务路径，支持 `HTTPS_PROXY`/`HTTP_PROXY`/`NO_PROXY` 代理环境变量及独立 `connector.log` 输出（`3d7c7e4`）。
   - 实施 P0 安全加固（`cdd2db0`、`782cbaa`）：`bubblewrap` 命令沙箱命名空间隔离与无 `bwrap` 环境受控降级、防符号链接逃逸的安全文件读写（`safeopen.go` / `view_file`）、文件修改前自动备份与保留清理、`connector.log` 轮转（`logrotate.go`）、运行态健康监控与环境恢复（`monitor.go`）以及僵尸子进程回收。
   - 在设置页提供命令沙箱开关及文件工具全文件系统访问开关（切换受限已连接目录 vs 上报 `CapabilityFullFSAccess = 497`，`97de29e`、`85f9308`），并支持沙箱策略热重载与能力位实时同步（`SET_SANDBOX_POLICY` 透传 `browser_tools`/`browser_script_tools`，`561e9f3`）。
@@ -155,25 +155,27 @@ make test
   - 文件访问受限状态下，`list_dir`、`view_file`、`write_to_file`、`replace_file_content`、`multi_replace_file_content`、`find_by_name`、`grep_search`、`find_folders`、`connect_folders` 均拒绝越界路径与 symlink 逃逸；开启全文件系统开关后注册上报 capability `497`。
   - 文件覆写/替换前正确生成备份；命令工具（`run_command`、`command_status`、`send_command_input`）遵守沙箱策略且命令结束或超时后无僵尸进程残留。
 
-#### 6. 连接器扩展工具：本地 MCP、`run_python`、CDP 浏览器工具与云端技能
+#### 6. 连接器扩展工具：本地 MCP、`run_python`、CDP 浏览器工具、云端技能与多模态附件
 
-- **涉及提交**：`57615b8`、`85f9308`、`1a53316`、`d1d44f5`、`9a8c430`、`def81f0`、`b3084fc`
+- **涉及提交**：`57615b8`、`85f9308`、`1a53316`、`d1d44f5`、`9a8c430`、`def81f0`、`b3084fc`、`ddb9216`
 - **主要改动**：
-  - **本地 MCP**（`57615b8`、`85f9308`、`def81f0`）：支持 `list_mcp` / `list_mcp_servers` 别名与 `execute_mcp`，兼容 stdio 与 Streamable HTTP 传输，并在设置页提供接入 Antigravity `~/.gemini/config/mcp_config.json` 开关。
+  - **本地 MCP**（`57615b8`、`85f9308`、`def81f0`、`ddb9216`）：支持 `list_mcp` / `list_mcp_servers` 别名与 `execute_mcp`，已迁移至官方 `github.com/modelcontextprotocol/go-sdk v1.9.0`（支持 stdio、Streamable HTTP 与 Legacy SSE 自动回退，并将工具返回的图片/音频/资源经 Scotty 上传为 `FunctionResponse.Attachments`），并在设置页提供接入 Antigravity `~/.gemini/config/mcp_config.json` 开关。
+  - **聊天与工具多模态附件**（`ddb9216`）：补齐 `UserQueryAttachment` / `AttachmentBlob` / `FileRawContents` proto；`view_file` / `read_file` 支持图片、PDF、Office 与音视频上传 Scotty（> 4 MiB 或 > 4096px 图片自动降采样为 JPEG）；`write_to_file` 支持通过 `DownloadUri`（`https://contribution*.usercontent.google.com`）下载聊天附件落盘。
   - **Python 工具**（`1a53316`）：实现 `run_python` 工具并上报 capability `471`，复用 `python3` 与命令沙箱配置。
   - **CDP 浏览器工具**（`d1d44f5`、`9a8c430`）：实现 13 个浏览器控制工具（`browser_list_pages`、`browser_new_page`、`browser_select_page`、`browser_navigate`、`browser_snapshot`、`browser_find`、`browser_scroll`、`browser_click`、`browser_fill`、`browser_fill_form`、`browser_wait_for`、`browser_handle_dialog`、`browser_evaluate_script`）并对应 capabilities `569`/`570`；默认关闭，设置页提供总开关与脚本执行子开关，探测本机 `9222`/`9223` 或读取 `GEMINI_BROWSER_CDP_URL` / `browser.json`。
   - **云端技能**（`b3084fc`）：实现 `install_cloud_skill` 与 `package_and_upload_skill`（对应核心 capability `524`），技能缓存于 `${XDG_CACHE_HOME:-~/.cache}/gemini-desktop/` 并向命令/Python 沙箱只读或按需挂载。
 - **回归验证项**：
-  - stdio 与 Streamable HTTP MCP 服务在开启对应配置或 Antigravity 开关后可正常列举并执行工具。
+  - stdio、Streamable HTTP 与 Legacy SSE MCP 服务在开启对应配置或 Antigravity 开关后可正常列举并执行工具，多模态工具输出可正常作为附件传给模型。
+  - `view_file` / `read_file` 对图片（含大图降采样）、PDF、Office 文档可正常上传并返回附件，普通文本与非多模态二进制不回归；`write_to_file` 可通过合法 `DownloadUri` 下载聊天附件并拒绝非法域名/协议。
   - `run_python` 正常执行且受当前命令沙箱开关约束。
   - 浏览器工具默认不开启且不上报 `569`/`570`；仅打开总开关时上报 `569` 且拦截 `browser_evaluate_script`；开启脚本子开关后上报 `570`，通过 Chrome（`9222`）或 Cromite（`9223`）可完整执行页面操作。
   - 云端技能安装与打包上传链路正常，且安装后的技能目录在沙箱内可被命令/Python 正常读取。
 
 #### 7. 开发调试、多发行版打包与 CI/CD 发布
 
-- **涉及提交**：`2f1b6a7`、`1239243`、`0d0f429`、`782cbaa`、`b3f959f`、`6c85a07`、`979d808`、`859a47c`、`fa6e7ef`、`afe83a5`、`fb0b83b`、`7db17b3`、`f2777ea`、`d0d6d5a`
+- **涉及提交**：`2f1b6a7`、`1239243`、`0d0f429`、`782cbaa`、`b3f959f`、`6c85a07`、`979d808`、`859a47c`、`fa6e7ef`、`afe83a5`、`fb0b83b`、`7db17b3`、`f2777ea`、`d0d6d5a`、`ddb9216`
 - **主要改动**：
-  - 新增 [`Makefile`](Makefile)、[`scripts/build.sh`](scripts/build.sh)、[`scripts/release.sh`](scripts/release.sh) 与 [`.github/workflows/release.yml`](.github/workflows/release.yml)，统一管理测试、开发调试、多发行版打包（`.pkg.tar.zst`、`.deb`、`.rpm`、`.AppImage`）以及 AUR / GitHub Release 发布流程（版本从 `1.24.6-2` 迭代至 `v1.24.6-8`）。
+  - 新增 [`Makefile`](Makefile)、[`scripts/build.sh`](scripts/build.sh)、[`scripts/release.sh`](scripts/release.sh) 与 [`.github/workflows/release.yml`](.github/workflows/release.yml)，统一管理测试、开发调试、多发行版打包（`.pkg.tar.zst`、`.deb`、`.rpm`、`.AppImage`）以及 AUR / GitHub Release 发布流程（版本从 `1.24.6-2` 迭代至 `v1.24.6-8` 并继续随发布更新）；`PKGBUILD`、`scripts/aur.sh` 与 `scripts/build.sh` 支持预下载 Go 模块至 `GOMODCACHE` 以保持离线打包测试兼容（`ddb9216`）。
   - CI 自动同步发布 `gemini-desktop-linux`、`-bin`、`-git` 三个 AUR 包并在包描述中标明非官方版本（`fb0b83b`、`7db17b3`）；在 `.gitignore` 中忽略 `gemini-desktop-bin` 下的 `makepkg` 构建产物（`f2777ea`）。
   - `make dev` 优先调用真实 `/usr/lib/electron44/electron` 二进制绕过 Arch wrapper 对调试开关的屏蔽（`1239243`）。
   - CI 工作流安装 Arch `PKGBUILD` 构建依赖并禁用 debug split package（`0d0f429`），启用容器 `--init` reaper 修复孤儿/僵尸孙进程导致的测试挂起（`782cbaa`）。
@@ -189,7 +191,7 @@ make test
 <details>
 <summary>展开全部提交记录（按时间正序）</summary>
 
-> 提交范围：`75953f2..d0d6d5a`（共 48 个提交）
+> 提交范围：`75953f2..ddb9216`（共 53 个提交）
 
 | 提交 | 日期 | 归属模块 | 改动摘要 |
 | --- | --- | --- | --- |
@@ -241,6 +243,11 @@ make test
 | `f2777ea` | 2026-12-02 | 工程维护 | 在 `.gitignore` 中忽略 `gemini-desktop-bin` 下的 makepkg 构建产物 |
 | `561e9f3` | 2026-12-02 | Tasks / Wayland 快捷键 | 沙箱策略热重载与能力位实时同步；修复 Wayland 全局快捷键（`GlobalShortcutsPortalPreferredTrigger`、Wayland 跳过 `bounds` 全屏抑制）并新增 `--toggle` |
 | `d0d6d5a` | 2026-12-02 | 版本发布 | 发布版本更新至 `v1.24.6-8` |
+| `b9f7e16` | 2026-12-02 | 文档 | 记录 Wayland 快捷键修复并折叠改动记录章节 |
+| `5c453ce` | 2026-12-02 | 文档 | 在折叠区块内补充提交范围标记 |
+| `8b50245` | 2026-12-02 | 连接器 / IPC | 加固 UDS 关闭流程并在首次连接时通知目录 UI |
+| `0718db6` | 2026-12-02 | Wayland / Mini Chat | 支持 Wayland 全屏共享并修复 Mini Chat 重开界面卡死 |
+| `ddb9216` | 2026-12-02 | 连接器 / MCP / 附件 | 迁移 MCP 客户端至官方 Go SDK v1.9.0 并补全聊天与工具附件全链路 |
 
 </details>
 
