@@ -1,7 +1,7 @@
 pkgbase = gemini-desktop-linux
 	pkgdesc = Google Gemini desktop client for Linux with system Electron, Rust native integration, and Go local task connector
 	pkgver = 1.24.6
-	pkgrel = 2
+	pkgrel = 3
 	url = https://github.com/xxnuo/gemini-desktop-linux
 	arch = x86_64
 	license = LicenseRef-proprietary
@@ -30,8 +30,8 @@ pkgbase = gemini-desktop-linux
 	noextract = Gemini-1.24.6.crx3
 	options = !lto
 	source = Gemini-1.24.6.crx3::https://dl.google.com/release2/Google%20DeepMind/f6oz2c6addzl53e373mbktcori_1.24.6/-533dd80c-942a-4464-b6a9-2e59428d784e-_1.24.6_all_det7yib6oliknyncglnvdnmqty.crx3
-	source = gemini-desktop-linux-cdd2db0d276ac52b00f64c69a09fa8dc53a59855.tar.gz::https://github.com/xxnuo/gemini-desktop-linux/archive/cdd2db0d276ac52b00f64c69a09fa8dc53a59855.tar.gz
+	source = gemini-desktop-linux-97de29e3054395cc60f25fde08b012bb3d859635.tar.gz::https://github.com/xxnuo/gemini-desktop-linux/archive/97de29e3054395cc60f25fde08b012bb3d859635.tar.gz
 	sha256sums = 4c98bb35aa3514d93b97f2fd32f8a5b19d9e60de95afe676d40016919076034b
-	sha256sums = f6f2b7f8843d6f2ec8f171264742b655e1829db8da209ae8f946ebe7711514d8
+	sha256sums = 6be9e5bc230561d9755ec92dce96d4f57b85b47507343171477a9810f1694feb
 
 pkgname = gemini-desktop-linux
