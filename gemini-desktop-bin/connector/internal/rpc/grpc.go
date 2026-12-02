@@ -89,8 +89,11 @@ type ClientConfig struct {
 
 // Client speaks gRPC over HTTP/2 using Go stdlib net/http.
 type Client struct {
-	scheme string
-	host   string
+	scheme    string
+	host      string
+	tlsConfig *tls.Config
+
+	mu     sync.RWMutex
 	http   *http.Client
 	tokens TokenProvider
 	extra  http.Header
@@ -124,16 +127,9 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 		}
 	}
 
-	var transport *http.Transport
-	if scheme == "http" {
-		protocols := new(http.Protocols)
-		protocols.SetUnencryptedHTTP2(true)
-		transport = &http.Transport{
-			Protocols:         protocols,
-			ForceAttemptHTTP2: true,
-		}
-	} else {
-		tlsCfg := &tls.Config{
+	var tlsCfg *tls.Config
+	if scheme != "http" {
+		tlsCfg = &tls.Config{
 			MinVersion: tls.VersionTLS12,
 			NextProtos: []string{"h2"},
 		}
@@ -143,11 +139,37 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 				tlsCfg.NextProtos = []string{"h2"}
 			}
 		}
+	}
+
+	return &Client{
+		scheme:    scheme,
+		host:      host,
+		tlsConfig: tlsCfg,
+		http:      buildHTTPClient(scheme, tlsCfg),
+		tokens:    cfg.TokenProvider,
+		extra:     cfg.ExtraHeaders,
+	}, nil
+}
+
+func buildHTTPClient(scheme string, tlsCfg *tls.Config) *http.Client {
+	var transport *http.Transport
+	if scheme == "http" {
+		protocols := new(http.Protocols)
+		protocols.SetUnencryptedHTTP2(true)
+		transport = &http.Transport{
+			Protocols:         protocols,
+			ForceAttemptHTTP2: true,
+		}
+	} else {
+		var cloned *tls.Config
+		if tlsCfg != nil {
+			cloned = tlsCfg.Clone()
+		}
 		protocols := new(http.Protocols)
 		protocols.SetHTTP2(true)
 		transport = &http.Transport{
 			Proxy:             http.ProxyFromEnvironment,
-			TLSClientConfig:   tlsCfg,
+			TLSClientConfig:   cloned,
 			Protocols:         protocols,
 			ForceAttemptHTTP2: true,
 			DialContext: (&net.Dialer{
@@ -158,20 +180,28 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 			TLSHandshakeTimeout: 10 * time.Second,
 		}
 	}
-
-	return &Client{
-		scheme: scheme,
-		host:   host,
-		http:   &http.Client{Transport: transport},
-		tokens: cfg.TokenProvider,
-		extra:  cfg.ExtraHeaders,
-	}, nil
+	return &http.Client{Transport: transport}
 }
 
-// Close closes idle connections on the underlying HTTP transport.
+func (c *Client) httpClient() *http.Client {
+	c.mu.RLock()
+	hc := c.http
+	c.mu.RUnlock()
+	return hc
+}
+
+// Close closes idle connections on the current transport and installs a fresh transport
+// so subsequent calls do not reuse half-open HTTP/2 connections after sleep or network changes.
 func (c *Client) Close() {
-	if c != nil && c.http != nil {
-		c.http.CloseIdleConnections()
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	old := c.http
+	c.http = buildHTTPClient(c.scheme, c.tlsConfig)
+	c.mu.Unlock()
+	if old != nil {
+		old.CloseIdleConnections()
 	}
 }
 
@@ -268,7 +298,7 @@ func (c *Client) Unary(ctx context.Context, method string, req, resp proto.Messa
 		return err
 	}
 
-	httpResp, err := c.http.Do(httpReq)
+	httpResp, err := c.httpClient().Do(httpReq)
 	if err != nil {
 		return err
 	}
@@ -325,15 +355,16 @@ type Stream[Req proto.Message, Resp any, RespPtr interface {
 	*Resp
 	proto.Message
 }] struct {
-	pw       *io.PipeWriter
-	dialCh   chan streamDialResult
-	dialOnce sync.Once
-	resp     *http.Response
-	br       *bufio.Reader
-	dialErr  error
-	sendMu   sync.Mutex
-	closeMu  sync.Mutex
-	closed   bool
+	pw         *io.PipeWriter
+	dialCh     chan streamDialResult
+	dialOnce   sync.Once
+	resp       *http.Response
+	br         *bufio.Reader
+	dialErr    error
+	sendMu     sync.Mutex
+	closeMu    sync.Mutex
+	closed     bool
+	stopCancel func() bool
 }
 
 // OpenStream starts a bidirectional gRPC stream.
@@ -355,16 +386,21 @@ func OpenStream[Req proto.Message, Resp any, RespPtr interface {
 		return nil, err
 	}
 
+	hc := c.httpClient()
 	ch := make(chan streamDialResult, 1)
 	go func() {
-		r, e := c.http.Do(httpReq)
+		r, e := hc.Do(httpReq)
 		ch <- streamDialResult{resp: r, err: e}
 	}()
 
-	return &Stream[Req, Resp, RespPtr]{
+	st := &Stream[Req, Resp, RespPtr]{
 		pw:     pw,
 		dialCh: ch,
-	}, nil
+	}
+	st.stopCancel = context.AfterFunc(ctx, func() {
+		_ = st.Close()
+	})
+	return st, nil
 }
 
 func (s *Stream[Req, Resp, RespPtr]) ensureResponse() error {
@@ -430,6 +466,9 @@ func (s *Stream[Req, Resp, RespPtr]) CloseSend() error {
 
 // Close shuts down both outbound write pipe and inbound response body.
 func (s *Stream[Req, Resp, RespPtr]) Close() error {
+	if s.stopCancel != nil {
+		s.stopCancel()
+	}
 	err := s.CloseSend()
 	s.dialOnce.Do(func() {
 		select {

@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"context"
 	"log"
 	"os"
 	"path/filepath"
@@ -10,7 +11,34 @@ import (
 const (
 	DefaultBackupRetention     = 30 * 24 * time.Hour
 	DefaultUnusedTaskRetention = 30 * 24 * time.Hour
+	DefaultSweepInterval       = 6 * time.Hour
 )
+
+// StartPeriodicSweep executes SweepTasks immediately and then repeats at interval
+// until ctx is cancelled.
+func StartPeriodicSweep(ctx context.Context, tasksBaseDir string, interval, backupTTL, unusedTaskTTL time.Duration, logger *log.Logger) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	if interval <= 0 {
+		interval = DefaultSweepInterval
+	}
+	SweepTasks(tasksBaseDir, time.Now(), backupTTL, unusedTaskTTL, logger)
+
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-ticker.C:
+			SweepTasks(tasksBaseDir, now, backupTTL, unusedTaskTTL, logger)
+		}
+	}
+}
 
 // SweepTasks removes expired backup directories and unused expired task directories
 // under tasksBaseDir (<tasks>/<account>/<chat>).

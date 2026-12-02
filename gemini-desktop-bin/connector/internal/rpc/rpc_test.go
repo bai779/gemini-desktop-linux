@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 
 	"gemini-connector/internal/proto"
@@ -218,5 +219,50 @@ func TestExecuteRemoteToolsStreamAndUnauthenticated(t *testing.T) {
 	_, err = stream.Recv()
 	if err != io.EOF {
 		t.Fatalf("expected EOF on stream end, got %v", err)
+	}
+}
+
+func TestClientCloseDropsConnectionForNextCall(t *testing.T) {
+	var mu sync.Mutex
+	remotes := make(map[string]bool)
+
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		remotes[r.RemoteAddr] = true
+		mu.Unlock()
+		_, _ = ReadFrame(r.Body)
+		rb, _ := proto.Marshal(&proto.RegisterDeviceResponse{FCMToken: "ok"})
+		w.Header().Set("Content-Type", "application/grpc")
+		w.Header().Set("Trailer", "Grpc-Status")
+		w.WriteHeader(http.StatusOK)
+		_ = WriteFrame(w, rb)
+		w.Header().Set("Grpc-Status", "0")
+	}))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	defer srv.Close()
+
+	client, err := NewClient(ClientConfig{
+		Endpoint:      srv.URL,
+		TLSConfig:     srv.Client().Transport.(*http.Transport).TLSClientConfig,
+		TokenProvider: StaticTokenProvider("tok"),
+	})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer client.Close()
+
+	if _, err := client.RegisterDevice(context.Background(), &proto.RegisterDeviceRequest{}); err != nil {
+		t.Fatalf("first RegisterDevice: %v", err)
+	}
+	client.Close()
+	if _, err := client.RegisterDevice(context.Background(), &proto.RegisterDeviceRequest{}); err != nil {
+		t.Fatalf("second RegisterDevice after Close: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(remotes) != 2 {
+		t.Fatalf("expected 2 distinct TCP connections after Close(), got %d (%v)", len(remotes), remotes)
 	}
 }

@@ -1,0 +1,572 @@
+package connector
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"gemini-connector/internal/proto"
+	"gemini-connector/internal/rpc"
+	"gemini-connector/internal/tools"
+)
+
+func TestNetworkInterfacesFingerprintDeterministic(t *testing.T) {
+	ifacesA := []NetInterface{
+		{Name: "lo", Flags: net.FlagUp | net.FlagLoopback, Addrs: []string{"127.0.0.1/8", "::1/128"}},
+		{Name: "eth0", Flags: net.FlagUp, Addrs: []string{"192.168.1.20/24", "fe80::1/64"}},
+		{Name: "wlan0", Flags: 0, Addrs: []string{"10.0.0.5/24"}}, // down -> ignored
+		{Name: "tun0", Flags: net.FlagUp, Addrs: []string{"0.0.0.0/0", "127.0.0.2/8"}}, // only loopback/unspec -> ignored
+	}
+	ifacesB := []NetInterface{
+		{Name: "eth0", Flags: net.FlagUp, Addrs: []string{"fe80::1/64", "192.168.1.20/24"}},
+	}
+
+	fpA := networkInterfacesFingerprint(ifacesA)
+	fpB := networkInterfacesFingerprint(ifacesB)
+	if fpA == "" || fpA != fpB {
+		t.Fatalf("expected identical non-empty fingerprints: A=%q B=%q", fpA, fpB)
+	}
+
+	ifacesC := []NetInterface{
+		{Name: "eth0", Flags: net.FlagUp, Addrs: []string{"192.168.1.21/24", "fe80::1/64"}},
+	}
+	if fpC := networkInterfacesFingerprint(ifacesC); fpC == fpA {
+		t.Fatalf("expected IP change to change fingerprint: %q", fpC)
+	}
+}
+
+func TestEnvironmentMonitorSleepAndNetworkTriggers(t *testing.T) {
+	var mu sync.Mutex
+	curWall := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	curMono := 10 * time.Second
+	curIfaces := []NetInterface{
+		{Name: "wlan0", Flags: net.FlagUp, Addrs: []string{"192.168.1.50/24"}},
+	}
+	var ifaceErr error
+
+	var triggers []string
+	mon := NewEnvironmentMonitor(MonitorConfig{
+		Interval:       5 * time.Second,
+		SleepThreshold: 15 * time.Second,
+		WallNow: func() time.Time {
+			mu.Lock()
+			defer mu.Unlock()
+			return curWall
+		},
+		MonoNow: func() time.Duration {
+			mu.Lock()
+			defer mu.Unlock()
+			return curMono
+		},
+		ListInterfaces: func() ([]NetInterface, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			if ifaceErr != nil {
+				return nil, ifaceErr
+			}
+			return curIfaces, nil
+		},
+		OnEnvChange: func(reason string) {
+			mu.Lock()
+			triggers = append(triggers, reason)
+			mu.Unlock()
+		},
+		Logger: log.New(&bytes.Buffer{}, "", 0),
+	})
+
+	// 1. Baseline step must not trigger.
+	if changed, _ := mon.Step(); changed {
+		t.Fatal("baseline Step should not trigger")
+	}
+
+	// 2. Normal 5s tick with unchanged interfaces must not trigger.
+	mu.Lock()
+	curWall = curWall.Add(5 * time.Second)
+	curMono += 5 * time.Second
+	mu.Unlock()
+	if changed, _ := mon.Step(); changed {
+		t.Fatal("normal tick should not trigger")
+	}
+
+	// 3. Sleep/wake simulation: wall advances +60s while monotonic advances +5s.
+	mu.Lock()
+	curWall = curWall.Add(60 * time.Second)
+	curMono += 5 * time.Second
+	mu.Unlock()
+	changed, reason := mon.Step()
+	if !changed || !strings.Contains(reason, "clock_skew") {
+		t.Fatalf("expected clock_skew trigger, got changed=%v reason=%q", changed, reason)
+	}
+
+	// 4. Tick stall / VM pause simulation: both clocks jump +40s in one tick.
+	mu.Lock()
+	curWall = curWall.Add(40 * time.Second)
+	curMono += 40 * time.Second
+	mu.Unlock()
+	changed, reason = mon.Step()
+	if !changed || !strings.Contains(reason, "tick_stall") {
+		t.Fatalf("expected tick_stall trigger, got changed=%v reason=%q", changed, reason)
+	}
+
+	// 5. Transient interface enumeration error must not trigger.
+	mu.Lock()
+	curWall = curWall.Add(5 * time.Second)
+	curMono += 5 * time.Second
+	ifaceErr = errors.New("netlink busy")
+	mu.Unlock()
+	if changed, _ := mon.Step(); changed {
+		t.Fatal("transient interface error should not trigger")
+	}
+
+	// 6. Network switch (wlan0 -> eth0) triggers network_change.
+	mu.Lock()
+	curWall = curWall.Add(5 * time.Second)
+	curMono += 5 * time.Second
+	ifaceErr = nil
+	curIfaces = []NetInterface{
+		{Name: "eth0", Flags: net.FlagUp, Addrs: []string{"10.1.2.3/24"}},
+	}
+	mu.Unlock()
+	changed, reason = mon.Step()
+	if !changed || !strings.Contains(reason, "network_change") {
+		t.Fatalf("expected network_change trigger, got changed=%v reason=%q", changed, reason)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(triggers) != 3 {
+		t.Fatalf("expected 3 OnEnvChange callbacks, got %d (%v)", len(triggers), triggers)
+	}
+}
+
+func TestSessionManagerReconnectAllAndOnSessionEnd(t *testing.T) {
+	var streamSeq atomic.Int32
+	reconnected := make(chan int32, 4)
+
+	p := new(http.Protocols)
+	p.SetUnencryptedHTTP2(true)
+	h2cSrv := &http.Server{
+		Protocols: p,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != rpc.MethodExecuteRemote {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			_, err := rpc.ReadFrame(r.Body)
+			if err != nil {
+				return
+			}
+			seq := streamSeq.Add(1)
+			w.Header().Set("Content-Type", "application/grpc")
+			w.Header().Set("Trailer", "Grpc-Status")
+			w.WriteHeader(http.StatusOK)
+			ack, _ := proto.Marshal(&proto.ExecuteRemoteToolsResponse{
+				ConnectAck: &proto.RemoteToolConnectResponse{Connected: true},
+			})
+			_ = rpc.WriteFrame(w, ack)
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush()
+			}
+			reconnected <- seq
+
+			// Block until client closes or cancels stream.
+			_, _ = rpc.ReadFrame(r.Body)
+		}),
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = h2cSrv.Serve(ln) }()
+	defer h2cSrv.Close()
+
+	client, err := rpc.NewClient(rpc.ClientConfig{
+		Endpoint:      ln.Addr().String(),
+		Insecure:      true,
+		TokenProvider: rpc.StaticTokenProvider("tok"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	var endMu sync.Mutex
+	var ended []string
+	sm := NewSessionManager(SessionManagerConfig{
+		Opener:    client.ExecuteRemoteTools,
+		DeviceID:  func() string { return "dev-1" },
+		AuthState: func() (string, uint64, bool) { return "acct-1", 1, true },
+		OnSessionEnd: func(chatID string) {
+			endMu.Lock()
+			ended = append(ended, chatID)
+			endMu.Unlock()
+		},
+		Logger: log.New(&bytes.Buffer{}, "", 0),
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sm.SetDesired(ctx, []string{"chat-1"})
+
+	select {
+	case seq := <-reconnected:
+		if seq != 1 {
+			t.Fatalf("first stream seq = %d, want 1", seq)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for first stream")
+	}
+
+	// ReconnectAll must open a new stream and MUST NOT fire OnSessionEnd.
+	client.Close()
+	sm.ReconnectAll("env_change")
+
+	select {
+	case seq := <-reconnected:
+		if seq != 2 {
+			t.Fatalf("second stream seq = %d, want 2", seq)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for reconnected stream")
+	}
+
+	endMu.Lock()
+	if len(ended) != 0 {
+		t.Fatalf("ReconnectAll must not call OnSessionEnd, got %v", ended)
+	}
+	endMu.Unlock()
+
+	// Removing chat-1 from desired set must fire OnSessionEnd("chat-1") once.
+	sm.SetDesired(ctx, nil)
+	sm.Wait()
+
+	endMu.Lock()
+	defer endMu.Unlock()
+	if len(ended) != 1 || ended[0] != "chat-1" {
+		t.Fatalf("ended = %v, want [chat-1]", ended)
+	}
+}
+
+func TestSessionManagerToolLogDetailLevels(t *testing.T) {
+	runCase := func(detail string) string {
+		t.Helper()
+		var logBuf bytes.Buffer
+		var mu sync.Mutex
+		logger := log.New(&logBuf, "", 0)
+
+		p := new(http.Protocols)
+		p.SetUnencryptedHTTP2(true)
+		h2cSrv := &http.Server{
+			Protocols: p,
+			Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if _, err := rpc.ReadFrame(r.Body); err != nil {
+					return
+				}
+				w.Header().Set("Content-Type", "application/grpc")
+				w.Header().Set("Trailer", "Grpc-Status")
+				w.WriteHeader(http.StatusOK)
+
+				ack, _ := proto.Marshal(&proto.ExecuteRemoteToolsResponse{
+					ConnectAck: &proto.RemoteToolConnectResponse{Connected: true},
+				})
+				_ = rpc.WriteFrame(w, ack)
+
+				args, _ := proto.StructFromMap(map[string]any{
+					"access_token": "ya29.super-secret-oauth-token",
+					"query":        strings.Repeat("x", 300),
+					"folder":       "/tmp/safe-dir",
+				})
+				call, _ := proto.Marshal(&proto.ExecuteRemoteToolsResponse{
+					ConversationID: "chat-log",
+					ToolCall: &proto.ClientFunctionCallArgs{
+						FunctionCalls: []*proto.FunctionCall{
+							{Name: "ListMcpServers", ID: "id-1", Args: args},
+						},
+					},
+				})
+				_ = rpc.WriteFrame(w, call)
+				if fl, ok := w.(http.Flusher); ok {
+					fl.Flush()
+				}
+				_, _ = rpc.ReadFrame(r.Body)
+				done, _ := proto.Marshal(&proto.ExecuteRemoteToolsResponse{
+					SessionComplete: &proto.RemoteToolSessionComplete{},
+				})
+				_ = rpc.WriteFrame(w, done)
+				w.Header().Set("Grpc-Status", "0")
+			}),
+		}
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() { _ = h2cSrv.Serve(ln) }()
+		defer h2cSrv.Close()
+
+		client, err := rpc.NewClient(rpc.ClientConfig{
+			Endpoint:      ln.Addr().String(),
+			Insecure:      true,
+			TokenProvider: rpc.StaticTokenProvider("tok"),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer client.Close()
+
+		disp := tools.NewDispatcher(tools.Config{Logger: logger})
+		sm := NewSessionManager(SessionManagerConfig{
+			Opener:        client.ExecuteRemoteTools,
+			DeviceID:      func() string { return "dev-1" },
+			AuthState:     func() (string, uint64, bool) { return "acct-1", 1, true },
+			Dispatcher:    disp,
+			ToolLogDetail: detail,
+			Logger:        logger,
+		})
+
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		sm.SetDesired(ctx, []string{"chat-log"})
+		sm.Wait()
+
+		mu.Lock()
+		defer mu.Unlock()
+		return logBuf.String()
+	}
+
+	offOut := runCase("off")
+	if strings.Contains(offOut, "ListMcpServers") || strings.Contains(offOut, "ya29.") {
+		t.Fatalf("detail=off leaked tool name or secret: %s", offOut)
+	}
+
+	namesOut := runCase("names")
+	if !strings.Contains(namesOut, "-> ListMcpServers") {
+		t.Fatalf("detail=names missing tool name: %s", namesOut)
+	}
+	if strings.Contains(namesOut, "/tmp/safe-dir") || strings.Contains(namesOut, "ya29.") {
+		t.Fatalf("detail=names leaked args or secret: %s", namesOut)
+	}
+
+	fullOut := runCase("full")
+	if !strings.Contains(fullOut, "-> ListMcpServers") || !strings.Contains(fullOut, "[REDACTED]") {
+		t.Fatalf("detail=full missing name or redaction: %s", fullOut)
+	}
+	if strings.Contains(fullOut, "ya29.super-secret-oauth-token") {
+		t.Fatalf("detail=full leaked secret token: %s", fullOut)
+	}
+	if strings.Contains(fullOut, strings.Repeat("x", 250)) {
+		t.Fatalf("detail=full failed to truncate oversized arg: %s", fullOut)
+	}
+}
+
+func TestAppHandleEnvChangeTriggersRecovery(t *testing.T) {
+	var mu sync.Mutex
+	var registerCount int
+	var streamCount int
+	remoteAddrs := make(map[string]bool)
+	streamOpened := make(chan int, 4)
+
+	p := new(http.Protocols)
+	p.SetUnencryptedHTTP2(true)
+	h2cSrv := &http.Server{
+		Protocols: p,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			remoteAddrs[r.RemoteAddr] = true
+			mu.Unlock()
+
+			switch r.URL.Path {
+			case rpc.MethodRegister:
+				_, _ = rpc.ReadFrame(r.Body)
+				mu.Lock()
+				registerCount++
+				mu.Unlock()
+				rb, _ := proto.Marshal(&proto.RegisterDeviceResponse{FCMToken: "dev-env"})
+				w.Header().Set("Content-Type", "application/grpc")
+				w.Header().Set("Trailer", "Grpc-Status")
+				w.WriteHeader(http.StatusOK)
+				_ = rpc.WriteFrame(w, rb)
+				w.Header().Set("Grpc-Status", "0")
+			case rpc.MethodExecuteRemote:
+				if _, err := rpc.ReadFrame(r.Body); err != nil {
+					return
+				}
+				mu.Lock()
+				streamCount++
+				n := streamCount
+				mu.Unlock()
+				w.Header().Set("Content-Type", "application/grpc")
+				w.Header().Set("Trailer", "Grpc-Status")
+				w.WriteHeader(http.StatusOK)
+				ack, _ := proto.Marshal(&proto.ExecuteRemoteToolsResponse{
+					ConnectAck: &proto.RemoteToolConnectResponse{Connected: true},
+				})
+				_ = rpc.WriteFrame(w, ack)
+				if fl, ok := w.(http.Flusher); ok {
+					fl.Flush()
+				}
+				streamOpened <- n
+				_, _ = rpc.ReadFrame(r.Body)
+			}
+		}),
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = h2cSrv.Serve(ln) }()
+	defer h2cSrv.Close()
+
+	app, err := NewApp(Options{
+		SessionPipe:        filepath.Join(t.TempDir(), "conn.sock"),
+		StateDir:           t.TempDir(),
+		ServerOverride:     ln.Addr().String(),
+		Insecure:           true,
+		DeviceID:           "dev-env",
+		AccessToken:        "tok-env",
+		AccountKey:         "acct-env",
+		SessionRoutingKeys: []string{"chat-env"},
+		Logger:             log.New(&bytes.Buffer{}, "", 0),
+	})
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	app.registrar.debounce = 30 * time.Millisecond
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runDone := make(chan error, 1)
+	go func() { runDone <- app.Run(ctx) }()
+
+	select {
+	case n := <-streamOpened:
+		if n != 1 {
+			t.Fatalf("expected initial stream 1, got %d", n)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for initial stream")
+	}
+
+	app.handleEnvChange("clock_skew")
+
+	select {
+	case n := <-streamOpened:
+		if n != 2 {
+			t.Fatalf("expected rebuilt stream 2, got %d", n)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for rebuilt stream after env change")
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		rc := registerCount
+		ac := len(remoteAddrs)
+		mu.Unlock()
+		if rc >= 1 && ac >= 2 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	mu.Lock()
+	rc := registerCount
+	ac := len(remoteAddrs)
+	mu.Unlock()
+	if rc < 1 {
+		t.Fatalf("expected RegisterDevice triggered on env_change, got %d", rc)
+	}
+	if ac < 2 {
+		t.Fatalf("expected fresh TCP connection after rpcClient.Close(), got %d", ac)
+	}
+
+	cancel()
+	select {
+	case err := <-runDone:
+		if err != nil {
+			t.Fatalf("App.Run exited with error: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("App.Run did not exit")
+	}
+}
+
+func TestAppRunTerminatesCommandsAndSweepsOnStartup(t *testing.T) {
+	stateDir := t.TempDir()
+	workDir := t.TempDir()
+
+	// Seed an expired unused task directory to confirm StartPeriodicSweep runs on startup.
+	expiredDir := filepath.Join(stateDir, "tasks", "acct-sweep", "old-chat")
+	if err := os.MkdirAll(expiredDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	oldTime := time.Now().Add(-35 * 24 * time.Hour)
+	if err := os.Chtimes(expiredDir, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+
+	app, err := NewApp(Options{
+		SessionPipe:         filepath.Join(t.TempDir(), "conn.sock"),
+		StateDir:            stateDir,
+		ServerOverride:      "127.0.0.1:1",
+		Insecure:            true,
+		EnableRemoteCommand: true,
+		Logger:              log.New(&bytes.Buffer{}, "", 0),
+	})
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+
+	// Start a background sleep command under chat-bg.
+	out, err := app.dispatcher.Commands.Start("chat-bg", "sleep 30", workDir, []string{workDir}, "", false, 100)
+	if err != nil {
+		t.Fatalf("Commands.Start: %v", err)
+	}
+	cmdID, _ := out["command_id"].(string)
+	if out["status"] != "background" || cmdID == "" {
+		t.Fatalf("expected background command, got %#v", out)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	runDone := make(chan error, 1)
+	go func() { runDone <- app.Run(ctx) }()
+
+	// Wait briefly for startup sweep inside StartPeriodicSweep to remove expiredDir.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(expiredDir); os.IsNotExist(err) {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if _, err := os.Stat(expiredDir); !os.IsNotExist(err) {
+		cancel()
+		<-runDone
+		t.Fatalf("expected startup StartPeriodicSweep to delete %s", expiredDir)
+	}
+
+	cancel()
+	select {
+	case err := <-runDone:
+		if err != nil {
+			t.Fatalf("App.Run returned error: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("App.Run did not exit")
+	}
+
+	// TerminateAll should have removed chat-bg from CommandManager tracking.
+	if _, err := app.dispatcher.Commands.Status("chat-bg", cmdID, 0, 0); err == nil {
+		t.Fatalf("expected command %s to be terminated and untracked on App.Run exit", cmdID)
+	}
+}

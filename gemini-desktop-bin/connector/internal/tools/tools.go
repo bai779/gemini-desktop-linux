@@ -104,10 +104,14 @@ func (d *Dispatcher) Dispatch(ctx context.Context, execCtx ExecContext, toolName
 	case "ConnectFolders":
 		return d.handleConnectFolders(execCtx, args)
 	case "ListMcpServers":
-		return ToolResult{Data: map[string]any{"tools": []any{}}}
+		return d.handleListMcpServers()
 	default:
 		return SoftError("Tool %q is not implemented on this Linux device.", toolName)
 	}
+}
+
+func (d *Dispatcher) handleListMcpServers() ToolResult {
+	return ToolResult{Data: map[string]any{"tools": []any{}}}
 }
 
 func canonicalToolName(name string) string {
@@ -199,9 +203,24 @@ func (d *Dispatcher) handleViewFile(execCtx ExecContext, args map[string]any) To
 	if err != nil {
 		return SoftError("%v", err)
 	}
-	data, err := os.ReadFile(target)
+	var verifyFn func(string) error
+	if d.Folders != nil {
+		verifyFn = func(realPath string) error {
+			return d.Folders.VerifyResolvedPath(execCtx.AccountKey, execCtx.ChatID, realPath)
+		}
+	}
+	data, err := safeReadFile(target, verifyFn, maxViewFileBytes)
 	if err != nil {
+		var tooLarge *fileTooLargeError
+		if errors.As(err, &tooLarge) {
+			return SoftError("File %s is too large to view (%d bytes; maximum is %d bytes). Use run_command (e.g. head, tail, or sed) to inspect specific sections.", target, tooLarge.size, tooLarge.limit)
+		}
 		return SoftError("Failed to open file %s: %v", target, err)
+	}
+	if decoded, isUTF16 := decodeUTF16(data); isUTF16 {
+		data = decoded
+	} else {
+		data = bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF})
 	}
 	if isBinaryData(data) {
 		return ToolResult{Data: map[string]any{
@@ -549,6 +568,17 @@ func computeLineStarts(s string) []int {
 	return starts
 }
 
+func (d *Dispatcher) isAuthorizedSymlinkTarget(execCtx ExecContext, p string) bool {
+	realTarget, err := filepath.EvalSymlinks(p)
+	if err != nil {
+		return false
+	}
+	if d.Folders == nil {
+		return false
+	}
+	return d.Folders.VerifyResolvedPath(execCtx.AccountKey, execCtx.ChatID, realTarget) == nil
+}
+
 func (d *Dispatcher) handleFindByName(execCtx ExecContext, args map[string]any) ToolResult {
 	rawDir, ok := ArgString(args, "SearchDirectory", "search_directory")
 	if !ok || strings.TrimSpace(rawDir) == "" {
@@ -574,9 +604,11 @@ func (d *Dispatcher) handleFindByName(execCtx ExecContext, args map[string]any) 
 	}
 
 	var matches []string
+	var unreadable []string
 	truncated := false
 	_ = filepath.WalkDir(root, func(p string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
+			unreadable = append(unreadable, p)
 			return nil
 		}
 		if p == root {
@@ -588,6 +620,10 @@ func (d *Dispatcher) handleFindByName(execCtx ExecContext, args map[string]any) 
 			if entry.IsDir() {
 				return filepath.SkipDir
 			}
+			return nil
+		}
+		if entry.Type()&fs.ModeSymlink != 0 && !d.isAuthorizedSymlinkTarget(execCtx, p) {
+			unreadable = append(unreadable, p)
 			return nil
 		}
 		if typeFilter == "file" && entry.IsDir() {
@@ -618,8 +654,16 @@ func (d *Dispatcher) handleFindByName(execCtx ExecContext, args map[string]any) 
 	if matches == nil {
 		res["matches"] = []string{}
 	}
+	var notes []string
 	if truncated {
-		res["note"] = fmt.Sprintf("Results truncated at %d matches.", maxFindMatches)
+		notes = append(notes, fmt.Sprintf("Results truncated at %d matches.", maxFindMatches))
+	}
+	if len(unreadable) > 0 {
+		res["unreadable"] = unreadable
+		notes = append(notes, fmt.Sprintf("Skipped %d unreadable or unconnected path(s).", len(unreadable)))
+	}
+	if len(notes) > 0 {
+		res["note"] = strings.Join(notes, " ")
 	}
 	return ToolResult{Data: res}
 }
@@ -659,14 +703,40 @@ func (d *Dispatcher) handleGrepSearch(execCtx ExecContext, args map[string]any) 
 	lowerQuery := strings.ToLower(query)
 
 	var results []map[string]any
+	var unreadable []string
+	var skippedLarge []string
 	truncated := false
 	searchFile := func(fp string) error {
+		linfo, lerr := os.Lstat(fp)
+		if lerr != nil {
+			unreadable = append(unreadable, fp)
+			return nil
+		}
+		if linfo.Mode()&os.ModeSymlink != 0 && !d.isAuthorizedSymlinkTarget(execCtx, fp) {
+			unreadable = append(unreadable, fp)
+			return nil
+		}
 		st, err := os.Stat(fp)
-		if err != nil || !st.Mode().IsRegular() || st.Size() > maxGrepFileBytes {
+		if err != nil {
+			unreadable = append(unreadable, fp)
+			return nil
+		}
+		if !st.Mode().IsRegular() {
+			return nil
+		}
+		if st.Size() > maxGrepFileBytes {
+			skippedLarge = append(skippedLarge, fp)
 			return nil
 		}
 		data, err := os.ReadFile(fp)
-		if err != nil || isBinaryData(data) {
+		if err != nil {
+			unreadable = append(unreadable, fp)
+			return nil
+		}
+		if decoded, isUTF16 := decodeUTF16(data); isUTF16 {
+			data = decoded
+		}
+		if isBinaryData(data) {
 			return nil
 		}
 		lines := strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")
@@ -699,6 +769,11 @@ func (d *Dispatcher) handleGrepSearch(execCtx ExecContext, args map[string]any) 
 	} else {
 		_ = filepath.WalkDir(root, func(p string, entry fs.DirEntry, walkErr error) error {
 			if walkErr != nil {
+				unreadable = append(unreadable, p)
+				return nil
+			}
+			if entry.Type()&fs.ModeSymlink != 0 && !d.isAuthorizedSymlinkTarget(execCtx, p) {
+				unreadable = append(unreadable, p)
 				return nil
 			}
 			if entry.IsDir() {
@@ -719,8 +794,20 @@ func (d *Dispatcher) handleGrepSearch(execCtx ExecContext, args map[string]any) 
 	if results == nil {
 		out["results"] = []map[string]any{}
 	}
+	var notes []string
 	if truncated {
-		out["note"] = fmt.Sprintf("Results truncated at %d matches.", maxGrepMatches)
+		notes = append(notes, fmt.Sprintf("Results truncated at %d matches.", maxGrepMatches))
+	}
+	if len(unreadable) > 0 {
+		out["unreadable"] = unreadable
+		notes = append(notes, fmt.Sprintf("Skipped %d unreadable or unconnected path(s).", len(unreadable)))
+	}
+	if len(skippedLarge) > 0 {
+		out["skipped_large_files"] = skippedLarge
+		notes = append(notes, fmt.Sprintf("Skipped %d file(s) exceeding %d bytes.", len(skippedLarge), maxGrepFileBytes))
+	}
+	if len(notes) > 0 {
+		out["note"] = strings.Join(notes, " ")
 	}
 	return ToolResult{Data: out}
 }

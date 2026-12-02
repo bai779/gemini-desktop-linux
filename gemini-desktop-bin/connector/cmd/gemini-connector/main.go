@@ -45,7 +45,7 @@ func main() {
 	}
 }
 
-func parseFlags(args []string, errOut *os.File) (connector.Options, *os.File, error) {
+func parseFlags(args []string, errOut *os.File) (connector.Options, io.Closer, error) {
 	fs := flag.NewFlagSet("gemini-connector", flag.ContinueOnError)
 	if errOut != nil {
 		fs.SetOutput(errOut)
@@ -69,6 +69,7 @@ func parseFlags(args []string, errOut *os.File) (connector.Options, *os.File, er
 	allowNetForChat := fs.Bool("enable_network_access_allow_for_chat", false, "Advertise per-chat network access capability (567)")
 	vmCoexistence := fs.Bool("enable_vm_coexistence", false, "Advertise VM coexistence capability (559)")
 	registerOnly := fs.Bool("register_only", false, "Register device once and exit")
+	toolLogDetail := fs.String("tool_log_detail", "off", "Tool call logging detail: off, names, or full")
 	noPause := fs.Bool("no_pause", false, "Compatibility no-op flag")
 	verbose := fs.Bool("verbose", false, "Enable verbose logging")
 	_ = noPause
@@ -81,14 +82,18 @@ func parseFlags(args []string, errOut *os.File) (connector.Options, *os.File, er
 	if err != nil {
 		return connector.Options{}, nil, err
 	}
+	logDetail, err := parseToolLogDetail(*toolLogDetail)
+	if err != nil {
+		return connector.Options{}, nil, err
+	}
 	if s := strings.TrimSpace(*devSignIn); s != "" && !strings.EqualFold(s, "loopback") {
 		return connector.Options{}, nil, fmt.Errorf("unsupported --dev_sign_in=%q (expected 'loopback')", s)
 	}
 
 	var logWriter io.Writer = os.Stderr
-	logFile := openConnectorLogFile(*stateDir)
-	if logFile != nil {
-		logWriter = io.MultiWriter(os.Stderr, logFile)
+	logCloser := openConnectorLogFile(*stateDir)
+	if logCloser != nil {
+		logWriter = io.MultiWriter(os.Stderr, logCloser)
 	}
 	logger := log.New(logWriter, "", log.LstdFlags)
 	if *verbose {
@@ -114,11 +119,12 @@ func parseFlags(args []string, errOut *os.File) (connector.Options, *os.File, er
 		EnableNetworkAccessAllowChat: *allowNetForChat,
 		EnableVMCoexistence:          *vmCoexistence,
 		RegisterOnly:                 *registerOnly,
+		ToolLogDetail:                logDetail,
 		Logger:                       logger,
-	}, logFile, nil
+	}, logCloser, nil
 }
 
-func openConnectorLogFile(stateDirOverride string) *os.File {
+func openConnectorLogFile(stateDirOverride string) io.WriteCloser {
 	var base string
 	if s := strings.TrimSpace(stateDirOverride); s != "" {
 		base = s
@@ -130,14 +136,24 @@ func openConnectorLogFile(stateDirOverride string) *os.File {
 	if base == "" {
 		return nil
 	}
-	if err := os.MkdirAll(base, 0o700); err != nil {
-		return nil
-	}
-	f, err := os.OpenFile(filepath.Join(base, "connector.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	w, err := newRotatingFileWriter(filepath.Join(base, "connector.log"), defaultMaxLogBytes)
 	if err != nil {
 		return nil
 	}
-	return f
+	return w
+}
+
+func parseToolLogDetail(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "off":
+		return "off", nil
+	case "names":
+		return "names", nil
+	case "full":
+		return "full", nil
+	default:
+		return "", fmt.Errorf("invalid --tool_log_detail=%q (expected off, names, or full)", raw)
+	}
 }
 
 func parseNetworkPolicy(raw string) (proto.NetworkAccessPolicy, error) {

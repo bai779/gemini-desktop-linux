@@ -1,6 +1,10 @@
 package main
 
 import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"sync"
 	"testing"
 
 	"gemini-connector/internal/proto"
@@ -32,8 +36,27 @@ func TestParseFlagsAndDefaults(t *testing.T) {
 	if opts.NetworkPolicy != proto.NetworkAccessNever || !opts.EnableNetworkAccessAllowChat || !opts.EnableVMCoexistence {
 		t.Fatalf("unexpected policy/capability opts: %#v", opts)
 	}
+	if opts.ToolLogDetail != "off" {
+		t.Fatalf("default ToolLogDetail = %q, want %q", opts.ToolLogDetail, "off")
+	}
 	if len(opts.SessionRoutingKeys) != 2 || len(opts.WorkingDirs) != 2 {
 		t.Fatalf("unexpected CSV parsing: keys=%v dirs=%v", opts.SessionRoutingKeys, opts.WorkingDirs)
+	}
+
+	for _, detail := range []string{"off", "names", "full"} {
+		o, lf, err := parseFlags([]string{"--tool_log_detail=" + detail, "--state_dir=" + t.TempDir()}, nil)
+		if lf != nil {
+			lf.Close()
+		}
+		if err != nil || o.ToolLogDetail != detail {
+			t.Fatalf("--tool_log_detail=%s -> (%q, %v)", detail, o.ToolLogDetail, err)
+		}
+	}
+	if _, lf, err := parseFlags([]string{"--tool_log_detail=verbose", "--state_dir=" + t.TempDir()}, nil); err == nil {
+		if lf != nil {
+			lf.Close()
+		}
+		t.Fatal("expected invalid --tool_log_detail error")
 	}
 	if _, lf, err := parseFlags([]string{"--network_access=bogus", "--state_dir=" + t.TempDir()}, nil); err == nil {
 		if lf != nil {
@@ -46,5 +69,116 @@ func TestParseFlagsAndDefaults(t *testing.T) {
 			lf.Close()
 		}
 		t.Fatal("expected invalid --dev_sign_in error")
+	}
+}
+
+func TestRotatingFileWriterRotationAndMode(t *testing.T) {
+	if defaultMaxLogBytes != 10*1024*1024 {
+		t.Fatalf("defaultMaxLogBytes = %d, want 10 MiB", defaultMaxLogBytes)
+	}
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "connector.log")
+	w, err := newRotatingFileWriter(logPath, 64)
+	if err != nil {
+		t.Fatalf("newRotatingFileWriter: %v", err)
+	}
+	defer w.Close()
+
+	chunk1 := bytes.Repeat([]byte("a"), 40)
+	chunk2 := bytes.Repeat([]byte("b"), 40)
+	chunk3 := bytes.Repeat([]byte("c"), 70) // single write > maxBytes
+
+	if _, err := w.Write(chunk1); err != nil {
+		t.Fatalf("write 1: %v", err)
+	}
+	if _, err := w.Write(chunk2); err != nil {
+		t.Fatalf("write 2: %v", err)
+	}
+
+	got1, err := os.ReadFile(logPath + ".1")
+	if err != nil || !bytes.Equal(got1, chunk1) {
+		t.Fatalf("backup after first rotation = (%q, %v), want %q", got1, err, chunk1)
+	}
+	gotCur, err := os.ReadFile(logPath)
+	if err != nil || !bytes.Equal(gotCur, chunk2) {
+		t.Fatalf("active after first rotation = (%q, %v), want %q", gotCur, err, chunk2)
+	}
+	info, err := os.Stat(logPath)
+	if err != nil {
+		t.Fatalf("stat active log: %v", err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("rotated file perm = %o, want 0600", perm)
+	}
+
+	// Single oversized write rotates twice (before write and after write).
+	if _, err := w.Write(chunk3); err != nil {
+		t.Fatalf("write 3: %v", err)
+	}
+	got1After, err := os.ReadFile(logPath + ".1")
+	if err != nil || !bytes.Equal(got1After, chunk3) {
+		t.Fatalf("backup after oversized write = (%d bytes, %v), want %d", len(got1After), err, len(chunk3))
+	}
+	gotCurAfter, err := os.ReadFile(logPath)
+	if err != nil || len(gotCurAfter) != 0 {
+		t.Fatalf("expected fresh empty active file after oversized rotation, got %d bytes (%v)", len(gotCurAfter), err)
+	}
+}
+
+func TestRotatingFileWriterConcurrent(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "connector.log")
+	w, err := newRotatingFileWriter(logPath, 256)
+	if err != nil {
+		t.Fatalf("newRotatingFileWriter: %v", err)
+	}
+	defer w.Close()
+
+	var wg sync.WaitGroup
+	for g := range 8 {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			line := bytes.Repeat([]byte{'0' + byte(id)}, 40)
+			line = append(line, '\n')
+			for range 25 {
+				if _, err := w.Write(line); err != nil {
+					t.Errorf("concurrent write failed: %v", err)
+					return
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
+
+	if _, err := os.Stat(logPath + ".1"); err != nil {
+		t.Fatalf("expected rotated backup file: %v", err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if _, err := w.Write([]byte("after close")); err == nil {
+		t.Fatal("expected error writing after Close")
+	}
+}
+
+func TestLoggerDualWriteToStateDir(t *testing.T) {
+	stateDir := t.TempDir()
+	opts, logFile, err := parseFlags([]string{"--state_dir=" + stateDir}, nil)
+	if err != nil {
+		t.Fatalf("parseFlags: %v", err)
+	}
+	if logFile == nil {
+		t.Fatal("expected non-nil rotating log closer")
+	}
+	opts.Logger.Print("dual-write-probe")
+	_ = logFile.Close()
+
+	raw, err := os.ReadFile(filepath.Join(stateDir, "connector.log"))
+	if err != nil {
+		t.Fatalf("read connector.log: %v", err)
+	}
+	if !bytes.Contains(raw, []byte("dual-write-probe")) {
+		t.Fatalf("connector.log missing logged line: %q", raw)
 	}
 }

@@ -156,22 +156,116 @@ func BuildBwrapArgs(cfg SandboxConfig, wd string) []string {
 	}
 
 	rwSeen := make(map[string]bool)
+	var rwDirs []string
 	for _, p := range cfg.WritableDirs {
-		if p == "" || rwSeen[p] {
+		if p == "" {
 			continue
 		}
-		if _, err := os.Stat(p); err == nil {
-			rwSeen[p] = true
-			args = append(args, "--bind", p, p)
+		cleanP := filepath.Clean(p)
+		if rwSeen[cleanP] {
+			continue
+		}
+		if _, err := os.Stat(cleanP); err == nil {
+			rwSeen[cleanP] = true
+			if canonP, cerr := filepath.EvalSymlinks(cleanP); cerr == nil {
+				rwSeen[filepath.Clean(canonP)] = true
+			}
+			rwDirs = append(rwDirs, cleanP)
 		}
 	}
-	if wd != "" {
-		if !rwSeen[wd] && !roSeen[wd] {
-			args = append(args, "--ro-bind", wd, wd)
+
+	var maskedDirs []string
+	maskedSeen := make(map[string]bool)
+	for _, rawSens := range sensitiveDirsForHost() {
+		if rwSeen[filepath.Clean(rawSens)] {
+			continue
 		}
+		resolved, ok := resolveExistingMaskTarget(rawSens, true)
+		if !ok || rwSeen[resolved] || maskedSeen[resolved] {
+			continue
+		}
+		maskedSeen[resolved] = true
+		maskedDirs = append(maskedDirs, resolved)
+	}
+
+	isInsideMasked := func(p string) bool {
+		checkPath := p
+		if canonP, err := filepath.EvalSymlinks(p); err == nil {
+			checkPath = filepath.Clean(canonP)
+		}
+		for _, m := range maskedDirs {
+			if IsWithin(m, checkPath) && checkPath != m {
+				return true
+			}
+		}
+		return false
+	}
+
+	var primaryRW, nestedRW []string
+	for _, p := range rwDirs {
+		if isInsideMasked(p) {
+			nestedRW = append(nestedRW, p)
+		} else {
+			primaryRW = append(primaryRW, p)
+		}
+	}
+
+	for _, p := range primaryRW {
+		args = append(args, "--bind", p, p)
+	}
+	if wd != "" && !rwSeen[filepath.Clean(wd)] && !roSeen[filepath.Clean(wd)] && !isInsideMasked(wd) {
+		args = append(args, "--ro-bind", wd, wd)
+	}
+	for _, m := range maskedDirs {
+		args = append(args, "--tmpfs", m)
+	}
+	for _, p := range nestedRW {
+		args = append(args, "--bind", p, p)
+	}
+	if wd != "" && !rwSeen[filepath.Clean(wd)] && !roSeen[filepath.Clean(wd)] && isInsideMasked(wd) {
+		args = append(args, "--ro-bind", wd, wd)
+	}
+
+	maskedFileSeen := make(map[string]bool)
+	for _, rawFile := range sensitiveFilesForHost() {
+		if rwSeen[filepath.Clean(rawFile)] {
+			continue
+		}
+		resolved, ok := resolveExistingMaskTarget(rawFile, false)
+		if !ok || rwSeen[resolved] || maskedFileSeen[resolved] {
+			continue
+		}
+		maskedFileSeen[resolved] = true
+		args = append(args, "--ro-bind", "/dev/null", resolved)
+	}
+
+	if wd != "" {
 		args = append(args, "--chdir", wd)
 	}
 	return args
+}
+
+func resolveExistingMaskTarget(p string, expectDir bool) (string, bool) {
+	if p == "" {
+		return "", false
+	}
+	parent := filepath.Dir(p)
+	if pInfo, err := os.Stat(parent); err != nil || !pInfo.IsDir() {
+		return "", false
+	}
+	info, err := os.Stat(p)
+	if err != nil || info.IsDir() != expectDir {
+		return "", false
+	}
+	resolved, err := filepath.EvalSymlinks(p)
+	if err != nil {
+		return "", false
+	}
+	resolved = filepath.Clean(resolved)
+	if rpInfo, err := os.Stat(filepath.Dir(resolved)); err != nil || !rpInfo.IsDir() {
+		return "", false
+	}
+	return resolved, true
 }
 
 func sanitizedEnv(extra []string, tmpDir string) []string {

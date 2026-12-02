@@ -38,6 +38,7 @@ type Options struct {
 	EnableNetworkAccessAllowChat  bool
 	EnableVMCoexistence           bool
 	RegisterOnly                  bool
+	ToolLogDetail                 string
 	Logger                        *log.Logger
 }
 
@@ -58,6 +59,7 @@ type App struct {
 	rpcClient  *rpc.Client
 	registrar  *DeviceRegistrar
 	sessions   *SessionManager
+	monitor    *EnvironmentMonitor
 	ipcServer  *ipc.Server
 }
 
@@ -160,9 +162,15 @@ func NewApp(opts Options) (*App, error) {
 		DeviceID:    app.getDeviceID,
 		AuthState:   app.tokens.State,
 		OnAuthError: app.tokens.MarkInvalid,
-		Dispatcher:  app.dispatcher,
-		Folders:     app.folders,
-		Logger:      logger,
+		OnSessionEnd: func(chatID string) {
+			if app.dispatcher != nil && app.dispatcher.Commands != nil {
+				app.dispatcher.Commands.TerminateChat(chatID)
+			}
+		},
+		Dispatcher:    app.dispatcher,
+		Folders:       app.folders,
+		ToolLogDetail: opts.ToolLogDetail,
+		Logger:        logger,
 	})
 	sessMgr = app.sessions
 
@@ -174,6 +182,11 @@ func NewApp(opts Options) (*App, error) {
 		Logger:        logger,
 	})
 	reg = app.registrar
+
+	app.monitor = NewEnvironmentMonitor(MonitorConfig{
+		OnEnvChange: app.handleEnvChange,
+		Logger:      logger,
+	})
 
 	// Wire token sink callbacks after registrar/sessions exist.
 	app.tokens.SetCallbacks(
@@ -258,15 +271,11 @@ func NewApp(opts Options) (*App, error) {
 // Run executes the connector lifecycle until ctx cancels, BYE arrives, or parent exits.
 func (a *App) Run(ctx context.Context) error {
 	defer a.rpcClient.Close()
-
-	// Run startup retention sweep in background.
-	go tools.SweepTasks(
-		a.folders.TasksBaseDir(),
-		time.Now(),
-		tools.DefaultBackupRetention,
-		tools.DefaultUnusedTaskRetention,
-		a.log,
-	)
+	defer func() {
+		if a.dispatcher != nil && a.dispatcher.Commands != nil {
+			a.dispatcher.Commands.TerminateAll()
+		}
+	}()
 
 	// Seed auth if CLI flags provided --access_token or --dev_sign_in=loopback.
 	if err := a.seedCLIAuth(ctx); err != nil {
@@ -274,11 +283,28 @@ func (a *App) Run(ctx context.Context) error {
 	}
 
 	if a.opts.RegisterOnly {
+		go tools.SweepTasks(
+			a.folders.TasksBaseDir(),
+			time.Now(),
+			tools.DefaultBackupRetention,
+			tools.DefaultUnusedTaskRetention,
+			a.log,
+		)
 		return a.registerDeviceOnce(ctx)
 	}
 
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
+
+	// Run startup retention sweep immediately and repeat every 6 hours until shutdown.
+	go tools.StartPeriodicSweep(
+		runCtx,
+		a.folders.TasksBaseDir(),
+		tools.DefaultSweepInterval,
+		tools.DefaultBackupRetention,
+		tools.DefaultUnusedTaskRetention,
+		a.log,
+	)
 
 	if a.opts.ParentPID > 1 {
 		go ipc.WatchParent(runCtx, a.opts.ParentPID, 500*time.Millisecond, func() {
@@ -313,6 +339,7 @@ func (a *App) Run(ctx context.Context) error {
 	}()
 
 	go a.registrar.Run(runCtx)
+	go a.monitor.Run(runCtx)
 
 	if a.ipcServer != nil {
 		a.log.Printf("[connector] Listening on UDS %s", a.ipcServer.SocketPath())
@@ -327,6 +354,12 @@ func (a *App) Run(ctx context.Context) error {
 	<-reconcileStop
 	a.sessions.Wait()
 	return nil
+}
+
+func (a *App) handleEnvChange(_ string) {
+	a.rpcClient.Close()
+	a.registrar.Trigger("env_change")
+	a.sessions.ReconnectAll("env_change")
 }
 
 func (a *App) seedCLIAuth(ctx context.Context) error {

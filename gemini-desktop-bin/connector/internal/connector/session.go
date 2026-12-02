@@ -2,12 +2,15 @@ package connector
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
+	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"gemini-connector/internal/proto"
 	"gemini-connector/internal/rpc"
@@ -17,6 +20,9 @@ import (
 const (
 	sessionRetryBase = 2 * time.Second
 	sessionRetryMax  = 30 * time.Second
+
+	maxToolLogFieldBytes = 160
+	maxToolLogTotalBytes = 512
 )
 
 // StreamOpener opens an ExecuteRemoteTools bidirectional stream.
@@ -29,19 +35,27 @@ type managedSession struct {
 	startGen uint64
 	cancel   context.CancelFunc
 	done     chan struct{}
+
+	// Guarded by SessionManager.mu.
+	skipEnd bool
+	ended   bool
+	chatIDs map[string]bool
 }
 
 // SessionManager supervises per-conversation ExecuteRemoteTools streams.
 type SessionManager struct {
-	opener      StreamOpener
-	deviceID    func() string
-	authState   func() (acctKey string, acctSeq uint64, valid bool)
-	onAuthError func()
-	dispatcher  *tools.Dispatcher
-	folders     *tools.FolderStore
-	log         *log.Logger
+	opener        StreamOpener
+	deviceID      func() string
+	authState     func() (acctKey string, acctSeq uint64, valid bool)
+	onAuthError   func()
+	onSessionEnd  func(chatID string)
+	dispatcher    *tools.Dispatcher
+	folders       *tools.FolderStore
+	toolLogDetail string
+	log           *log.Logger
 
 	mu         sync.Mutex
+	rootCtx    context.Context
 	desired    []string
 	active     map[string]*managedSession
 	failed     map[string]uint64
@@ -51,13 +65,15 @@ type SessionManager struct {
 
 // SessionManagerConfig configures a SessionManager.
 type SessionManagerConfig struct {
-	Opener      StreamOpener
-	DeviceID    func() string
-	AuthState   func() (string, uint64, bool)
-	OnAuthError func()
-	Dispatcher  *tools.Dispatcher
-	Folders     *tools.FolderStore
-	Logger      *log.Logger
+	Opener        StreamOpener
+	DeviceID      func() string
+	AuthState     func() (string, uint64, bool)
+	OnAuthError   func()
+	OnSessionEnd  func(chatID string)
+	Dispatcher    *tools.Dispatcher
+	Folders       *tools.FolderStore
+	ToolLogDetail string
+	Logger        *log.Logger
 }
 
 // NewSessionManager constructs a SessionManager.
@@ -67,21 +83,37 @@ func NewSessionManager(cfg SessionManagerConfig) *SessionManager {
 		logger = log.Default()
 	}
 	return &SessionManager{
-		opener:      cfg.Opener,
-		deviceID:    cfg.DeviceID,
-		authState:   cfg.AuthState,
-		onAuthError: cfg.OnAuthError,
-		dispatcher:  cfg.Dispatcher,
-		folders:     cfg.Folders,
-		log:         logger,
-		active:      make(map[string]*managedSession),
-		failed:      make(map[string]uint64),
+		opener:        cfg.Opener,
+		deviceID:      cfg.DeviceID,
+		authState:     cfg.AuthState,
+		onAuthError:   cfg.OnAuthError,
+		onSessionEnd:  cfg.OnSessionEnd,
+		dispatcher:    cfg.Dispatcher,
+		folders:       cfg.Folders,
+		toolLogDetail: normalizeToolLogDetail(cfg.ToolLogDetail),
+		log:           logger,
+		active:        make(map[string]*managedSession),
+		failed:        make(map[string]uint64),
+	}
+}
+
+func normalizeToolLogDetail(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "names":
+		return "names"
+	case "full":
+		return "full"
+	default:
+		return "off"
 	}
 }
 
 // SetDesired updates the desired list of conversation routing keys and reconciles streams.
 func (sm *SessionManager) SetDesired(ctx context.Context, keys []string) {
 	sm.mu.Lock()
+	if ctx != nil && ctx.Err() == nil {
+		sm.rootCtx = ctx
+	}
 	seen := make(map[string]bool, len(keys))
 	clean := make([]string, 0, len(keys))
 	for _, k := range keys {
@@ -98,9 +130,32 @@ func (sm *SessionManager) SetDesired(ctx context.Context, keys []string) {
 	sm.Reconcile(ctx)
 }
 
+// ReconnectAll cancels all active ExecuteRemoteTools streams without ending their
+// chat commands and immediately triggers reconciliation under the root context.
+func (sm *SessionManager) ReconnectAll(reason string) {
+	sm.mu.Lock()
+	count := len(sm.active)
+	if count > 0 {
+		sm.log.Printf("[connector] Reconnecting %d active session(s) (%s).", count, reason)
+	}
+	for key, sess := range sm.active {
+		sess.skipEnd = true
+		sess.cancel()
+		delete(sm.active, key)
+	}
+	// Clear terminal failure latches so active desired sessions can recover after env_change.
+	clear(sm.failed)
+	ctx := sm.rootCtx
+	sm.mu.Unlock()
+
+	if ctx != nil && ctx.Err() == nil {
+		sm.Reconcile(ctx)
+	}
+}
+
 // Reconcile starts missing sessions and cancels removed or account-stale sessions.
 func (sm *SessionManager) Reconcile(ctx context.Context) {
-	if ctx.Err() != nil {
+	if ctx == nil || ctx.Err() != nil {
 		return
 	}
 	devID := ""
@@ -113,18 +168,18 @@ func (sm *SessionManager) Reconcile(ctx context.Context) {
 	}
 
 	sm.mu.Lock()
+	sm.rootCtx = ctx
 	desiredSet := make(map[string]bool, len(sm.desired))
 	for _, k := range sm.desired {
 		desiredSet[k] = true
 	}
 
+	var endedChatIDs []string
 	for key, sess := range sm.active {
 		if !desiredSet[key] || !tokenValid || devID == "" || sess.acctKey != acctKey || sess.acctSeq != acctSeq {
 			sess.cancel()
 			delete(sm.active, key)
-			if sm.dispatcher != nil && sm.dispatcher.Commands != nil {
-				sm.dispatcher.Commands.TerminateChat(key)
-			}
+			endedChatIDs = append(endedChatIDs, sm.markEndedLocked(sess)...)
 		}
 	}
 
@@ -151,6 +206,44 @@ func (sm *SessionManager) Reconcile(ctx context.Context) {
 		}
 	}
 	sm.mu.Unlock()
+
+	sm.notifySessionEnds(endedChatIDs)
+}
+
+func (sm *SessionManager) markEndedLocked(sess *managedSession) []string {
+	if sess.skipEnd || sess.ended {
+		return nil
+	}
+	sess.ended = true
+	ids := []string{sess.key}
+	for id := range sess.chatIDs {
+		if id != "" && id != sess.key {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+func (sm *SessionManager) notifySessionEnds(chatIDs []string) {
+	for _, chatID := range chatIDs {
+		if sm.onSessionEnd != nil {
+			sm.onSessionEnd(chatID)
+		} else if sm.dispatcher != nil && sm.dispatcher.Commands != nil {
+			sm.dispatcher.Commands.TerminateChat(chatID)
+		}
+	}
+}
+
+func (sm *SessionManager) recordChatID(sess *managedSession, chatID string) {
+	if chatID == "" || chatID == sess.key {
+		return
+	}
+	sm.mu.Lock()
+	if sess.chatIDs == nil {
+		sess.chatIDs = make(map[string]bool)
+	}
+	sess.chatIDs[chatID] = true
+	sm.mu.Unlock()
 }
 
 // Wait blocks until all active session loops exit.
@@ -166,7 +259,9 @@ func (sm *SessionManager) runLoop(ctx context.Context, sess *managedSession, dev
 		if cur, ok := sm.active[sess.key]; ok && cur == sess {
 			delete(sm.active, sess.key)
 		}
+		endedChatIDs := sm.markEndedLocked(sess)
 		sm.mu.Unlock()
+		sm.notifySessionEnds(endedChatIDs)
 	}()
 
 	backoff := sessionRetryBase
@@ -242,6 +337,8 @@ func (sm *SessionManager) runSingleStream(ctx context.Context, sess *managedSess
 			chatID := resp.ConversationID
 			if chatID == "" {
 				chatID = sess.key
+			} else {
+				sm.recordChatID(sess, chatID)
 			}
 
 			responses := make([]*proto.FunctionResponse, 0, len(resp.ToolCall.FunctionCalls))
@@ -258,7 +355,7 @@ func (sm *SessionManager) runSingleStream(ctx context.Context, sess *managedSess
 					AccountKey: sess.acctKey,
 				}
 				tr := sm.dispatcher.Dispatch(ctx, execCtx, fc.Name, args)
-				sm.log.Printf("[connector]   -> %s", fc.Name)
+				sm.logToolExecution(fc.Name, args, tr.Data)
 
 				rs, convErr := proto.RobinStructFromMap(tr.Data)
 				if convErr != nil {
@@ -286,4 +383,147 @@ func (sm *SessionManager) runSingleStream(ctx context.Context, sess *managedSess
 			return true, nil
 		}
 	}
+}
+
+func (sm *SessionManager) logToolExecution(name string, args, result map[string]any) {
+	switch sm.toolLogDetail {
+	case "names":
+		sm.log.Printf("[connector]   -> %s", name)
+	case "full":
+		sm.log.Printf("[connector]   -> %s args=%s result=%s", name, formatSanitizedToolMap(args), formatSanitizedToolMap(result))
+	}
+}
+
+func formatSanitizedToolMap(m map[string]any) string {
+	if len(m) == 0 {
+		return "{}"
+	}
+	sanitized := sanitizeToolValue("", m)
+	b, err := json.Marshal(sanitized)
+	if err != nil {
+		return "{}"
+	}
+	if len(b) > maxToolLogTotalBytes {
+		return truncateUTF8(string(b), maxToolLogTotalBytes) + "...(truncated)"
+	}
+	return string(b)
+}
+
+func sanitizeToolValue(key string, v any) any {
+	if isSensitiveToolKey(key) {
+		return "[REDACTED]"
+	}
+	switch x := v.(type) {
+	case nil, bool, int, int64, float64:
+		return x
+	case string:
+		if looksLikeSecretValue(x) {
+			return "[REDACTED]"
+		}
+		if len(x) > maxToolLogFieldBytes {
+			return truncateUTF8(x, maxToolLogFieldBytes) + fmt.Sprintf("...(%d bytes)", len(x))
+		}
+		return x
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, val := range x {
+			out[k] = sanitizeToolValue(k, val)
+		}
+		return out
+	case []any:
+		const maxSliceItems = 16
+		limit := len(x)
+		if limit > maxSliceItems {
+			limit = maxSliceItems
+		}
+		out := make([]any, 0, limit+1)
+		for i := range limit {
+			out = append(out, sanitizeToolValue(key, x[i]))
+		}
+		if len(x) > maxSliceItems {
+			out = append(out, fmt.Sprintf("...(%d more)", len(x)-maxSliceItems))
+		}
+		return out
+	case []string:
+		const maxSliceItems = 16
+		limit := len(x)
+		if limit > maxSliceItems {
+			limit = maxSliceItems
+		}
+		out := make([]any, 0, limit+1)
+		for i := range limit {
+			out = append(out, sanitizeToolValue(key, x[i]))
+		}
+		if len(x) > maxSliceItems {
+			out = append(out, fmt.Sprintf("...(%d more)", len(x)-maxSliceItems))
+		}
+		return out
+	default:
+		s := fmt.Sprint(x)
+		if looksLikeSecretValue(s) {
+			return "[REDACTED]"
+		}
+		if len(s) > maxToolLogFieldBytes {
+			return truncateUTF8(s, maxToolLogFieldBytes) + fmt.Sprintf("...(%d bytes)", len(s))
+		}
+		return s
+	}
+}
+
+func isSensitiveToolKey(key string) bool {
+	if key == "" {
+		return false
+	}
+	lower := strings.ToLower(key)
+	for _, pat := range []string{
+		"token",
+		"secret",
+		"password",
+		"passwd",
+		"authorization",
+		"cookie",
+		"credential",
+		"api_key",
+		"apikey",
+		"private_key",
+		"auth_key",
+		"access_key",
+		"bearer",
+	} {
+		if strings.Contains(lower, pat) {
+			return true
+		}
+	}
+	return false
+}
+
+func looksLikeSecretValue(s string) bool {
+	trimmed := strings.TrimSpace(s)
+	lower := strings.ToLower(trimmed)
+	for _, prefix := range []string{
+		"bearer ",
+		"ya29.",
+		"1//",
+		"gocspx-",
+		"sk-",
+		"ghp_",
+		"glpat-",
+		"-----begin ",
+	} {
+		if strings.HasPrefix(lower, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func truncateUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
 }

@@ -499,15 +499,42 @@ func (s *FolderStore) AuthorizePath(acct, chat, rawPath string) (string, error) 
 	if err != nil {
 		return "", err
 	}
+	if err := s.verifyCanonicalAllowed(canon, allowed, taskDir); err != nil {
+		return "", err
+	}
+	return canon, nil
+}
+
+// VerifyResolvedPath verifies an already-resolved canonical path (such as from /proc/self/fd)
+// remains within authorized folders or the chat's own task directory and outside forbidden paths.
+func (s *FolderStore) VerifyResolvedPath(acct, chat, realPath string) error {
+	canon := filepath.Clean(realPath)
+	allowed := s.ChatFolders(acct, chat)
+	taskDir, err := s.ChatTaskDir(acct, chat)
+	if err == nil && taskDir != "" {
+		allowed = appendUnique(allowed, taskDir)
+	}
+	return s.verifyCanonicalAllowed(canon, allowed, taskDir)
+}
+
+func (s *FolderStore) verifyCanonicalAllowed(canon string, allowed []string, taskDir string) error {
+	if isForbiddenOSRoot(canon) {
+		return ErrPathAccessDenied
+	}
+	// The chat's own task scratch directory lives under Gemini's data dir, so allow it
+	// explicitly before applying sensitive-user-path checks.
+	if taskDir != "" && IsWithin(taskDir, canon) {
+		return nil
+	}
 	if isForbiddenSystemPath(canon) {
-		return "", ErrPathAccessDenied
+		return ErrPathAccessDenied
 	}
 	for _, root := range allowed {
 		if IsWithin(root, canon) {
-			return canon, nil
+			return nil
 		}
 	}
-	return "", ErrPathAccessDenied
+	return ErrPathAccessDenied
 }
 
 // HasTraversal checks for NUL bytes or '..' path elements before resolution.
@@ -613,7 +640,66 @@ func validateConnectPath(rawPath string) (string, string, error) {
 	return canon, "", nil
 }
 
-func isForbiddenSystemPath(canon string) bool {
+var (
+	sensitiveHomeDirs = []string{
+		".ssh",
+		".gnupg",
+		".aws",
+		".kube",
+		".azure",
+		".config/gemini-desktop",
+		".config/Gemini",
+		".local/share/gemini-desktop",
+		".local/state/gemini-desktop",
+		".config/google-chrome",
+		".config/chromium",
+		".mozilla",
+		".password-store",
+		".local/share/keyrings",
+	}
+	sensitiveHomeFiles = []string{
+		".netrc",
+		"_netrc",
+		".npmrc",
+		".pypirc",
+		".git-credentials",
+	}
+)
+
+func sensitiveDirsForHost() []string {
+	var dirs []string
+	if home, err := os.UserHomeDir(); err == nil && home != "" && home != "/" {
+		for _, sub := range sensitiveHomeDirs {
+			dirs = appendUnique(dirs, filepath.Join(home, filepath.FromSlash(sub)))
+		}
+	}
+	if xdgCfg := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); xdgCfg != "" {
+		for _, sub := range []string{"gemini-desktop", "Gemini", "google-chrome", "chromium"} {
+			dirs = appendUnique(dirs, filepath.Join(xdgCfg, sub))
+		}
+	}
+	if xdgData := strings.TrimSpace(os.Getenv("XDG_DATA_HOME")); xdgData != "" {
+		for _, sub := range []string{"gemini-desktop", "keyrings"} {
+			dirs = appendUnique(dirs, filepath.Join(xdgData, sub))
+		}
+	}
+	if xdgState := strings.TrimSpace(os.Getenv("XDG_STATE_HOME")); xdgState != "" {
+		dirs = appendUnique(dirs, filepath.Join(xdgState, "gemini-desktop"))
+	}
+	return dirs
+}
+
+func sensitiveFilesForHost() []string {
+	var files []string
+	if home, err := os.UserHomeDir(); err == nil && home != "" && home != "/" {
+		for _, name := range sensitiveHomeFiles {
+			files = appendUnique(files, filepath.Join(home, name))
+		}
+	}
+	return files
+}
+
+func isForbiddenOSRoot(canon string) bool {
 	if canon == "/" {
 		return true
 	}
@@ -626,12 +712,29 @@ func isForbiddenSystemPath(canon string) bool {
 			return true
 		}
 	}
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		for _, sub := range []string{".ssh", ".gnupg", ".aws", ".kube"} {
-			sens := filepath.Join(home, sub)
-			if canon == sens || IsWithin(sens, canon) {
-				return true
-			}
+	return false
+}
+
+func isForbiddenSystemPath(canon string) bool {
+	if isForbiddenOSRoot(canon) {
+		return true
+	}
+	for _, sens := range sensitiveDirsForHost() {
+		sensCanon := sens
+		if c, err := ResolveCanonical(sens); err == nil {
+			sensCanon = c
+		}
+		if canon == sensCanon || IsWithin(sensCanon, canon) {
+			return true
+		}
+	}
+	for _, sensFile := range sensitiveFilesForHost() {
+		sensCanon := sensFile
+		if c, err := ResolveCanonical(sensFile); err == nil {
+			sensCanon = c
+		}
+		if canon == sensCanon {
+			return true
 		}
 	}
 	return false

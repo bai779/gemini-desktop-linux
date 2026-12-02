@@ -19,6 +19,7 @@ const (
 	maxCommandLifetime    = 30 * time.Minute
 	finishedTTL           = 15 * time.Minute
 	maxRetainedCommands   = 64
+	terminateGraceTimeout = 500 * time.Millisecond
 )
 
 type outputBuffer struct {
@@ -291,21 +292,114 @@ func (m *CommandManager) SendInput(chatID, id, input string, terminate bool, wai
 	return commandOutcomeStruct(rc, 0), nil
 }
 
-// TerminateChat cancels all running commands belonging to chatID.
+// TerminateChat gracefully terminates all running commands belonging to chatID
+// (SIGTERM followed by SIGKILL after a short grace period) and removes them from tracking.
 func (m *CommandManager) TerminateChat(chatID string) {
+	if m == nil {
+		return
+	}
 	m.mu.Lock()
 	var toStop []*runningCommand
-	for _, rc := range m.items {
+	for id, rc := range m.items {
 		if rc.chatID == chatID {
 			toStop = append(toStop, rc)
+			delete(m.items, id)
 		}
 	}
 	m.mu.Unlock()
+	terminateCommands(toStop)
+}
+
+// TerminateAll gracefully terminates all tracked commands across all chats and clears tracking.
+func (m *CommandManager) TerminateAll() {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	toStop := make([]*runningCommand, 0, len(m.items))
+	for _, rc := range m.items {
+		toStop = append(toStop, rc)
+	}
+	clear(m.items)
+	m.mu.Unlock()
+	terminateCommands(toStop)
+}
+
+func terminateCommands(toStop []*runningCommand) {
+	if len(toStop) == 0 {
+		return
+	}
+	type targetProc struct {
+		rc   *runningCommand
+		pgid int
+	}
+	var active []targetProc
 	for _, rc := range toStop {
+		rc.mu.Lock()
+		done := rc.completed
+		rc.mu.Unlock()
+		pgid := 0
 		if rc.cmd != nil && rc.cmd.Process != nil {
-			_ = syscall.Kill(-rc.cmd.Process.Pid, syscall.SIGKILL)
+			pgid = rc.cmd.Process.Pid
 		}
-		rc.cancel()
+		if pgid > 0 && (!done || syscall.Kill(-pgid, 0) == nil) {
+			_ = syscall.Kill(-pgid, syscall.SIGTERM)
+			active = append(active, targetProc{rc: rc, pgid: pgid})
+		} else {
+			rc.cancel()
+		}
+	}
+	if len(active) == 0 {
+		return
+	}
+
+	isGroupAlive := func(t targetProc) bool {
+		select {
+		case <-t.rc.done:
+		default:
+			return true
+		}
+		return t.pgid > 0 && syscall.Kill(-t.pgid, 0) == nil
+	}
+
+	deadline := time.Now().Add(terminateGraceTimeout)
+	for time.Now().Before(deadline) {
+		anyAlive := false
+		for _, t := range active {
+			if isGroupAlive(t) {
+				anyAlive = true
+				break
+			}
+		}
+		if !anyAlive {
+			for _, t := range active {
+				t.rc.cancel()
+			}
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	for _, t := range active {
+		if isGroupAlive(t) && t.pgid > 0 {
+			_ = syscall.Kill(-t.pgid, syscall.SIGKILL)
+		}
+		t.rc.cancel()
+	}
+
+	reapDeadline := time.Now().Add(time.Second)
+	for time.Now().Before(reapDeadline) {
+		anyAlive := false
+		for _, t := range active {
+			if isGroupAlive(t) {
+				anyAlive = true
+				break
+			}
+		}
+		if !anyAlive {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
