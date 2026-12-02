@@ -553,3 +553,39 @@ func TestBrowserPolicyGating(t *testing.T) {
 		t.Fatalf("expected browser_evaluate_script allowed, got %#v", r.Data)
 	}
 }
+
+func TestBrowserInvalidateProbeCache(t *testing.T) {
+	mgr := NewBrowserManager("http://127.0.0.1:1", false, "none", nil)
+	mgr.mu.Lock()
+	mgr.probeAt = mgr.probeAt.Add(0) // just verify field access
+	mgr.probeOK = true
+	mgr.mu.Unlock()
+
+	// Seed non-zero probeAt via time.Now() by calling Available() on unreachable port,
+	// then mark probeOK=true and ensure InvalidateProbeCache clears both.
+	if mgr.Available() {
+		t.Fatal("expected Available()=false on closed port")
+	}
+	mgr.mu.Lock()
+	if mgr.probeAt.IsZero() {
+		mgr.mu.Unlock()
+		t.Fatal("expected probeAt set after Available()")
+	}
+	mgr.probeOK = true
+	mgr.mu.Unlock()
+
+	if !mgr.Available() {
+		t.Fatal("expected cached probeOK=true to be returned before invalidation")
+	}
+
+	mgr.InvalidateProbeCache()
+	mgr.mu.Lock()
+	if !mgr.probeAt.IsZero() || mgr.probeOK {
+		mgr.mu.Unlock()
+		t.Fatalf("expected probeAt zero and probeOK false after InvalidateProbeCache")
+	}
+	mgr.mu.Unlock()
+	if mgr.Available() {
+		t.Fatal("expected Available() to re-probe and return false after InvalidateProbeCache")
+	}
+}

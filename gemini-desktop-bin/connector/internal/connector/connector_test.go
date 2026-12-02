@@ -333,3 +333,253 @@ func TestEndToEndAppUDSAndToolStream(t *testing.T) {
 		t.Fatal("App.Run did not exit on BYE")
 	}
 }
+
+func TestDeviceRegistrarTriggerImmediateAndCallback(t *testing.T) {
+	var mu sync.Mutex
+	var regCount int
+	cbCh := make(chan string, 4)
+
+	reg := NewDeviceRegistrar(RegistrarConfig{
+		Debounce:      10 * time.Second,
+		Heartbeat:     time.Hour,
+		HasDeviceID:   func() bool { return true },
+		HasValidToken: func() bool { return true },
+		RegisterFn: func(context.Context) error {
+			mu.Lock()
+			regCount++
+			mu.Unlock()
+			return nil
+		},
+		OnRegistered: func(reason string) {
+			cbCh <- reason
+		},
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go reg.Run(ctx)
+
+	reg.TriggerImmediate("capabilities_changed")
+	// Subsequent normal Trigger must not overwrite pending capabilities_changed reason.
+	reg.Trigger("folders_changed")
+
+	select {
+	case reason := <-cbCh:
+		if reason != "capabilities_changed" {
+			t.Fatalf("OnRegistered reason = %q, want capabilities_changed", reason)
+		}
+	case <-time.After(1 * time.Second):
+		t.Fatal("TriggerImmediate did not bypass 10s debounce")
+	}
+
+	mu.Lock()
+	if regCount < 1 {
+		mu.Unlock()
+		t.Fatalf("expected regCount >= 1, got %d", regCount)
+	}
+	mu.Unlock()
+}
+
+func TestSandboxPolicyIPCImmediateRegisterAndReconnect(t *testing.T) {
+	stateDir := t.TempDir()
+	workDir := t.TempDir()
+	sockPath := filepath.Join(t.TempDir(), "conn.sock")
+
+	streamOpenedCh := make(chan struct{}, 8)
+	regCh := make(chan *proto.RegisterDeviceRequest, 8)
+
+	p := new(http.Protocols)
+	p.SetUnencryptedHTTP2(true)
+	h2cSrv := &http.Server{
+		Protocols: p,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case rpc.MethodRegister:
+				frame, err := rpc.ReadFrame(r.Body)
+				if err != nil {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				var req proto.RegisterDeviceRequest
+				_ = proto.Unmarshal(frame, &req)
+				regCh <- &req
+
+				rb, _ := proto.Marshal(&proto.RegisterDeviceResponse{FCMToken: req.FCMToken})
+				w.Header().Set("Content-Type", "application/grpc")
+				w.Header().Set("Trailer", "Grpc-Status")
+				w.WriteHeader(http.StatusOK)
+				_ = rpc.WriteFrame(w, rb)
+				w.Header().Set("Grpc-Status", "0")
+			case rpc.MethodExecuteRemote:
+				f1, err := rpc.ReadFrame(r.Body)
+				if err != nil {
+					return
+				}
+				var cReq proto.ExecuteRemoteToolsRequest
+				_ = proto.Unmarshal(f1, &cReq)
+
+				streamOpenedCh <- struct{}{}
+
+				w.Header().Set("Content-Type", "application/grpc")
+				w.Header().Set("Trailer", "Grpc-Status")
+				w.WriteHeader(http.StatusOK)
+				ack, _ := proto.Marshal(&proto.ExecuteRemoteToolsResponse{
+					ConnectAck: &proto.RemoteToolConnectResponse{Connected: true, SessionID: "s-1"},
+				})
+				_ = rpc.WriteFrame(w, ack)
+				if fl, ok := w.(http.Flusher); ok {
+					fl.Flush()
+				}
+				// Hold stream open until client cancels (e.g. ReconnectAll).
+				<-r.Context().Done()
+			}
+		}),
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = h2cSrv.Serve(ln) }()
+	defer h2cSrv.Close()
+
+	app, err := NewApp(Options{
+		SessionPipe:         sockPath,
+		ServerOverride:      ln.Addr().String(),
+		Insecure:            true,
+		StateDir:            stateDir,
+		EnableRemoteCommand: true,
+		NetworkPolicy:       proto.NetworkAccessAsk,
+	})
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	// Intentionally keep a long debounce (5s) so only TriggerImmediate can pass within 1.5s,
+	// after seeding initial registration quickly.
+	app.registrar.debounce = 20 * time.Millisecond
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	appDone := make(chan error, 1)
+	go func() { appDone <- app.Run(ctx) }()
+
+	conn, err := net.Dial("unix", sockPath)
+	if err != nil {
+		t.Fatalf("dial unix: %v", err)
+	}
+	defer conn.Close()
+	r := bufio.NewReader(conn)
+	send := func(m any) ipc.Reply {
+		b, _ := json.Marshal(m)
+		_, _ = conn.Write(append(b, '\n'))
+		for {
+			line, err := r.ReadBytes('\n')
+			if err != nil {
+				t.Fatalf("read line: %v", err)
+			}
+			var probe map[string]any
+			_ = json.Unmarshal(line, &probe)
+			if probe["cmd"] == "REPLY" {
+				var rep ipc.Reply
+				_ = json.Unmarshal(line, &rep)
+				return rep
+			}
+		}
+	}
+
+	if rep := send(map[string]any{"id": "1", "cmd": "HELLO", "device_id": "dev-pol"}); !rep.OK {
+		t.Fatalf("HELLO failed: %#v", rep)
+	}
+	if rep := send(map[string]any{
+		"id":            "2",
+		"cmd":           "TOKEN",
+		"access_token":  "tok-pol",
+		"expires_at_ms": time.Now().Add(time.Hour).UnixMilli(),
+		"account_key":   "acct-pol",
+	}); !rep.OK {
+		t.Fatalf("TOKEN failed: %#v", rep)
+	}
+	if rep := send(map[string]any{"id": "3", "cmd": "ATTACH_FOLDER", "chat": "chat-pol", "path": workDir}); !rep.OK {
+		t.Fatalf("ATTACH_FOLDER failed: %#v", rep)
+	}
+	if rep := send(map[string]any{"id": "4", "cmd": "SET_SESSIONS", "keys": []string{"chat-pol"}}); !rep.OK {
+		t.Fatalf("SET_SESSIONS failed: %#v", rep)
+	}
+
+	// Wait for initial registration and initial stream open.
+	select {
+	case <-regCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for initial RegisterDevice")
+	}
+	select {
+	case <-streamOpenedCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for initial ExecuteRemoteTools stream")
+	}
+
+	// Drain any extra initial debounced registrations, then set a 10s debounce to prove
+	// SET_SANDBOX_POLICY bypasses debounce immediately.
+drainLoop:
+	for {
+		select {
+		case <-regCh:
+		case <-time.After(80 * time.Millisecond):
+			break drainLoop
+		}
+	}
+	app.registrar.debounce = 10 * time.Second
+
+	// Send SET_SANDBOX_POLICY flipping all 5 fields.
+	rep := send(map[string]any{
+		"id":                   "5",
+		"cmd":                  "SET_SANDBOX_POLICY",
+		"command_sandbox":      false,
+		"restrict_file_tools":  false,
+		"browser_tools":        true,
+		"browser_script_tools": true,
+		"use_antigravity_mcp":  false,
+	})
+	if !rep.OK || rep.CommandSandbox == nil || *rep.CommandSandbox ||
+		rep.RestrictFileTools == nil || *rep.RestrictFileTools ||
+		rep.BrowserTools == nil || !*rep.BrowserTools ||
+		rep.BrowserScriptTools == nil || !*rep.BrowserScriptTools ||
+		rep.UseAntigravityMcp == nil || *rep.UseAntigravityMcp {
+		t.Fatalf("unexpected SET_SANDBOX_POLICY reply: %#v", rep)
+	}
+
+	// Expect immediate RegisterDevice with CapabilityFullFSAccess (497).
+	var gotFullFS bool
+	select {
+	case req := <-regCh:
+		for _, c := range req.DesktopDeviceInfo.SupportedClientCapabilities {
+			if c == proto.CapabilityFullFSAccess {
+				gotFullFS = true
+				break
+			}
+		}
+	case <-time.After(1500 * time.Millisecond):
+		t.Fatal("SET_SANDBOX_POLICY did not trigger immediate RegisterDevice")
+	}
+	if !gotFullFS {
+		t.Fatalf("expected CapabilityFullFSAccess (%d) in RegisterDevice", proto.CapabilityFullFSAccess)
+	}
+
+	// Expect active ExecuteRemoteTools stream to reconnect after capabilities_changed.
+	select {
+	case <-streamOpenedCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected ExecuteRemoteTools stream reconnect after capabilities_changed")
+	}
+
+	if rep := send(map[string]any{"id": "6", "cmd": "BYE"}); !rep.OK {
+		t.Fatalf("BYE failed: %#v", rep)
+	}
+	select {
+	case err := <-appDone:
+		if err != nil {
+			t.Fatalf("App.Run exited with error: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("App.Run did not exit on BYE")
+	}
+}

@@ -46,9 +46,11 @@ func DefaultSandboxConfigPath() (string, error) {
 
 // SandboxPolicyStore persists SandboxPolicy and applies environment overrides.
 type SandboxPolicyStore struct {
-	mu       sync.Mutex
-	filePath string
-	policy   SandboxPolicy
+	mu         sync.Mutex
+	filePath   string
+	policy     SandboxPolicy
+	lastExists bool
+	lastInfo   os.FileInfo
 }
 
 // NewSandboxPolicyStore loads or initializes a SandboxPolicyStore at filePath.
@@ -79,13 +81,57 @@ func (s *SandboxPolicyStore) FilePath() string {
 func (s *SandboxPolicyStore) load() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	raw, err := os.ReadFile(s.filePath)
+	info, err := os.Stat(s.filePath)
 	if err != nil {
 		if os.IsNotExist(err) {
+			s.lastExists = false
+			s.lastInfo = nil
 			return nil
 		}
 		return fmt.Errorf("read sandbox policy %s: %w", s.filePath, err)
 	}
+	raw, err := os.ReadFile(s.filePath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			s.lastExists = false
+			s.lastInfo = nil
+			return nil
+		}
+		return fmt.Errorf("read sandbox policy %s: %w", s.filePath, err)
+	}
+	s.applyFileBytesLocked(raw, info)
+	return nil
+}
+
+func (s *SandboxPolicyStore) reloadIfChangedLocked() {
+	info, err := os.Stat(s.filePath)
+	if err != nil {
+		if os.IsNotExist(err) && s.lastExists {
+			s.policy = DefaultSandboxPolicy()
+			s.lastExists = false
+			s.lastInfo = nil
+		}
+		return
+	}
+	if s.lastExists && s.lastInfo != nil &&
+		os.SameFile(s.lastInfo, info) &&
+		info.ModTime().Equal(s.lastInfo.ModTime()) &&
+		info.Size() == s.lastInfo.Size() {
+		return
+	}
+	raw, err := os.ReadFile(s.filePath)
+	if err != nil {
+		if os.IsNotExist(err) && s.lastExists {
+			s.policy = DefaultSandboxPolicy()
+			s.lastExists = false
+			s.lastInfo = nil
+		}
+		return
+	}
+	s.applyFileBytesLocked(raw, info)
+}
+
+func (s *SandboxPolicyStore) applyFileBytesLocked(raw []byte, info os.FileInfo) {
 	var loaded struct {
 		CommandSandbox     *bool `json:"commandSandbox"`
 		RestrictFileTools  *bool `json:"restrictFileTools"`
@@ -94,33 +140,43 @@ func (s *SandboxPolicyStore) load() error {
 		UseAntigravityMcp  *bool `json:"useAntigravityMcp"`
 	}
 	if err := json.Unmarshal(raw, &loaded); err != nil {
-		// Preserve defaults if config is corrupt rather than blocking connector startup.
-		return nil
+		// Preserve defaults/current policy if config is corrupt rather than blocking connector startup.
+		s.lastExists = true
+		s.lastInfo = info
+		return
 	}
+	next := DefaultSandboxPolicy()
 	if loaded.CommandSandbox != nil {
-		s.policy.CommandSandbox = *loaded.CommandSandbox
+		next.CommandSandbox = *loaded.CommandSandbox
 	}
 	if loaded.RestrictFileTools != nil {
-		s.policy.RestrictFileTools = *loaded.RestrictFileTools
+		next.RestrictFileTools = *loaded.RestrictFileTools
 	}
 	if loaded.BrowserTools != nil {
-		s.policy.BrowserTools = *loaded.BrowserTools
+		next.BrowserTools = *loaded.BrowserTools
 	}
 	if loaded.BrowserScriptTools != nil {
-		s.policy.BrowserScriptTools = *loaded.BrowserScriptTools
+		next.BrowserScriptTools = *loaded.BrowserScriptTools
 	}
 	if loaded.UseAntigravityMcp != nil {
-		s.policy.UseAntigravityMcp = *loaded.UseAntigravityMcp
+		next.UseAntigravityMcp = *loaded.UseAntigravityMcp
 	}
-	return nil
+	s.policy = next
+	s.lastExists = true
+	s.lastInfo = info
 }
 
 // Policy returns the effective SandboxPolicy including GEMINI_DISABLE_SANDBOX,
 // GEMINI_UNRESTRICTED_FILES, GEMINI_ENABLE_BROWSER_TOOLS, and GEMINI_ENABLE_BROWSER_SCRIPT_TOOLS overrides.
 func (s *SandboxPolicyStore) Policy() SandboxPolicy {
 	s.mu.Lock()
+	s.reloadIfChangedLocked()
 	p := s.policy
 	s.mu.Unlock()
+	return applyPolicyEnvOverrides(p)
+}
+
+func applyPolicyEnvOverrides(p SandboxPolicy) SandboxPolicy {
 	if isTruthyEnv("GEMINI_DISABLE_SANDBOX") {
 		p.CommandSandbox = false
 	}
@@ -170,6 +226,7 @@ func (s *SandboxPolicyStore) UpdateMcp(useAntigravityMcp *bool) (SandboxPolicy, 
 		return s.Policy(), nil
 	}
 	s.mu.Lock()
+	s.reloadIfChangedLocked()
 	next := s.policy
 	next.UseAntigravityMcp = *useAntigravityMcp
 	if err := s.saveLocked(next); err != nil {
@@ -178,7 +235,7 @@ func (s *SandboxPolicyStore) UpdateMcp(useAntigravityMcp *bool) (SandboxPolicy, 
 	}
 	s.policy = next
 	s.mu.Unlock()
-	return s.Policy(), nil
+	return applyPolicyEnvOverrides(next), nil
 }
 
 // Update modifies non-nil sandbox/file fields, persists sandbox.json atomically, and returns
@@ -194,6 +251,7 @@ func (s *SandboxPolicyStore) UpdateAll(commandSandbox, restrictFileTools, browse
 		return s.Policy(), nil
 	}
 	s.mu.Lock()
+	s.reloadIfChangedLocked()
 	next := s.policy
 	if commandSandbox != nil {
 		next.CommandSandbox = *commandSandbox
@@ -213,7 +271,7 @@ func (s *SandboxPolicyStore) UpdateAll(commandSandbox, restrictFileTools, browse
 	}
 	s.policy = next
 	s.mu.Unlock()
-	return s.Policy(), nil
+	return applyPolicyEnvOverrides(next), nil
 }
 
 func (s *SandboxPolicyStore) saveLocked(p SandboxPolicy) error {
@@ -230,7 +288,14 @@ func (s *SandboxPolicyStore) saveLocked(p SandboxPolicy) error {
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, s.filePath)
+	if err := os.Rename(tmp, s.filePath); err != nil {
+		return err
+	}
+	if info, err := os.Stat(s.filePath); err == nil {
+		s.lastExists = true
+		s.lastInfo = info
+	}
+	return nil
 }
 
 func isTruthyEnv(name string) bool {

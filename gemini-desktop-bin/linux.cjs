@@ -56,9 +56,11 @@ function connectorPath() {
 }
 
 app.setDesktopName(desktopId);
-// Electron 44 uses this portal on Wayland. Preserve features from the system wrapper.
+// Electron 44 uses this portal on Wayland. GNOME also requires GlobalShortcutsPortalPreferredTrigger.
+// Preserve features from the system wrapper.
 const features = new Set(app.commandLine.getSwitchValue('enable-features').split(',').filter(Boolean));
 features.add('GlobalShortcutsPortal');
+features.add('GlobalShortcutsPortalPreferredTrigger');
 app.commandLine.appendSwitch('enable-features', [...features].join(','));
 
 let emit;
@@ -304,6 +306,17 @@ function showMainWindow(win) {
   }
 }
 
+function toggleMainWindow(win, showFn, hideFn) {
+  const target = win && !win.isDestroyed() ? win : mainWindow();
+  const visible = Boolean(target && !target.isDestroyed() && target.isVisible() && !target.isMinimized?.());
+  const shouldHide = visible && (isWaylandSession() || Boolean(target.isFocused?.()));
+  if (shouldHide) {
+    hideFn?.();
+  } else {
+    showFn?.();
+  }
+}
+
 function trackMinichatBounds(win, onMove, onResize) {
   if (!win || win.isDestroyed() || minichatBoundsTracked.has(win)) return;
   minichatBoundsTracked.add(win);
@@ -326,6 +339,7 @@ function trackMinichatBounds(win, onMove, onResize) {
 
 function suppressShortcut() {
   if (!setting('disableShortcutInFullScreen', true)) return false;
+  if (isWaylandSession()) return false;
   try {
     const info = addon().getForegroundAppInfo();
     if (!info.hwnd || info.processId === process.pid) return false;
@@ -1128,8 +1142,13 @@ async function setSandboxPolicy(patch) {
   }
   const effective = getSandboxPolicy();
   try {
-    await authHooks?.sendSandboxPolicy?.(effective);
-  } catch {}
+    const ipcRes = await authHooks?.sendSandboxPolicy?.(effective);
+    if (authHooks?.sendSandboxPolicy && (!ipcRes || ipcRes.ok === false)) {
+      console.warn('[linux] SET_SANDBOX_POLICY did not apply cleanly:', ipcRes?.error || 'no reply');
+    }
+  } catch (error) {
+    console.warn('[linux] SET_SANDBOX_POLICY failed:', error?.message || error);
+  }
   return {ok: true, ...effective};
 }
 
@@ -1196,5 +1215,6 @@ module.exports = {
   trackMainWindowBounds,
   hideMainWindow,
   showMainWindow,
+  toggleMainWindow,
   trackMinichatBounds,
 };

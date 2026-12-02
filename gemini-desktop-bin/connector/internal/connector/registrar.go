@@ -100,6 +100,7 @@ type DeviceRegistrar struct {
 	hasDeviceID   func() bool
 	hasValidToken func() bool
 	registerFn    func(context.Context) error
+	onRegistered  func(reason string)
 	onAuthError   func()
 	onNeedToken   func()
 	log           *log.Logger
@@ -107,7 +108,9 @@ type DeviceRegistrar struct {
 	mu            sync.Mutex
 	pending       bool
 	pendingReason string
+	triggerSeq    uint64
 	wakeCh        chan struct{}
+	wakeNowCh     chan struct{}
 }
 
 // RegistrarConfig configures a DeviceRegistrar.
@@ -119,6 +122,7 @@ type RegistrarConfig struct {
 	HasDeviceID   func() bool
 	HasValidToken func() bool
 	RegisterFn    func(context.Context) error
+	OnRegistered  func(reason string)
 	OnAuthError   func()
 	OnNeedToken   func()
 	Logger        *log.Logger
@@ -154,26 +158,47 @@ func NewDeviceRegistrar(cfg RegistrarConfig) *DeviceRegistrar {
 		hasDeviceID:   cfg.HasDeviceID,
 		hasValidToken: cfg.HasValidToken,
 		registerFn:    cfg.RegisterFn,
+		onRegistered:  cfg.OnRegistered,
 		onAuthError:   cfg.OnAuthError,
 		onNeedToken:   cfg.OnNeedToken,
 		log:           logger,
 		wakeCh:        make(chan struct{}, 1),
+		wakeNowCh:     make(chan struct{}, 1),
+	}
+}
+
+func (r *DeviceRegistrar) setPendingLocked(reason string) {
+	r.triggerSeq++
+	r.pending = true
+	if r.pendingReason == "" {
+		r.pendingReason = reason
+	} else if reason == "capabilities_changed" {
+		r.pendingReason = reason
+	} else if reason != "" && r.pendingReason != "capabilities_changed" && r.pendingReason != reason {
+		r.pendingReason = reason
 	}
 }
 
 // Trigger schedules a debounced RegisterDevice call with reason.
 func (r *DeviceRegistrar) Trigger(reason string) {
 	r.mu.Lock()
-	r.pending = true
-	if r.pendingReason == "" {
-		r.pendingReason = reason
-	} else if reason != "" && r.pendingReason != reason {
-		r.pendingReason = reason
-	}
+	r.setPendingLocked(reason)
 	r.mu.Unlock()
 
 	select {
 	case r.wakeCh <- struct{}{}:
+	default:
+	}
+}
+
+// TriggerImmediate schedules a RegisterDevice call bypassing the debounce window.
+func (r *DeviceRegistrar) TriggerImmediate(reason string) {
+	r.mu.Lock()
+	r.setPendingLocked(reason)
+	r.mu.Unlock()
+
+	select {
+	case r.wakeNowCh <- struct{}{}:
 	default:
 	}
 }
@@ -203,6 +228,26 @@ func (r *DeviceRegistrar) Run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-r.wakeNowCh:
+			if debounceTimer != nil {
+				if !debounceTimer.Stop() {
+					select {
+					case <-debounceTimer.C:
+					default:
+					}
+				}
+				debounceC = nil
+			}
+			if retryTimer != nil {
+				if !retryTimer.Stop() {
+					select {
+					case <-retryTimer.C:
+					default:
+					}
+				}
+				retryC = nil
+			}
+			r.attempt(ctx, &retryDelay, &retryTimer, &retryC)
 		case <-r.wakeCh:
 			if debounceTimer == nil {
 				debounceTimer = time.NewTimer(r.debounce)
@@ -218,6 +263,7 @@ func (r *DeviceRegistrar) Run(ctx context.Context) {
 			debounceC = debounceTimer.C
 		case <-heartbeatTicker.C:
 			r.mu.Lock()
+			r.triggerSeq++
 			r.pending = true
 			if r.pendingReason == "" {
 				r.pendingReason = "heartbeat"
@@ -240,6 +286,7 @@ func (r *DeviceRegistrar) attempt(ctx context.Context, retryDelay *time.Duration
 		r.mu.Unlock()
 		return
 	}
+	seq := r.triggerSeq
 	reason := r.pendingReason
 	r.mu.Unlock()
 
@@ -259,11 +306,16 @@ func (r *DeviceRegistrar) attempt(ctx context.Context, retryDelay *time.Duration
 
 	if err == nil {
 		r.mu.Lock()
-		r.pending = false
-		r.pendingReason = ""
+		if r.triggerSeq == seq {
+			r.pending = false
+			r.pendingReason = ""
+		}
 		r.mu.Unlock()
 		*retryDelay = r.retryBase
 		r.log.Printf("[connector] RegisterDevice succeeded (%s).", reason)
+		if r.onRegistered != nil {
+			r.onRegistered(reason)
+		}
 		return
 	}
 

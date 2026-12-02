@@ -251,6 +251,15 @@ func (m *BrowserManager) Available() bool {
 	return ok
 }
 
+// InvalidateProbeCache clears the cached CDP reachability probe so the next
+// Available() call probes immediately.
+func (m *BrowserManager) InvalidateProbeCache() {
+	m.mu.Lock()
+	m.probeAt = time.Time{}
+	m.probeOK = false
+	m.mu.Unlock()
+}
+
 // StopChat clears per-chat browser page tracking without closing the user's browser.
 func (m *BrowserManager) StopChat(chatID string) {
 	chatKey := normalizeChatKey(chatID)

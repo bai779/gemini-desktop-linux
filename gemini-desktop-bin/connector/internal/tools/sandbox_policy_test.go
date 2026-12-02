@@ -260,3 +260,58 @@ func TestRunCommandUnrestrictedWithoutConnectedFolders(t *testing.T) {
 		t.Fatalf("expected fallback CWD %q in stdout, got %#v", home, res.Data["stdout"])
 	}
 }
+
+func TestSandboxPolicyHotReloadAndNoOverwrite(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "sandbox.json")
+	store, err := NewSandboxPolicyStore(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Initial defaults.
+	if p := store.Policy(); !p.CommandSandbox || !p.RestrictFileTools || p.BrowserTools || p.BrowserScriptTools || !p.UseAntigravityMcp {
+		t.Fatalf("unexpected initial defaults: %+v", p)
+	}
+
+	// Simulate external atomic replace (e.g. Electron writing sandbox.json) with browserTools=true.
+	writeAtomic := func(content string) {
+		tmp := cfgPath + ".ext.tmp"
+		if err := os.WriteFile(tmp, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(tmp, cfgPath); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeAtomic(`{"commandSandbox":true,"restrictFileTools":true,"browserTools":true,"browserScriptTools":false,"useAntigravityMcp":true}`)
+	if !store.BrowserToolsEnabled() {
+		t.Fatalf("expected hot-reloaded BrowserToolsEnabled=true")
+	}
+
+	// Atomic replace of exact same byte length toggling browserTools false and browserScriptTools true,
+	// plus restrictFileTools false; os.SameFile detects inode replacement even if mtime/size match.
+	writeAtomic(`{"commandSandbox":true,"restrictFileTools":false,"browserTools":false,"browserScriptTools":true,"useAntigravityMcp":true}`)
+	p := store.Policy()
+	if p.BrowserTools || !p.BrowserScriptTools || p.RestrictFileTools {
+		t.Fatalf("expected hot-reload after same-size atomic replace, got %+v", p)
+	}
+
+	// External write sets browserTools=true, then connector performs a partial Update(commandSandbox=false).
+	// Partial Update must NOT overwrite external browserTools=true with stale memory.
+	writeAtomic(`{"commandSandbox":true,"restrictFileTools":true,"browserTools":true,"browserScriptTools":true,"useAntigravityMcp":false}`)
+	f := false
+	updated, err := store.Update(&f, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.CommandSandbox || !updated.BrowserTools || !updated.BrowserScriptTools || updated.UseAntigravityMcp {
+		t.Fatalf("partial Update overwrote external fields: %+v", updated)
+	}
+
+	reloaded, err := NewSandboxPolicyStore(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rp := reloaded.Policy(); rp != updated {
+		t.Fatalf("persisted policy mismatch: got %+v, want %+v", rp, updated)
+	}
+}

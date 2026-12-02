@@ -57,6 +57,10 @@ type App struct {
 	devMu    sync.Mutex
 	deviceID string
 
+	policyMu         sync.Mutex
+	lastPolicy       tools.SandboxPolicy
+	lastSandboxAvail bool
+
 	folders       *tools.FolderStore
 	sandbox       *tools.Sandbox
 	sandboxPolicy *tools.SandboxPolicyStore
@@ -120,6 +124,8 @@ func NewApp(opts Options) (*App, error) {
 		tokens:        NewTokenSink(logger),
 	}
 	app.sandbox.SetPolicy(policyStore)
+	app.lastPolicy = policyStore.Policy()
+	app.lastSandboxAvail = app.sandbox.EffectiveAvailable()
 
 	var ipcSrv *ipc.Server
 	var reg *DeviceRegistrar
@@ -226,6 +232,11 @@ func NewApp(opts Options) (*App, error) {
 		HasDeviceID:   func() bool { return app.getDeviceID() != "" },
 		HasValidToken: app.tokens.HasValidToken,
 		RegisterFn:    app.registerDeviceOnce,
+		OnRegistered: func(reason string) {
+			if reason == "capabilities_changed" && sessMgr != nil {
+				sessMgr.ReconnectAll(reason)
+			}
+		},
 		OnAuthError:   app.tokens.MarkInvalid,
 		OnNeedToken:   app.tokens.RequestRefreshIfExpired,
 		Logger:        logger,
@@ -278,13 +289,27 @@ func NewApp(opts Options) (*App, error) {
 				if err != nil {
 					return false, false, false, err
 				}
-				if ipcSrv != nil {
+				avail := app.sandbox.EffectiveAvailable()
+				app.policyMu.Lock()
+				restrictChanged := app.lastPolicy.RestrictFileTools != next.RestrictFileTools
+				cmdChanged := app.lastPolicy.CommandSandbox != next.CommandSandbox
+				availChanged := app.lastSandboxAvail != avail
+				app.lastPolicy.CommandSandbox = next.CommandSandbox
+				app.lastPolicy.RestrictFileTools = next.RestrictFileTools
+				app.lastSandboxAvail = avail
+				app.policyMu.Unlock()
+
+				if ipcSrv != nil && (restrictChanged || cmdChanged || availChanged) {
 					ipcSrv.NotifyFoldersChanged("")
 				}
 				if reg != nil {
-					reg.Trigger("sandbox_policy_changed")
+					if restrictChanged {
+						reg.TriggerImmediate("capabilities_changed")
+					} else if cmdChanged || availChanged {
+						reg.TriggerImmediate("sandbox_policy_changed")
+					}
 				}
-				return next.CommandSandbox, next.RestrictFileTools, app.sandbox.EffectiveAvailable(), nil
+				return next.CommandSandbox, next.RestrictFileTools, avail, nil
 			},
 			BrowserPolicy: func() (bool, bool) {
 				p := app.sandboxPolicy.Policy()
@@ -295,11 +320,21 @@ func NewApp(opts Options) (*App, error) {
 				if err != nil {
 					return false, false, err
 				}
+				app.policyMu.Lock()
+				browserChanged := app.lastPolicy.BrowserTools != next.BrowserTools
+				scriptsChanged := app.lastPolicy.BrowserScriptTools != next.BrowserScriptTools
+				app.lastPolicy.BrowserTools = next.BrowserTools
+				app.lastPolicy.BrowserScriptTools = next.BrowserScriptTools
+				app.policyMu.Unlock()
+
 				if !next.BrowserTools && app.browser != nil {
 					app.browser.CloseAll()
 				}
-				if reg != nil {
-					reg.Trigger("sandbox_policy_changed")
+				if (browserChanged || scriptsChanged) && next.BrowserTools && app.browser != nil {
+					app.browser.InvalidateProbeCache()
+				}
+				if (browserChanged || scriptsChanged) && reg != nil {
+					reg.TriggerImmediate("capabilities_changed")
 				}
 				return next.BrowserTools, next.BrowserScriptTools, nil
 			},
@@ -311,6 +346,9 @@ func NewApp(opts Options) (*App, error) {
 				if err != nil {
 					return false, err
 				}
+				app.policyMu.Lock()
+				app.lastPolicy.UseAntigravityMcp = next.UseAntigravityMcp
+				app.policyMu.Unlock()
 				if app.mcp != nil && strings.TrimSpace(opts.McpConfigPath) == "" && strings.TrimSpace(opts.StateDir) == "" {
 					app.mcp.SetConfigPath(resolveMcpConfigPath(opts, stateDir, next.UseAntigravityMcp))
 				}

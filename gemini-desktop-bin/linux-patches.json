@@ -354,6 +354,21 @@
     "fix": "require(\"./linux.cjs\").showMainWindow($H)"
   },
   {
+    "id": "linux-second-instance-toggle",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {
+      "pattern": "if ($ARGS.includes(\"--hide\")) { $HIDE(); return }",
+      "inside": {
+        "kind": "call_expression",
+        "has": {"pattern": "\"second-instance\"", "stopBy": "end"},
+        "stopBy": "end"
+      }
+    },
+    "fix": "if ($ARGS.includes(\"--hide\")) { $HIDE(); return; } if ($ARGS.includes(\"--toggle\")) { require(\"./linux.cjs\").toggleMainWindow(mt(), ze, $HIDE); return; }"
+  },
+  {
     "id": "linux-minichat-bounds-events",
     "language": "JavaScript",
     "files": ["src/main.js"],
@@ -589,7 +604,7 @@
         "stopBy": "end"
       }
     },
-    "fix": "...($E.allow_folder_search !== void 0 ? {allow_folder_search: $E.allow_folder_search} : {}), ...($E.command_sandbox !== void 0 ? {command_sandbox: $E.command_sandbox} : {}), ...($E.restrict_file_tools !== void 0 ? {restrict_file_tools: $E.restrict_file_tools} : {}), ...($E.use_antigravity_mcp !== void 0 ? {use_antigravity_mcp: $E.use_antigravity_mcp} : {})"
+    "fix": "...($E.allow_folder_search !== void 0 ? {allow_folder_search: $E.allow_folder_search} : {}), ...($E.command_sandbox !== void 0 ? {command_sandbox: $E.command_sandbox} : {}), ...($E.restrict_file_tools !== void 0 ? {restrict_file_tools: $E.restrict_file_tools} : {}), ...($E.browser_tools !== void 0 ? {browser_tools: $E.browser_tools} : {}), ...($E.browser_script_tools !== void 0 ? {browser_script_tools: $E.browser_script_tools} : {}), ...($E.use_antigravity_mcp !== void 0 ? {use_antigravity_mcp: $E.use_antigravity_mcp} : {})"
   },
   {
     "id": "linux-native-addon-argolib",
@@ -722,7 +737,7 @@
     "rule": {
       "pattern": "K.handleIpc(\"settings:open-windows-update\", $HANDLER)"
     },
-    "fix": "K.handleIpc(\"settings:open-windows-update\", $HANDLER), K.handleIpc(\"settings:authorize-tasks\", async ev => { if (!S(ev, A)) return {ok: !1, error: \"Unauthorized.\"}; let auth = require(\"./linux-auth.cjs\").isNativeSignInEnabled() ? require(\"./linux-auth.cjs\") : require(\"./linux.cjs\"); let res = await auth.authorizeTasks(); await jp(); return {...res, ...auth.connectorAuthFields()}; }), K.handleIpc(\"settings:disconnect-tasks\", async ev => { if (!S(ev, A)) return {ok: !1, error: \"Unauthorized.\"}; let native = require(\"./linux-auth.cjs\").isNativeSignInEnabled(); if (native) await Ht({summonToCursor: !1}); else require(\"./linux.cjs\").clearConnectorAuth(); await jp(); return {ok: !0, ...(native ? require(\"./linux-auth.cjs\") : require(\"./linux.cjs\")).connectorAuthFields()}; }), K.handleIpc(\"settings:set-sandbox-policy\", async (ev, patch) => { if (!S(ev, A)) return {ok: !1, error: \"Unauthorized.\"}; let res = await require(\"./linux.cjs\").setSandboxPolicy(patch); let native = require(\"./linux-auth.cjs\").isNativeSignInEnabled(); if (native && res && res.ok !== !1) { try { await n_({cmd: \"SET_SANDBOX_POLICY\", command_sandbox: res.commandSandbox, restrict_file_tools: res.restrictFileTools, browser_tools: res.browserTools, browser_script_tools: res.browserScriptTools, use_antigravity_mcp: res.useAntigravityMcp}); } catch {} } await jp(); return {...res, ...(native ? require(\"./linux-auth.cjs\") : require(\"./linux.cjs\")).connectorAuthFields()}; })"
+    "fix": "K.handleIpc(\"settings:open-windows-update\", $HANDLER), K.handleIpc(\"settings:authorize-tasks\", async ev => { if (!S(ev, A)) return {ok: !1, error: \"Unauthorized.\"}; let auth = require(\"./linux-auth.cjs\").isNativeSignInEnabled() ? require(\"./linux-auth.cjs\") : require(\"./linux.cjs\"); let res = await auth.authorizeTasks(); await jp(); return {...res, ...auth.connectorAuthFields()}; }), K.handleIpc(\"settings:disconnect-tasks\", async ev => { if (!S(ev, A)) return {ok: !1, error: \"Unauthorized.\"}; let native = require(\"./linux-auth.cjs\").isNativeSignInEnabled(); if (native) await Ht({summonToCursor: !1}); else require(\"./linux.cjs\").clearConnectorAuth(); await jp(); return {ok: !0, ...(native ? require(\"./linux-auth.cjs\") : require(\"./linux.cjs\")).connectorAuthFields()}; }), K.handleIpc(\"settings:set-sandbox-policy\", async (ev, patch) => { if (!S(ev, A)) return {ok: !1, error: \"Unauthorized.\"}; let res = await require(\"./linux.cjs\").setSandboxPolicy(patch); let native = require(\"./linux-auth.cjs\").isNativeSignInEnabled(); if (native && res && res.ok !== !1) { try { let ipcRes = await n_({cmd: \"SET_SANDBOX_POLICY\", command_sandbox: res.commandSandbox, restrict_file_tools: res.restrictFileTools, browser_tools: res.browserTools, browser_script_tools: res.browserScriptTools, use_antigravity_mcp: res.useAntigravityMcp}); if (!ipcRes || ipcRes.ok === !1) c.warn(\"connector_ipc\", \"SET_SANDBOX_POLICY did not apply cleanly:\", ipcRes?.error || \"no reply\"); } catch (err) { c.warn(\"connector_ipc\", \"SET_SANDBOX_POLICY failed:\", err?.message || err); } } await jp(); return {...res, ...(native ? require(\"./linux-auth.cjs\") : require(\"./linux.cjs\")).connectorAuthFields()}; })"
   },
   {
     "id": "linux-settings-preload-authorize-tasks",
