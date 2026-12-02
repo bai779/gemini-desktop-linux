@@ -48,6 +48,7 @@ type SessionManager struct {
 	deviceID      func() string
 	authState     func() (acctKey string, acctSeq uint64, valid bool)
 	onAuthError   func()
+	onNeedToken   func()
 	onSessionEnd  func(chatID string)
 	dispatcher    *tools.Dispatcher
 	folders       *tools.FolderStore
@@ -69,6 +70,7 @@ type SessionManagerConfig struct {
 	DeviceID      func() string
 	AuthState     func() (string, uint64, bool)
 	OnAuthError   func()
+	OnNeedToken   func()
 	OnSessionEnd  func(chatID string)
 	Dispatcher    *tools.Dispatcher
 	Folders       *tools.FolderStore
@@ -87,6 +89,7 @@ func NewSessionManager(cfg SessionManagerConfig) *SessionManager {
 		deviceID:      cfg.DeviceID,
 		authState:     cfg.AuthState,
 		onAuthError:   cfg.OnAuthError,
+		onNeedToken:   cfg.OnNeedToken,
 		onSessionEnd:  cfg.OnSessionEnd,
 		dispatcher:    cfg.Dispatcher,
 		folders:       cfg.Folders,
@@ -183,6 +186,7 @@ func (sm *SessionManager) Reconcile(ctx context.Context) {
 		}
 	}
 
+	needToken := len(sm.desired) > 0 && devID != "" && !tokenValid
 	if devID != "" && tokenValid {
 		for _, key := range sm.desired {
 			if _, exists := sm.active[key]; exists {
@@ -207,6 +211,9 @@ func (sm *SessionManager) Reconcile(ctx context.Context) {
 	}
 	sm.mu.Unlock()
 
+	if needToken && sm.onNeedToken != nil {
+		sm.onNeedToken()
+	}
 	sm.notifySessionEnds(endedChatIDs)
 }
 

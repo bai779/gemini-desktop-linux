@@ -280,6 +280,10 @@ function send(message) {
 }
 
 function stop() {
+  if (proactiveRefreshTimer) {
+    clearTimeout(proactiveRefreshTimer);
+    proactiveRefreshTimer = null;
+  }
   globalShortcut.unregisterAll();
   mainShortcut = null;
   stcShortcut = null;
@@ -351,6 +355,7 @@ let cachedAuth = null;
 let refreshPromise = null;
 let oauthPromise = null;
 let lastRefreshAt = 0;
+let proactiveRefreshTimer = null;
 
 function oauthClientId() {
   return process.env.GEMINI_OAUTH_CLIENT_ID || OAUTH_DEFAULT_CLIENT_ID;
@@ -385,7 +390,22 @@ function saveAuth(data) {
   }
 }
 
+function scheduleProactiveRefresh(auth) {
+  if (proactiveRefreshTimer) {
+    clearTimeout(proactiveRefreshTimer);
+    proactiveRefreshTimer = null;
+  }
+  if (!auth?.refreshToken || !auth?.expiresAtMs) return;
+  const delay = Math.min(2_147_483_647, Math.max(5_000, Number(auth.expiresAtMs) - 90_000 - Date.now()));
+  proactiveRefreshTimer = setTimeout(() => {
+    proactiveRefreshTimer = null;
+    refreshConnectorToken(true).catch(() => {});
+  }, delay);
+  proactiveRefreshTimer.unref?.();
+}
+
 function pushTokenToConnector(auth) {
+  scheduleProactiveRefresh(auth);
   if (!authHooks?.setToken) return;
   if (auth && auth.accessToken && auth.accountKey) {
     authHooks.setToken(auth.accessToken, Number(auth.expiresAtMs) || 0, auth.accountKey);

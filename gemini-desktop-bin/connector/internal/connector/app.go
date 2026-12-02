@@ -186,6 +186,7 @@ func NewApp(opts Options) (*App, error) {
 		DeviceID:    app.getDeviceID,
 		AuthState:   app.tokens.State,
 		OnAuthError: app.tokens.MarkInvalid,
+		OnNeedToken: app.tokens.RequestRefreshIfExpired,
 		OnSessionEnd: func(chatID string) {
 			if app.dispatcher != nil && app.dispatcher.Commands != nil {
 				app.dispatcher.Commands.TerminateChat(chatID)
@@ -206,6 +207,7 @@ func NewApp(opts Options) (*App, error) {
 		HasValidToken: app.tokens.HasValidToken,
 		RegisterFn:    app.registerDeviceOnce,
 		OnAuthError:   app.tokens.MarkInvalid,
+		OnNeedToken:   app.tokens.RequestRefreshIfExpired,
 		Logger:        logger,
 	})
 	reg = app.registrar

@@ -77,6 +77,7 @@ func (ts *TokenSink) SetCallbacks(onTokenReq func(), onAcctChange func(string, u
 func (ts *TokenSink) Set(accessToken string, expiresAtMs int64, accountKey string) {
 	ts.mu.Lock()
 	now := ts.now()
+	wasValid := ts.isValidLocked(now)
 	trimmedTok := strings.TrimSpace(accessToken)
 	trimmedAcct := strings.TrimSpace(accountKey)
 
@@ -131,7 +132,7 @@ func (ts *TokenSink) Set(accessToken string, expiresAtMs int64, accountKey strin
 		notifyAcct = trimmedAcct
 		notifySeq = ts.acctSeq
 		validReason = "account_switch"
-	} else if !ts.signedIn {
+	} else if !wasValid {
 		validReason = "token_available"
 	}
 
@@ -213,6 +214,32 @@ func (ts *TokenSink) MarkInvalid() {
 	ts.setSeq++
 	close(ts.changed)
 	ts.changed = make(chan struct{})
+	ts.mu.Unlock()
+
+	if onReq != nil {
+		onReq()
+	}
+}
+
+// RequestRefreshIfExpired requests a token refresh from the shell when a previously
+// signed-in account's held bearer has expired passively between operations.
+func (ts *TokenSink) RequestRefreshIfExpired() {
+	ts.mu.Lock()
+	if !ts.signedIn && ts.accountKey == "" {
+		ts.mu.Unlock()
+		return
+	}
+	now := ts.now()
+	if ts.isValidLocked(now) {
+		ts.mu.Unlock()
+		return
+	}
+	var onReq func()
+	if now.Sub(ts.lastRequest) >= tokenRequestMinGap {
+		ts.lastRequest = now
+		onReq = ts.onTokenRequest
+		ts.log.Printf("[connector] Token: held bearer expired; requesting refresh from shell.")
+	}
 	ts.mu.Unlock()
 
 	if onReq != nil {

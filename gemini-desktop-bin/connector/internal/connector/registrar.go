@@ -95,6 +95,7 @@ type DeviceRegistrar struct {
 	hasValidToken func() bool
 	registerFn    func(context.Context) error
 	onAuthError   func()
+	onNeedToken   func()
 	log           *log.Logger
 
 	mu            sync.Mutex
@@ -113,6 +114,7 @@ type RegistrarConfig struct {
 	HasValidToken func() bool
 	RegisterFn    func(context.Context) error
 	OnAuthError   func()
+	OnNeedToken   func()
 	Logger        *log.Logger
 }
 
@@ -147,6 +149,7 @@ func NewDeviceRegistrar(cfg RegistrarConfig) *DeviceRegistrar {
 		hasValidToken: cfg.HasValidToken,
 		registerFn:    cfg.RegisterFn,
 		onAuthError:   cfg.OnAuthError,
+		onNeedToken:   cfg.OnNeedToken,
 		log:           logger,
 		wakeCh:        make(chan struct{}, 1),
 	}
@@ -234,7 +237,13 @@ func (r *DeviceRegistrar) attempt(ctx context.Context, retryDelay *time.Duration
 	reason := r.pendingReason
 	r.mu.Unlock()
 
-	if (r.hasDeviceID != nil && !r.hasDeviceID()) || (r.hasValidToken != nil && !r.hasValidToken()) {
+	if r.hasDeviceID != nil && !r.hasDeviceID() {
+		return
+	}
+	if r.hasValidToken != nil && !r.hasValidToken() {
+		if r.onNeedToken != nil {
+			r.onNeedToken()
+		}
 		return
 	}
 

@@ -89,6 +89,49 @@ func TestTokenSinkValidation(t *testing.T) {
 	}
 }
 
+func TestTokenSinkPassiveExpiryTriggersRefresh(t *testing.T) {
+	now := time.Unix(1770000000, 0).UTC()
+	var reqCount, validCount int
+	ts := NewTokenSink(nil)
+	ts.now = func() time.Time { return now }
+	ts.SetCallbacks(
+		func() { reqCount++ },
+		nil,
+		func(string) { validCount++ },
+	)
+
+	// Signed-out sink should not trigger refresh requests.
+	ts.RequestRefreshIfExpired()
+	if reqCount != 0 {
+		t.Fatalf("expected no refresh request when signed out, got %d", reqCount)
+	}
+
+	// Token valid for 90s (> 60s refresh margin) triggers initial valid callback.
+	ts.Set("tok-1", now.Add(90*time.Second).UnixMilli(), "acct-123")
+	if validCount != 1 || !ts.HasValidToken() {
+		t.Fatalf("expected valid token and validCount=1, got validCount=%d valid=%v", validCount, ts.HasValidToken())
+	}
+
+	// Advance clock by 80s (10s remaining < 15s margin): passively expired.
+	now = now.Add(80 * time.Second)
+	if ts.HasValidToken() {
+		t.Fatal("expected passive expiration within 15s margin")
+	}
+
+	// RequestRefreshIfExpired fires once and throttles immediate repeats.
+	ts.RequestRefreshIfExpired()
+	ts.RequestRefreshIfExpired()
+	if reqCount != 1 {
+		t.Fatalf("expected 1 throttled refresh request, got %d", reqCount)
+	}
+
+	// Refreshed token for the same account triggers onValidToken("token_available").
+	ts.Set("tok-2", now.Add(time.Hour).UnixMilli(), "acct-123")
+	if validCount != 2 || !ts.HasValidToken() {
+		t.Fatalf("expected refreshed token to fire validCount=2, got validCount=%d valid=%v", validCount, ts.HasValidToken())
+	}
+}
+
 func TestEndToEndAppUDSAndToolStream(t *testing.T) {
 	stateDir := t.TempDir()
 	workDir := t.TempDir()
