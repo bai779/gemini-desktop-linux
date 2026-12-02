@@ -242,10 +242,14 @@ func TestSearchListAndCommands(t *testing.T) {
 		t.Fatalf("command_status failed: %#v", cs.Data)
 	}
 
-	// Unknown and ListMcpServers soft responses
+	// Unknown and ListMcpServers / list_mcp soft responses
 	mcp := disp.Dispatch(ctx, ec, "ListMcpServers", nil)
 	if _, ok := mcp.Data["tools"]; !ok {
 		t.Fatalf("ListMcpServers unexpected: %#v", mcp.Data)
+	}
+	mcpAlias := disp.Dispatch(ctx, ec, "list_mcp", nil)
+	if _, ok := mcpAlias.Data["tools"]; !ok {
+		t.Fatalf("list_mcp unexpected: %#v", mcpAlias.Data)
 	}
 	unk := disp.Dispatch(ctx, ec, "SomeUnknownTool", nil)
 	if unk.Data["error"] == nil {

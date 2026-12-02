@@ -1,1 +1,0 @@
-connector/cmd/gemini-connector/main_test.go

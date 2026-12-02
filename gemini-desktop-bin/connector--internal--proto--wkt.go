@@ -1,1 +1,0 @@
-connector/internal/proto/wkt.go

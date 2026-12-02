@@ -136,7 +136,7 @@ func canonicalToolName(name string) string {
 		return "FindFolders"
 	case "connectfolders", "connect_folders":
 		return "ConnectFolders"
-	case "listmcpservers", "list_mcp_servers":
+	case "listmcp", "list_mcp", "listmcpservers", "list_mcp_servers":
 		return "ListMcpServers"
 	default:
 		return name

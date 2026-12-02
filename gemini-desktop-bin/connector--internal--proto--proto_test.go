@@ -1,1 +1,0 @@
-connector/internal/proto/proto_test.go
