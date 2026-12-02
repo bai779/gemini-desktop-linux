@@ -10,14 +10,24 @@ const path = require('node:path');
 const {spawn} = require('node:child_process');
 
 const desktopId = 'com.google.Gemini.desktop';
-const stateDir = () => path.join(process.env.XDG_STATE_HOME || path.join(os.homedir(), '.local', 'state'), 'gemini-desktop');
-const configDir = () => path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'gemini-desktop');
+const stateDir = () => path.join((process.env.XDG_STATE_HOME || '').trim() || path.join(os.homedir(), '.local', 'state'), 'gemini-desktop');
+const configDir = () => path.join((process.env.XDG_CONFIG_HOME || '').trim() || path.join(os.homedir(), '.config'), 'gemini-desktop');
+const electronUserDataDir = () => path.join(configDir(), 'electron');
 const logDir = () => path.join(stateDir(), 'logs');
 const crashDir = () => path.join(stateDir(), 'Crashpad');
 const connectorLogPath = () => path.join(stateDir(), 'connector.log');
 const authFile = () => path.join(configDir(), 'connector-auth.json');
 const sandboxConfigFile = () => path.join(configDir(), 'sandbox.json');
-const autostartFile = () => path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'autostart', desktopId);
+const autostartFile = () => path.join((process.env.XDG_CONFIG_HOME || '').trim() || path.join(os.homedir(), '.config'), 'autostart', desktopId);
+
+function configureUserData() {
+  if (app.commandLine.hasSwitch('user-data-dir')) return app.getPath('userData');
+  const dir = electronUserDataDir();
+  try { fs.mkdirSync(dir, {recursive: true, mode: 0o700}); } catch {}
+  app.setPath('userData', dir);
+  app.setPath('sessionData', dir);
+  return dir;
+}
 
 function connectorSocketPath() {
   const runtimeDir = process.env.XDG_RUNTIME_DIR;
@@ -723,8 +733,8 @@ const LINUX_SETTINGS_MESSAGES = {
     linux_tasks_browser_scripts_label: 'Allow Gemini to run scripts on pages',
     linux_tasks_browser_scripts_desc: 'Enable browser_evaluate_script to read structured page data. Only active when built-in browser tools are enabled.',
     linux_tasks_antigravity_mcp_label: 'Use Antigravity MCP configuration',
-    linux_tasks_antigravity_mcp_desc_on: 'Currently using Antigravity config: ~/.gemini/config/mcp_config.json. Turn off to use ~/.gemini/gemini-desktop/mcp_config.json.',
-    linux_tasks_antigravity_mcp_desc_off: 'Currently using default config: ~/.gemini/gemini-desktop/mcp_config.json. Turn on to use Antigravity (~/.gemini/config/mcp_config.json).',
+    linux_tasks_antigravity_mcp_desc_on: 'Currently using Antigravity config: ~/.gemini/config/mcp_config.json. Turn off to use ~/.config/gemini-desktop/mcp_config.json.',
+    linux_tasks_antigravity_mcp_desc_off: 'Currently using default config: ~/.config/gemini-desktop/mcp_config.json. Turn on to use Antigravity (~/.gemini/config/mcp_config.json).',
     linux_tasks_connector_starting: 'Local connector is starting or unavailable.',
     linux_oauth_connected_title: 'Gemini Tasks Connected',
     linux_oauth_connected_detail: 'Authorization succeeded. You can close this browser tab and return to Gemini.',
@@ -748,8 +758,8 @@ const LINUX_SETTINGS_MESSAGES = {
     linux_tasks_browser_scripts_label: '允许 Gemini 在页面上运行脚本',
     linux_tasks_browser_scripts_desc: '启用 browser_evaluate_script 以读取结构化页面数据。仅在开启内置浏览器工具时生效。',
     linux_tasks_antigravity_mcp_label: '接入 Antigravity MCP 配置',
-    linux_tasks_antigravity_mcp_desc_on: '当前使用 Antigravity 配置：~/.gemini/config/mcp_config.json。关闭后将改用 ~/.gemini/gemini-desktop/mcp_config.json。',
-    linux_tasks_antigravity_mcp_desc_off: '当前使用默认配置：~/.gemini/gemini-desktop/mcp_config.json。开启后将接入 ~/.gemini/config/mcp_config.json。',
+    linux_tasks_antigravity_mcp_desc_on: '当前使用 Antigravity 配置：~/.gemini/config/mcp_config.json。关闭后将改用 ~/.config/gemini-desktop/mcp_config.json。',
+    linux_tasks_antigravity_mcp_desc_off: '当前使用默认配置：~/.config/gemini-desktop/mcp_config.json。开启后将接入 ~/.gemini/config/mcp_config.json。',
     linux_tasks_connector_starting: '本地连接器正在启动或暂不可用。',
     linux_oauth_connected_title: 'Gemini 任务已连接',
     linux_oauth_connected_detail: '授权成功，你可以关闭此浏览器标签页并返回 Gemini。',
@@ -773,8 +783,8 @@ const LINUX_SETTINGS_MESSAGES = {
     linux_tasks_browser_scripts_label: '允許 Gemini 在頁面上執行指令碼',
     linux_tasks_browser_scripts_desc: '啟用 browser_evaluate_script 以讀取結構化頁面資料。僅在開啟內建瀏覽器工具時生效。',
     linux_tasks_antigravity_mcp_label: '接入 Antigravity MCP 設定',
-    linux_tasks_antigravity_mcp_desc_on: '目前使用 Antigravity 設定：~/.gemini/config/mcp_config.json。關閉後將改用 ~/.gemini/gemini-desktop/mcp_config.json。',
-    linux_tasks_antigravity_mcp_desc_off: '目前使用預設設定：~/.gemini/gemini-desktop/mcp_config.json。開啟後將接入 ~/.gemini/config/mcp_config.json。',
+    linux_tasks_antigravity_mcp_desc_on: '目前使用 Antigravity 設定：~/.gemini/config/mcp_config.json。關閉後將改用 ~/.config/gemini-desktop/mcp_config.json。',
+    linux_tasks_antigravity_mcp_desc_off: '目前使用預設設定：~/.config/gemini-desktop/mcp_config.json。開啟後將接入 ~/.gemini/config/mcp_config.json。',
     linux_tasks_connector_starting: '本機連接器正在啟動或暫時無法使用。',
     linux_oauth_connected_title: 'Gemini 任務已連線',
     linux_oauth_connected_detail: '授權成功，你可以關閉此瀏覽器分頁並返回 Gemini。',
@@ -798,8 +808,8 @@ const LINUX_SETTINGS_MESSAGES = {
     linux_tasks_browser_scripts_label: 'ページ上で Gemini のスクリプト実行を許可',
     linux_tasks_browser_scripts_desc: '構造化されたページデータを読み取る browser_evaluate_script を有効にします。組み込みブラウザツールがオンの場合のみ有効です。',
     linux_tasks_antigravity_mcp_label: 'Antigravity MCP 設定を使用',
-    linux_tasks_antigravity_mcp_desc_on: '現在 Antigravity 設定を使用中: ~/.gemini/config/mcp_config.json。オフにすると ~/.gemini/gemini-desktop/mcp_config.json を使用します。',
-    linux_tasks_antigravity_mcp_desc_off: '現在デフォルト設定を使用中: ~/.gemini/gemini-desktop/mcp_config.json。オンにすると ~/.gemini/config/mcp_config.json を使用します。',
+    linux_tasks_antigravity_mcp_desc_on: '現在 Antigravity 設定を使用中: ~/.gemini/config/mcp_config.json。オフにすると ~/.config/gemini-desktop/mcp_config.json を使用します。',
+    linux_tasks_antigravity_mcp_desc_off: '現在デフォルト設定を使用中: ~/.config/gemini-desktop/mcp_config.json。オンにすると ~/.gemini/config/mcp_config.json を使用します。',
     linux_tasks_connector_starting: 'ローカル コネクタを起動中または利用できません。',
     linux_oauth_connected_title: 'Gemini タスクに接続しました',
     linux_oauth_connected_detail: '認証が完了しました。このタブを閉じて Gemini に戻ることができます。',
@@ -823,8 +833,8 @@ const LINUX_SETTINGS_MESSAGES = {
     linux_tasks_browser_scripts_label: '페이지에서 Gemini 스크립트 실행 허용',
     linux_tasks_browser_scripts_desc: '구조화된 페이지 데이터를 읽기 위해 browser_evaluate_script를 활성화합니다. 내장 브라우저 도구가 켜져 있을 때만 적용됩니다.',
     linux_tasks_antigravity_mcp_label: 'Antigravity MCP 설정 사용',
-    linux_tasks_antigravity_mcp_desc_on: '현재 Antigravity 설정 사용 중: ~/.gemini/config/mcp_config.json. 끄면 ~/.gemini/gemini-desktop/mcp_config.json을 사용합니다.',
-    linux_tasks_antigravity_mcp_desc_off: '현재 기본 설정 사용 중: ~/.gemini/gemini-desktop/mcp_config.json. 켜면 ~/.gemini/config/mcp_config.json을 사용합니다.',
+    linux_tasks_antigravity_mcp_desc_on: '현재 Antigravity 설정 사용 중: ~/.gemini/config/mcp_config.json. 끄면 ~/.config/gemini-desktop/mcp_config.json을 사용합니다.',
+    linux_tasks_antigravity_mcp_desc_off: '현재 기본 설정 사용 중: ~/.config/gemini-desktop/mcp_config.json. 켜면 ~/.gemini/config/mcp_config.json을 사용합니다.',
     linux_tasks_connector_starting: '로컬 커넥터를 시작 중이거나 사용할 수 없습니다.',
     linux_oauth_connected_title: 'Gemini 작업이 연결됨',
     linux_oauth_connected_detail: '인증이 완료되었습니다. 이 브라우저 탭을 닫고 Gemini로 돌아가세요.',
@@ -1148,6 +1158,8 @@ module.exports = {
   crashDir,
   stateDir,
   configDir,
+  electronUserDataDir,
+  configureUserData,
   connectorLogPath,
   connectorSocketPath,
   connectorPath,

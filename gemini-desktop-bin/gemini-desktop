@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: MIT
 set -e
 
-flags_file="${XDG_CONFIG_HOME:-$HOME/.config}/gemini-desktop-flags.conf"
+config_home="${XDG_CONFIG_HOME:-$HOME/.config}"
+flags_file="${config_home}/gemini-desktop-flags.conf"
 flags=()
 if [[ -r $flags_file ]]; then
     while IFS= read -r flag || [[ -n $flag ]]; do
@@ -13,5 +14,17 @@ if [[ -r $flags_file ]]; then
     done < "$flags_file"
 fi
 
+has_user_data_dir=0
+for arg in "${flags[@]}" "$@"; do
+    if [[ $arg == "--user-data-dir" || $arg == --user-data-dir=* ]]; then
+        has_user_data_dir=1
+        break
+    fi
+done
+user_data_args=()
+if [[ $has_user_data_dir -eq 0 ]]; then
+    user_data_args+=("--user-data-dir=${config_home}/gemini-desktop/electron")
+fi
+
 export ELECTRON_FORCE_IS_PACKAGED=true
-exec "${GEMINI_ELECTRON:-/usr/bin/electron44}" /usr/lib/gemini-desktop "${flags[@]}" "$@"
+exec "${GEMINI_ELECTRON:-/usr/bin/electron44}" /usr/lib/gemini-desktop "${user_data_args[@]}" "${flags[@]}" "$@"

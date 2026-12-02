@@ -262,7 +262,8 @@ EOF
 
   cat >> "$dest_path" <<'EOF'
 
-flags_file="${XDG_CONFIG_HOME:-$HOME/.config}/gemini-desktop-flags.conf"
+config_home="${XDG_CONFIG_HOME:-$HOME/.config}"
+flags_file="${config_home}/gemini-desktop-flags.conf"
 flags=()
 if [[ -r "$flags_file" ]]; then
   while IFS= read -r flag || [[ -n "$flag" ]]; do
@@ -271,6 +272,18 @@ if [[ -r "$flags_file" ]]; then
     fi
     flags+=("$flag")
   done < "$flags_file"
+fi
+
+has_user_data_dir=0
+for arg in "${flags[@]}" "$@"; do
+  if [[ "$arg" == "--user-data-dir" || "$arg" == --user-data-dir=* ]]; then
+    has_user_data_dir=1
+    break
+  fi
+done
+user_data_args=()
+if [[ "$has_user_data_dir" -eq 0 ]]; then
+  user_data_args+=("--user-data-dir=${config_home}/gemini-desktop/electron")
 fi
 
 needs_no_sandbox() {
@@ -317,7 +330,7 @@ if needs_no_sandbox "$@"; then
 fi
 
 export ELECTRON_FORCE_IS_PACKAGED=true
-exec "$ELECTRON_BIN" "$APP_DIR" "${sandbox_args[@]}" "${flags[@]}" "$@"
+exec "$ELECTRON_BIN" "$APP_DIR" "${user_data_args[@]}" "${sandbox_args[@]}" "${flags[@]}" "$@"
 EOF
   chmod 755 "$dest_path"
 }
@@ -411,7 +424,8 @@ console.log("Dev N-API check OK:", ping, "electron=" + process.versions.electron
     export XDG_CONFIG_HOME="${dev_dir}/home/config"
     export XDG_DATA_HOME="${dev_dir}/home/data"
     export XDG_STATE_HOME="${dev_dir}/home/state"
-    mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME"
+    export XDG_CACHE_HOME="${dev_dir}/home/cache"
+    mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME" "$XDG_CACHE_HOME"
     echo "Using isolated XDG directories under ${dev_dir}/home"
   fi
 
@@ -429,6 +443,19 @@ console.log("Dev N-API check OK:", ping, "electron=" + process.versions.electron
     read -r -a extra_args <<< "$DEV_ARGS"
   fi
 
+  local has_user_data_dir=0
+  local arg
+  for arg in "${flags[@]}" "${extra_args[@]}" "$@"; do
+    if [[ "$arg" == "--user-data-dir" || "$arg" == --user-data-dir=* ]]; then
+      has_user_data_dir=1
+      break
+    fi
+  done
+  local user_data_args=()
+  if [[ "$has_user_data_dir" -eq 0 ]]; then
+    user_data_args+=("--user-data-dir=${XDG_CONFIG_HOME:-$HOME/.config}/gemini-desktop/electron")
+  fi
+
   unset ELECTRON_FORCE_IS_PACKAGED
   export ELECTRON_IS_DEV=1
   export ELECTRON_ENABLE_LOGGING=1
@@ -443,7 +470,7 @@ console.log("Dev N-API check OK:", ping, "electron=" + process.versions.electron
     echo "  Inspect   : ${DEV_INSPECT_PORT}"
   fi
 
-  exec "$electron_bin" "${dev_dir}/app" "${dev_flags[@]}" "${flags[@]}" "${extra_args[@]}" "$@"
+  exec "$electron_bin" "${dev_dir}/app" "${user_data_args[@]}" "${dev_flags[@]}" "${flags[@]}" "${extra_args[@]}" "$@"
 }
 
 cmd_arch() {

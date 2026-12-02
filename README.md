@@ -34,7 +34,7 @@ yay -S gemini-desktop-linux
 
 - **文件与命令**支持目录浏览、查找、读写、内容替换、运行命令及查看命令状态。受支持的文件编辑会在写入前备份原文件。设置中可分别控制命令沙箱和文件访问范围，默认限制文件工具访问已连接目录。
 - **Python** 使用 PATH 中的 `python3` 执行 `run_python`，沿用本地命令的沙箱设置。
-- **本地 MCP** 通过 stdio 启动已配置的服务，并在 Tasks 中发现和调用它们的工具。在 `${XDG_CONFIG_HOME:-~/.config}/gemini-desktop/mcp_servers.json` 中配置 `mcpServers`，每个服务填写 `command`，可选填写 `args`、`env` 和 `cwd`。
+- **本地 MCP** 通过 stdio 或 Streamable HTTP 启动或连接已配置的服务，并在 Tasks 中发现和调用它们的工具。在 `${XDG_CONFIG_HOME:-~/.config}/gemini-desktop/mcp_config.json` 中配置 `mcpServers`（也可在 **设置 → Tasks** 中开启接入 Antigravity `~/.gemini/config/mcp_config.json`）。每个服务填写 `command`（或远程 `url`/`serverUrl`），可选填写 `args`、`env`、`cwd`、`headers` 等。
 - **浏览器工具**默认关闭。在 **设置 → Tasks** 中打开 **内置浏览器工具（CDP）** 后，Tasks 可通过本机 Chrome 或 Cromite 操作标签页、导航、点击、输入、获取页面快照和截图。脚本执行需另行打开 **允许 Gemini 在页面上运行脚本**。连接器会探测本机 `9222` 和 `9223` 端口，也可通过 `GEMINI_BROWSER_CDP_URL` 或 `browser.json` 中的 `cdpUrl` 指定端点。仅对可信的浏览器会话开放本机 CDP。
 
 命令隔离使用 `bubblewrap`，建议安装并确保系统支持所需的命名空间。`bubblewrap` 不可用时，连接器会回退到受控工作目录和精简环境变量，此时缺少命名空间隔离。
@@ -43,10 +43,10 @@ yay -S gemini-desktop-linux
 
 | 位置或变量 | 用途 |
 | --- | --- |
-| `${XDG_CONFIG_HOME:-~/.config}/Gemini/` | 应用设置 |
-| `${XDG_CONFIG_HOME:-~/.config}/gemini-desktop/` | Tasks 授权、沙箱、MCP 和浏览器配置 |
+| `${XDG_CONFIG_HOME:-~/.config}/gemini-desktop/` | Tasks 授权、沙箱、MCP 和浏览器配置，以及 `electron/` 下的应用设置与会话数据 |
 | `${XDG_DATA_HOME:-~/.local/share}/gemini-desktop/` | 已连接目录和任务数据 |
 | `${XDG_STATE_HOME:-~/.local/state}/gemini-desktop/` | 应用日志 `logs/gemini.log` 和连接器日志 `connector.log` |
+| `${XDG_CACHE_HOME:-~/.cache}/gemini-desktop/` | 云端技能缓存 |
 | `${XDG_CONFIG_HOME:-~/.config}/gemini-desktop-flags.conf` | 额外 Electron 参数，每行一个，`#` 开头为注释 |
 | `GEMINI_ACCESS_TOKEN` | 为本地连接器提供静态 OAuth 访问令牌 |
 | `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY` | 配置连接器的 gRPC 代理 |

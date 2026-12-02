@@ -416,6 +416,7 @@ func TestMcpTimeoutAndHotReloadAndBudget(t *testing.T) {
 func TestResolveMcpConfigPaths(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", "")
 
 	agPath, err := ResolveMcpConfigPath(true)
 	if err != nil {
@@ -430,9 +431,29 @@ func TestResolveMcpConfigPaths(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveMcpConfigPath(false): %v", err)
 	}
-	wantDef := filepath.Join(home, ".gemini", "gemini-desktop", "mcp_config.json")
+	wantDef := filepath.Join(home, ".config", "gemini-desktop", "mcp_config.json")
 	if defPath != wantDef {
 		t.Fatalf("got %q, want %q", defPath, wantDef)
+	}
+
+	xdgCfg := filepath.Join(t.TempDir(), "xdg-config")
+	t.Setenv("XDG_CONFIG_HOME", xdgCfg)
+
+	xdgDefPath, err := ResolveMcpConfigPath(false)
+	if err != nil {
+		t.Fatalf("ResolveMcpConfigPath(false) with XDG_CONFIG_HOME: %v", err)
+	}
+	wantXdgDef := filepath.Join(xdgCfg, "gemini-desktop", "mcp_config.json")
+	if xdgDefPath != wantXdgDef {
+		t.Fatalf("got %q, want %q", xdgDefPath, wantXdgDef)
+	}
+
+	xdgAgPath, err := ResolveMcpConfigPath(true)
+	if err != nil {
+		t.Fatalf("ResolveMcpConfigPath(true) with XDG_CONFIG_HOME: %v", err)
+	}
+	if xdgAgPath != wantAg {
+		t.Fatalf("got %q, want %q", xdgAgPath, wantAg)
 	}
 }
 

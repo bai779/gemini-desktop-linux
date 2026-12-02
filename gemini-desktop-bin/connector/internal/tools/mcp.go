@@ -71,13 +71,17 @@ func AntigravityMcpConfigPath() (string, error) {
 	return filepath.Join(home, ".gemini", "config", "mcp_config.json"), nil
 }
 
-// DefaultMcpConfigPath returns ~/.gemini/gemini-desktop/mcp_config.json.
+// DefaultMcpConfigPath returns $XDG_CONFIG_HOME/gemini-desktop/mcp_config.json
+// or ~/.config/gemini-desktop/mcp_config.json.
 func DefaultMcpConfigPath() (string, error) {
+	if cfgHome := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); cfgHome != "" {
+		return filepath.Join(cfgHome, "gemini-desktop", "mcp_config.json"), nil
+	}
 	home, err := os.UserHomeDir()
 	if err != nil || strings.TrimSpace(home) == "" {
-		return "", errors.New("cannot determine user home directory")
+		return "", errors.New("cannot determine user config directory")
 	}
-	return filepath.Join(home, ".gemini", "gemini-desktop", "mcp_config.json"), nil
+	return filepath.Join(home, ".config", "gemini-desktop", "mcp_config.json"), nil
 }
 
 // ResolveMcpConfigPath returns the Antigravity or Gemini Desktop MCP config path.
