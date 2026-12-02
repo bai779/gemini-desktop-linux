@@ -459,13 +459,35 @@ func TestCommandManagerTerminateChatAndAll(t *testing.T) {
 	cmd1, pid1 := startSleep("chat-1")
 	cmd2, pid2 := startSleep("chat-2")
 
+	isProcessTerminated := func(pid int) (bool, string) {
+		err := syscall.Kill(pid, 0)
+		if errors.Is(err, syscall.ESRCH) {
+			return true, "ESRCH"
+		}
+		statBytes, rerr := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+		if os.IsNotExist(rerr) {
+			return true, "no-proc"
+		}
+		if rerr == nil {
+			stat := string(statBytes)
+			if rparen := strings.LastIndexByte(stat, ')'); rparen >= 0 && rparen+2 < len(stat) {
+				state := stat[rparen+2]
+				if state == 'Z' || state == 'X' {
+					return true, fmt.Sprintf("state=%c", state)
+				}
+				return false, fmt.Sprintf("kill=%v state=%c", err, state)
+			}
+		}
+		return false, fmt.Sprintf("kill=%v proc=%v", err, rerr)
+	}
+
 	// TerminateChat("chat-1") kills sleep1 and clears only chat-1 entries.
 	cm.TerminateChat("chat-1")
 	if _, err := cm.Status("chat-1", cmd1, 0, 0); err == nil {
 		t.Fatalf("expected chat-1 command removed from map after TerminateChat")
 	}
-	if err := syscall.Kill(pid1, 0); !errors.Is(err, syscall.ESRCH) {
-		t.Fatalf("expected child sleep pid1=%d gone (ESRCH), got %v", pid1, err)
+	if gone, detail := isProcessTerminated(pid1); !gone {
+		t.Fatalf("expected child sleep pid1=%d gone, got %s", pid1, detail)
 	}
 	if st2, err := cm.Status("chat-2", cmd2, 0, 0); err != nil || st2["status"] != "background" {
 		t.Fatalf("expected chat-2 still running, got st=%#v err=%v", st2, err)
@@ -476,8 +498,8 @@ func TestCommandManagerTerminateChatAndAll(t *testing.T) {
 	if _, err := cm.Status("chat-2", cmd2, 0, 0); err == nil {
 		t.Fatalf("expected chat-2 command removed from map after TerminateAll")
 	}
-	if err := syscall.Kill(pid2, 0); !errors.Is(err, syscall.ESRCH) {
-		t.Fatalf("expected child sleep pid2=%d gone (ESRCH), got %v", pid2, err)
+	if gone, detail := isProcessTerminated(pid2); !gone {
+		t.Fatalf("expected child sleep pid2=%d gone, got %s", pid2, detail)
 	}
 	cm.mu.Lock()
 	remaining := len(cm.items)
