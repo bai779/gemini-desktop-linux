@@ -160,13 +160,13 @@ func NewApp(opts Options) (*App, error) {
 	}
 	app.mcp = tools.NewMcpManager(mcpPath, logger)
 
-	if opts.EnableBrowserTools {
-		browserCfgPath := ""
-		if strings.TrimSpace(opts.StateDir) != "" {
-			browserCfgPath = filepath.Join(stateDir, "browser.json")
-		}
-		app.browser = tools.NewBrowserManager(opts.BrowserCDPURL, opts.EnableBrowserScriptTools, browserCfgPath, logger)
+	browserCfgPath := ""
+	if strings.TrimSpace(opts.StateDir) != "" {
+		browserCfgPath = filepath.Join(stateDir, "browser.json")
 	}
+	app.browser = tools.NewBrowserManager(opts.BrowserCDPURL, opts.EnableBrowserScriptTools, browserCfgPath, logger)
+	app.browser.SetPolicy(policyStore)
+	app.browser.SetForceFlags(opts.EnableBrowserTools, opts.EnableBrowserScriptTools)
 
 	app.dispatcher = tools.NewDispatcher(tools.Config{
 		Folders:             folders,
@@ -281,6 +281,23 @@ func NewApp(opts Options) (*App, error) {
 					reg.Trigger("sandbox_policy_changed")
 				}
 				return next.CommandSandbox, next.RestrictFileTools, app.sandbox.EffectiveAvailable(), nil
+			},
+			BrowserPolicy: func() (bool, bool) {
+				p := app.sandboxPolicy.Policy()
+				return p.BrowserTools, p.BrowserScriptTools
+			},
+			OnSetBrowserPolicy: func(browserTools, browserScriptTools *bool) (bool, bool, error) {
+				next, err := app.sandboxPolicy.UpdateAll(nil, nil, browserTools, browserScriptTools)
+				if err != nil {
+					return false, false, err
+				}
+				if !next.BrowserTools && app.browser != nil {
+					app.browser.CloseAll()
+				}
+				if reg != nil {
+					reg.Trigger("sandbox_policy_changed")
+				}
+				return next.BrowserTools, next.BrowserScriptTools, nil
 			},
 			Logger:       logger,
 			OnHello: func(deviceID string) {
@@ -476,8 +493,9 @@ func (a *App) registerDeviceOnce(ctx context.Context) error {
 	}
 	fullFS := a.sandboxPolicy != nil && !a.sandboxPolicy.RestrictFileTools()
 	pythonTool := a.opts.EnableRemoteCommand && a.opts.EnablePythonTool && tools.PythonAvailable()
-	browserTools := a.opts.EnableBrowserTools && a.browser != nil && a.browser.Available()
-	browserScripts := browserTools && a.opts.EnableBrowserScriptTools
+	browserEnabled := a.browser != nil && a.browser.ToolsEnabled()
+	browserTools := browserEnabled && a.browser.Available()
+	browserScripts := browserTools && a.browser.ScriptsEnabled()
 	caps := BuildCapabilities(a.opts.NetworkPolicy, a.opts.EnableNetworkAccessAllowChat, a.opts.EnableVMCoexistence, fullFS, pythonTool, browserTools, browserScripts)
 	req := BuildRegisterDeviceRequest(
 		devID,

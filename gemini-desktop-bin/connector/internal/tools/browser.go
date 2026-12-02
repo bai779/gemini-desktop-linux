@@ -78,6 +78,9 @@ type BrowserManager struct {
 	explicitCDPURL string
 	configPath     string
 	enableScripts  bool
+	forceEnabled   bool
+	forceScripts   bool
+	policy         *SandboxPolicyStore
 	log            *log.Logger
 
 	snapSeq atomic.Uint64
@@ -112,6 +115,8 @@ func NewBrowserManager(cdpURL string, enableScripts bool, configPath string, log
 		explicitCDPURL: strings.TrimSpace(cdpURL),
 		configPath:     cfgP,
 		enableScripts:  enableScripts,
+		forceEnabled:   true,
+		forceScripts:   enableScripts,
 		log:            logger,
 		sessions:       make(map[string]string),
 		sessToTarget:   make(map[string]string),
@@ -119,6 +124,49 @@ func NewBrowserManager(cdpURL string, enableScripts bool, configPath string, log
 		dialogs:        make(map[string]*pendingBrowserDialog),
 		snapshots:      make(map[string]*cachedBrowserSnapshot),
 	}
+}
+
+// SetPolicy attaches a SandboxPolicyStore controlling runtime browserTools and browserScriptTools toggles.
+func (m *BrowserManager) SetPolicy(p *SandboxPolicyStore) {
+	m.mu.Lock()
+	m.policy = p
+	m.forceEnabled = false
+	m.mu.Unlock()
+}
+
+// SetForceFlags configures explicit CLI overrides (--enable_browser_tools / --enable_browser_script_tools).
+func (m *BrowserManager) SetForceFlags(enableTools, enableScripts bool) {
+	m.mu.Lock()
+	m.forceEnabled = enableTools
+	m.forceScripts = enableScripts
+	m.mu.Unlock()
+}
+
+// ToolsEnabled reports whether built-in CDP browser tools are currently permitted.
+func (m *BrowserManager) ToolsEnabled() bool {
+	m.mu.Lock()
+	force := m.forceEnabled
+	p := m.policy
+	m.mu.Unlock()
+	if force {
+		return true
+	}
+	if p != nil {
+		return p.BrowserToolsEnabled()
+	}
+	return true
+}
+
+// ScriptsEnabled reports whether browser_evaluate_script is currently permitted.
+func (m *BrowserManager) ScriptsEnabled() bool {
+	return m.scriptsEnabled()
+}
+
+func (m *BrowserManager) ensureToolsEnabled() (ToolResult, bool) {
+	if !m.ToolsEnabled() {
+		return SoftError("Built-in browser tools (CDP) are disabled in Tasks settings."), false
+	}
+	return ToolResult{}, true
 }
 
 func (m *BrowserManager) loadFileConfig() BrowserConfig {
@@ -147,6 +195,19 @@ func (m *BrowserManager) effectiveCDPURL() string {
 }
 
 func (m *BrowserManager) scriptsEnabled() bool {
+	if !m.ToolsEnabled() {
+		return false
+	}
+	m.mu.Lock()
+	forceScr := m.forceScripts
+	p := m.policy
+	m.mu.Unlock()
+	if forceScr {
+		return true
+	}
+	if p != nil {
+		return p.BrowserScriptToolsEnabled()
+	}
 	if !m.enableScripts {
 		return false
 	}
@@ -524,6 +585,9 @@ func (m *BrowserManager) waitDocumentReady(ctx context.Context, client *cdpClien
 }
 
 func (m *BrowserManager) withPageSession(ctx context.Context, chatID, rawPageID string) (*cdpClient, string, string, error) {
+	if !m.ToolsEnabled() {
+		return nil, "", "", errors.New("built-in browser tools (CDP) are disabled in Tasks settings")
+	}
 	client, err := m.getClient(ctx)
 	if err != nil {
 		return nil, "", "", err
@@ -551,6 +615,9 @@ func (m *BrowserManager) invalidateSnapshot(targetID string) {
 
 // ListPages implements browser_list_pages.
 func (m *BrowserManager) ListPages(ctx context.Context, execCtx ExecContext, args map[string]any) ToolResult {
+	if errRes, ok := m.ensureToolsEnabled(); !ok {
+		return errRes
+	}
 	limit, hasLimit := ArgInt(args, "limit")
 	if !hasLimit || limit <= 0 {
 		limit = defaultBrowserListLimit
@@ -631,6 +698,9 @@ func (m *BrowserManager) ListPages(ctx context.Context, execCtx ExecContext, arg
 
 // NewPage implements browser_new_page.
 func (m *BrowserManager) NewPage(ctx context.Context, execCtx ExecContext, args map[string]any) ToolResult {
+	if errRes, ok := m.ensureToolsEnabled(); !ok {
+		return errRes
+	}
 	rawURL, _ := ArgString(args, "url")
 	validURL, err := validateBrowserHTTPURL(rawURL)
 	if err != nil {
@@ -679,6 +749,9 @@ func (m *BrowserManager) NewPage(ctx context.Context, execCtx ExecContext, args 
 
 // SelectPage implements browser_select_page.
 func (m *BrowserManager) SelectPage(ctx context.Context, execCtx ExecContext, args map[string]any) ToolResult {
+	if errRes, ok := m.ensureToolsEnabled(); !ok {
+		return errRes
+	}
 	rawID, ok := ArgString(args, "page_id")
 	if !ok || strings.TrimSpace(rawID) == "" {
 		return SoftError("Missing required parameter: page_id")
@@ -725,6 +798,9 @@ func (m *BrowserManager) SelectPage(ctx context.Context, execCtx ExecContext, ar
 
 // Navigate implements browser_navigate.
 func (m *BrowserManager) Navigate(ctx context.Context, execCtx ExecContext, args map[string]any) ToolResult {
+	if errRes, ok := m.ensureToolsEnabled(); !ok {
+		return errRes
+	}
 	navType, _ := ArgString(args, "type")
 	navType = strings.ToLower(strings.TrimSpace(navType))
 	if navType == "" {
@@ -833,6 +909,9 @@ func (m *BrowserManager) Navigate(ctx context.Context, execCtx ExecContext, args
 
 // Snapshot implements browser_snapshot.
 func (m *BrowserManager) Snapshot(ctx context.Context, execCtx ExecContext, args map[string]any) ToolResult {
+	if errRes, ok := m.ensureToolsEnabled(); !ok {
+		return errRes
+	}
 	rawPageID, _ := ArgString(args, "page_id")
 	scope, hasScope := ArgString(args, "scope")
 	filter, hasFilter := ArgString(args, "filter")
@@ -1461,6 +1540,9 @@ func (m *BrowserManager) HandleDialog(ctx context.Context, execCtx ExecContext, 
 
 // EvaluateScript implements browser_evaluate_script.
 func (m *BrowserManager) EvaluateScript(ctx context.Context, execCtx ExecContext, args map[string]any) ToolResult {
+	if errRes, ok := m.ensureToolsEnabled(); !ok {
+		return errRes
+	}
 	if !m.scriptsEnabled() {
 		return SoftError("Running scripts on pages is disabled. Enable --enable_browser_script_tools or use browser_snapshot / browser_click / browser_fill instead.")
 	}

@@ -532,6 +532,10 @@ const LINUX_SETTINGS_MESSAGES = {
     linux_tasks_command_sandbox_desc: 'Run local task commands inside bubblewrap isolation. Turn off to execute directly on the host.',
     linux_tasks_restrict_files_label: 'Restrict file tools to connected folders',
     linux_tasks_restrict_files_desc: 'Limit file reading, search, and editing to connected folders. Turn off for full user filesystem access.',
+    linux_tasks_browser_tools_label: 'Built-in browser tools (CDP)',
+    linux_tasks_browser_tools_desc: 'Enable built-in browser tools via local CDP (9222/9223). Keep this off if you already configured chrome-devtools-mcp or another browser MCP server to avoid tool conflicts.',
+    linux_tasks_browser_scripts_label: 'Allow Gemini to run scripts on pages',
+    linux_tasks_browser_scripts_desc: 'Enable browser_evaluate_script to read structured page data. Only active when built-in browser tools are enabled.',
     linux_tasks_connector_starting: 'Local connector is starting or unavailable.',
     linux_oauth_connected_title: 'Gemini Tasks Connected',
     linux_oauth_connected_detail: 'Authorization succeeded. You can close this browser tab and return to Gemini.',
@@ -550,6 +554,10 @@ const LINUX_SETTINGS_MESSAGES = {
     linux_tasks_command_sandbox_desc: '在 bubblewrap 隔离环境中执行本地任务命令。关闭后将直接在宿主机执行。',
     linux_tasks_restrict_files_label: '将文件工具限制在已关联文件夹内',
     linux_tasks_restrict_files_desc: '仅允许读写和搜索已关联文件夹内的文件。关闭后将允许访问当前用户的完整文件系统。',
+    linux_tasks_browser_tools_label: '内置浏览器工具（CDP）',
+    linux_tasks_browser_tools_desc: '通过本地 CDP（9222/9223）启用内置浏览器工具。如果你已在 MCP 中配置了 chrome-devtools-mcp 等浏览器服务，请关闭此项以避免冲突。',
+    linux_tasks_browser_scripts_label: '允许 Gemini 在页面上运行脚本',
+    linux_tasks_browser_scripts_desc: '启用 browser_evaluate_script 以读取结构化页面数据。仅在开启内置浏览器工具时生效。',
     linux_tasks_connector_starting: '本地连接器正在启动或暂不可用。',
     linux_oauth_connected_title: 'Gemini 任务已连接',
     linux_oauth_connected_detail: '授权成功，你可以关闭此浏览器标签页并返回 Gemini。',
@@ -568,6 +576,10 @@ const LINUX_SETTINGS_MESSAGES = {
     linux_tasks_command_sandbox_desc: '在 bubblewrap 隔離環境中執行本機任務指令。關閉後將直接在主機執行。',
     linux_tasks_restrict_files_label: '將檔案工具限制於已連結資料夾內',
     linux_tasks_restrict_files_desc: '僅允許讀寫與搜尋已連結資料夾內的檔案。關閉後將允許存取目前使用者的完整檔案系統。',
+    linux_tasks_browser_tools_label: '內建瀏覽器工具（CDP）',
+    linux_tasks_browser_tools_desc: '透過本機 CDP（9222/9223）啟用內建瀏覽器工具。若你已在 MCP 中設定 chrome-devtools-mcp 等瀏覽器服務，請關閉此項以避免衝突。',
+    linux_tasks_browser_scripts_label: '允許 Gemini 在頁面上執行指令碼',
+    linux_tasks_browser_scripts_desc: '啟用 browser_evaluate_script 以讀取結構化頁面資料。僅在開啟內建瀏覽器工具時生效。',
     linux_tasks_connector_starting: '本機連接器正在啟動或暫時無法使用。',
     linux_oauth_connected_title: 'Gemini 任務已連線',
     linux_oauth_connected_detail: '授權成功，你可以關閉此瀏覽器分頁並返回 Gemini。',
@@ -586,6 +598,10 @@ const LINUX_SETTINGS_MESSAGES = {
     linux_tasks_command_sandbox_desc: 'ローカル タスクのコマンドを bubblewrap の隔離環境で実行します。オフにするとホスト上で直接実行されます。',
     linux_tasks_restrict_files_label: 'ファイルツールを接続済みフォルダに制限',
     linux_tasks_restrict_files_desc: 'ファイルの読み取り、検索、編集を接続済みフォルダ内に制限します。オフにするとユーザーのファイルシステム全体にアクセスできます。',
+    linux_tasks_browser_tools_label: '組み込みブラウザツール（CDP）',
+    linux_tasks_browser_tools_desc: 'ローカル CDP（9222/9223）経由で組み込みブラウザツールを有効にします。MCP で chrome-devtools-mcp 等を設定済みの場合は競合を避けるためオフにしてください。',
+    linux_tasks_browser_scripts_label: 'ページ上で Gemini のスクリプト実行を許可',
+    linux_tasks_browser_scripts_desc: '構造化されたページデータを読み取る browser_evaluate_script を有効にします。組み込みブラウザツールがオンの場合のみ有効です。',
     linux_tasks_connector_starting: 'ローカル コネクタを起動中または利用できません。',
     linux_oauth_connected_title: 'Gemini タスクに接続しました',
     linux_oauth_connected_detail: '認証が完了しました。このタブを閉じて Gemini に戻ることができます。',
@@ -604,6 +620,10 @@ const LINUX_SETTINGS_MESSAGES = {
     linux_tasks_command_sandbox_desc: 'bubblewrap 격리 환경에서 로컬 작업 명령을 실행합니다. 끄면 호스트에서 직접 실행됩니다.',
     linux_tasks_restrict_files_label: '파일 도구를 연결된 폴더로 제한',
     linux_tasks_restrict_files_desc: '파일 읽기, 검색 및 편집을 연결된 폴더로 제한합니다. 끄면 현재 사용자의 전체 파일 시스템에 액세스합니다.',
+    linux_tasks_browser_tools_label: '내장 브라우저 도구(CDP)',
+    linux_tasks_browser_tools_desc: '로컬 CDP(9222/9223)를 통해 내장 브라우저 도구를 활성화합니다. MCP에 chrome-devtools-mcp 등을 이미 설정한 경우 충돌을 피하려면 꺼 두세요.',
+    linux_tasks_browser_scripts_label: '페이지에서 Gemini 스크립트 실행 허용',
+    linux_tasks_browser_scripts_desc: '구조화된 페이지 데이터를 읽기 위해 browser_evaluate_script를 활성화합니다. 내장 브라우저 도구가 켜져 있을 때만 적용됩니다.',
     linux_tasks_connector_starting: '로컬 커넥터를 시작 중이거나 사용할 수 없습니다.',
     linux_oauth_connected_title: 'Gemini 작업이 연결됨',
     linux_oauth_connected_detail: '인증이 완료되었습니다. 이 브라우저 탭을 닫고 Gemini로 돌아가세요.',
@@ -823,13 +843,15 @@ function isTruthyEnv(name) {
 }
 
 function loadRawSandboxPolicy() {
-  const policy = {commandSandbox: true, restrictFileTools: true};
+  const policy = {commandSandbox: true, restrictFileTools: true, browserTools: false, browserScriptTools: false};
   try {
     const raw = fs.readFileSync(sandboxConfigFile(), 'utf8');
     const parsed = JSON.parse(raw);
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
       if (typeof parsed.commandSandbox === 'boolean') policy.commandSandbox = parsed.commandSandbox;
       if (typeof parsed.restrictFileTools === 'boolean') policy.restrictFileTools = parsed.restrictFileTools;
+      if (typeof parsed.browserTools === 'boolean') policy.browserTools = parsed.browserTools;
+      if (typeof parsed.browserScriptTools === 'boolean') policy.browserScriptTools = parsed.browserScriptTools;
     }
   } catch {}
   return policy;
@@ -839,6 +861,8 @@ function getSandboxPolicy() {
   const policy = loadRawSandboxPolicy();
   if (isTruthyEnv('GEMINI_DISABLE_SANDBOX')) policy.commandSandbox = false;
   if (isTruthyEnv('GEMINI_UNRESTRICTED_FILES')) policy.restrictFileTools = false;
+  if (isTruthyEnv('GEMINI_ENABLE_BROWSER_TOOLS')) policy.browserTools = true;
+  if (isTruthyEnv('GEMINI_ENABLE_BROWSER_SCRIPT_TOOLS')) policy.browserScriptTools = true;
   return policy;
 }
 
@@ -847,6 +871,8 @@ async function setSandboxPolicy(patch) {
   if (patch && typeof patch === 'object') {
     if (typeof patch.commandSandbox === 'boolean') next.commandSandbox = patch.commandSandbox;
     if (typeof patch.restrictFileTools === 'boolean') next.restrictFileTools = patch.restrictFileTools;
+    if (typeof patch.browserTools === 'boolean') next.browserTools = patch.browserTools;
+    if (typeof patch.browserScriptTools === 'boolean') next.browserScriptTools = patch.browserScriptTools;
   }
   const filename = sandboxConfigFile();
   try {
@@ -873,6 +899,8 @@ function connectorAuthFields() {
     tasksAccountEmail: status.email,
     commandSandbox: sandbox.commandSandbox,
     restrictFileTools: sandbox.restrictFileTools,
+    browserTools: sandbox.browserTools,
+    browserScriptTools: sandbox.browserScriptTools,
   };
 }
 

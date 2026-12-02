@@ -266,6 +266,8 @@ func TestServerSandboxPolicyIPC(t *testing.T) {
 	sock := filepath.Join(t.TempDir(), "policy.sock")
 	cmdSandbox := true
 	restrictFiles := true
+	browserTools := false
+	browserScripts := false
 
 	srv, err := Listen(sock, Hooks{
 		Folders:      newFakeFolders(),
@@ -281,6 +283,18 @@ func TestServerSandboxPolicyIPC(t *testing.T) {
 				restrictFiles = *rf
 			}
 			return cmdSandbox, restrictFiles, true, nil
+		},
+		BrowserPolicy: func() (bool, bool) {
+			return browserTools, browserScripts
+		},
+		OnSetBrowserPolicy: func(bt, bs *bool) (bool, bool, error) {
+			if bt != nil {
+				browserTools = *bt
+			}
+			if bs != nil {
+				browserScripts = *bs
+			}
+			return browserTools, browserScripts, nil
 		},
 	})
 	if err != nil {
@@ -317,12 +331,12 @@ func TestServerSandboxPolicyIPC(t *testing.T) {
 	}
 
 	repList := sendAndRecv(map[string]any{"id": "1", "cmd": "LIST_FOLDERS", "chat": ""})
-	if !repList.OK || repList.CommandSandbox == nil || !*repList.CommandSandbox || repList.RestrictFileTools == nil || !*repList.RestrictFileTools {
+	if !repList.OK || repList.CommandSandbox == nil || !*repList.CommandSandbox || repList.RestrictFileTools == nil || !*repList.RestrictFileTools || repList.BrowserTools == nil || *repList.BrowserTools || repList.BrowserScriptTools == nil || *repList.BrowserScriptTools {
 		t.Fatalf("unexpected LIST_FOLDERS sandbox policy: %#v", repList)
 	}
 
-	repSet := sendAndRecv(map[string]any{"id": "2", "cmd": "SET_SANDBOX_POLICY", "command_sandbox": false, "restrict_file_tools": false})
-	if !repSet.OK || repSet.CommandSandbox == nil || *repSet.CommandSandbox || repSet.RestrictFileTools == nil || *repSet.RestrictFileTools {
+	repSet := sendAndRecv(map[string]any{"id": "2", "cmd": "SET_SANDBOX_POLICY", "command_sandbox": false, "restrict_file_tools": false, "browser_tools": true, "browser_script_tools": true})
+	if !repSet.OK || repSet.CommandSandbox == nil || *repSet.CommandSandbox || repSet.RestrictFileTools == nil || *repSet.RestrictFileTools || repSet.BrowserTools == nil || !*repSet.BrowserTools || repSet.BrowserScriptTools == nil || !*repSet.BrowserScriptTools {
 		t.Fatalf("unexpected SET_SANDBOX_POLICY reply: %#v", repSet)
 	}
 

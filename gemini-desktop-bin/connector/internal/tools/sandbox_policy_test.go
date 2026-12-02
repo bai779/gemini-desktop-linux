@@ -15,8 +15,11 @@ func TestSandboxPolicyDefaultsUpdateAndEnvOverrides(t *testing.T) {
 		t.Fatalf("NewSandboxPolicyStore: %v", err)
 	}
 	p := store.Policy()
-	if !p.CommandSandbox || !p.RestrictFileTools {
-		t.Fatalf("expected defaults true/true, got %+v", p)
+	if !p.CommandSandbox || !p.RestrictFileTools || p.BrowserTools || p.BrowserScriptTools {
+		t.Fatalf("expected defaults true/true/false/false, got %+v", p)
+	}
+	if store.BrowserToolsEnabled() || store.BrowserScriptToolsEnabled() {
+		t.Fatalf("expected browser tools and scripts disabled by default")
 	}
 
 	f := false
@@ -29,12 +32,26 @@ func TestSandboxPolicyDefaultsUpdateAndEnvOverrides(t *testing.T) {
 		t.Fatalf("expected false/false after update, got %+v", updated)
 	}
 
+	// BrowserScriptToolsEnabled must remain false when BrowserTools is false.
+	if _, err := store.UpdateAll(nil, nil, nil, &tr); err != nil {
+		t.Fatalf("UpdateAll browserScriptTools=true: %v", err)
+	}
+	if store.BrowserScriptToolsEnabled() {
+		t.Fatal("expected BrowserScriptToolsEnabled=false when BrowserTools=false")
+	}
+	if _, err := store.UpdateAll(nil, nil, &tr, nil); err != nil {
+		t.Fatalf("UpdateAll browserTools=true: %v", err)
+	}
+	if !store.BrowserToolsEnabled() || !store.BrowserScriptToolsEnabled() {
+		t.Fatalf("expected both browser flags enabled after UpdateAll, got %+v", store.Policy())
+	}
+
 	reloaded, err := NewSandboxPolicyStore(cfgPath)
 	if err != nil {
 		t.Fatalf("reload SandboxPolicyStore: %v", err)
 	}
-	if reloaded.CommandSandboxEnabled() || reloaded.RestrictFileTools() {
-		t.Fatalf("expected persisted false/false, got %+v", reloaded.Policy())
+	if reloaded.CommandSandboxEnabled() || reloaded.RestrictFileTools() || !reloaded.BrowserToolsEnabled() || !reloaded.BrowserScriptToolsEnabled() {
+		t.Fatalf("expected persisted flags across reload, got %+v", reloaded.Policy())
 	}
 
 	if _, err := reloaded.Update(&tr, &tr); err != nil {
@@ -44,6 +61,14 @@ func TestSandboxPolicyDefaultsUpdateAndEnvOverrides(t *testing.T) {
 	t.Setenv("GEMINI_UNRESTRICTED_FILES", "true")
 	if reloaded.CommandSandboxEnabled() || reloaded.RestrictFileTools() {
 		t.Fatalf("expected env overrides to disable both, got %+v", reloaded.Policy())
+	}
+	if _, err := reloaded.UpdateAll(nil, nil, &f, &f); err != nil {
+		t.Fatalf("reset browser flags: %v", err)
+	}
+	t.Setenv("GEMINI_ENABLE_BROWSER_TOOLS", "true")
+	t.Setenv("GEMINI_ENABLE_BROWSER_SCRIPT_TOOLS", "1")
+	if !reloaded.BrowserToolsEnabled() || !reloaded.BrowserScriptToolsEnabled() {
+		t.Fatalf("expected browser env overrides to enable both, got %+v", reloaded.Policy())
 	}
 }
 

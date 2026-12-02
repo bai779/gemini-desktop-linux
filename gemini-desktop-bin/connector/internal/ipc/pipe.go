@@ -34,9 +34,11 @@ type Message struct {
 	AccountKey        string   `json:"account_key"`
 	Chat              string   `json:"chat"`
 	Path              string   `json:"path"`
-	AllowFolderSearch *bool    `json:"allow_folder_search,omitempty"`
-	CommandSandbox    *bool    `json:"command_sandbox,omitempty"`
-	RestrictFileTools *bool    `json:"restrict_file_tools,omitempty"`
+	AllowFolderSearch  *bool    `json:"allow_folder_search,omitempty"`
+	CommandSandbox     *bool    `json:"command_sandbox,omitempty"`
+	RestrictFileTools  *bool    `json:"restrict_file_tools,omitempty"`
+	BrowserTools       *bool    `json:"browser_tools,omitempty"`
+	BrowserScriptTools *bool    `json:"browser_script_tools,omitempty"`
 }
 
 // FolderEntry represents a mounted folder item in REPLY.
@@ -47,17 +49,19 @@ type FolderEntry struct {
 
 // Reply represents an outgoing REPLY message for a shell request.
 type Reply struct {
-	Cmd               string        `json:"cmd"`
-	ID                string        `json:"id"`
-	OK                bool          `json:"ok"`
-	Status            string        `json:"status,omitempty"`
-	Error             string        `json:"error,omitempty"`
-	Mounted           []FolderEntry `json:"mounted,omitempty"`
-	Attached          []string      `json:"attached,omitempty"`
-	AllowFolderSearch *bool         `json:"allow_folder_search,omitempty"`
-	SandboxAvailable  *bool         `json:"sandbox_available,omitempty"`
-	CommandSandbox    *bool         `json:"command_sandbox,omitempty"`
-	RestrictFileTools *bool         `json:"restrict_file_tools,omitempty"`
+	Cmd                string        `json:"cmd"`
+	ID                 string        `json:"id"`
+	OK                 bool          `json:"ok"`
+	Status             string        `json:"status,omitempty"`
+	Error              string        `json:"error,omitempty"`
+	Mounted            []FolderEntry `json:"mounted,omitempty"`
+	Attached           []string      `json:"attached,omitempty"`
+	AllowFolderSearch  *bool         `json:"allow_folder_search,omitempty"`
+	SandboxAvailable   *bool         `json:"sandbox_available,omitempty"`
+	CommandSandbox     *bool         `json:"command_sandbox,omitempty"`
+	RestrictFileTools  *bool         `json:"restrict_file_tools,omitempty"`
+	BrowserTools       *bool         `json:"browser_tools,omitempty"`
+	BrowserScriptTools *bool         `json:"browser_script_tools,omitempty"`
 }
 
 // Event represents FOLDERS_CHANGED or TOKEN_REQUEST push events.
@@ -95,6 +99,8 @@ type Hooks struct {
 	SandboxAvail       func() bool
 	SandboxPolicy      func() (commandSandbox bool, restrictFileTools bool)
 	OnSetSandboxPolicy func(commandSandbox, restrictFileTools *bool) (cmdSandbox bool, restrictFiles bool, sandboxAvail bool, err error)
+	BrowserPolicy      func() (browserTools bool, browserScriptTools bool)
+	OnSetBrowserPolicy func(browserTools, browserScriptTools *bool) (browserOn bool, scriptsOn bool, err error)
 	Logger             *log.Logger
 }
 
@@ -440,23 +446,33 @@ func (s *Server) handleMessage(msg *Message) bool {
 	case "LIST_FOLDERS", "MOUNT_FOLDER", "ATTACH_FOLDER", "DETACH_FOLDER", "UNMOUNT_FOLDER", "SET_ALLOW_FOLDER_SEARCH":
 		s.handleFolderRequest(cmd, msg)
 	case "SET_SANDBOX_POLICY":
-		if s.hooks.OnSetSandboxPolicy == nil {
+		if s.hooks.OnSetSandboxPolicy == nil && s.hooks.OnSetBrowserPolicy == nil {
 			s.sendReply(Reply{ID: msg.ID, OK: false, Error: "sandbox policy updates are not available"})
 			return false
 		}
-		cmdSandbox, restrictFiles, sandboxAvail, err := s.hooks.OnSetSandboxPolicy(msg.CommandSandbox, msg.RestrictFileTools)
-		if err != nil {
-			s.sendReply(Reply{ID: msg.ID, OK: false, Error: err.Error()})
-			return false
+		rep := Reply{ID: msg.ID, OK: true}
+		if s.hooks.OnSetSandboxPolicy != nil {
+			cmdSandbox, restrictFiles, sandboxAvail, err := s.hooks.OnSetSandboxPolicy(msg.CommandSandbox, msg.RestrictFileTools)
+			if err != nil {
+				s.sendReply(Reply{ID: msg.ID, OK: false, Error: err.Error()})
+				return false
+			}
+			rep.SandboxAvailable = &sandboxAvail
+			rep.CommandSandbox = &cmdSandbox
+			rep.RestrictFileTools = &restrictFiles
 		}
-		s.log.Printf("[connector] Session pipe: SET_SANDBOX_POLICY -> command_sandbox=%v restrict_file_tools=%v", cmdSandbox, restrictFiles)
-		s.sendReply(Reply{
-			ID:                msg.ID,
-			OK:                true,
-			SandboxAvailable:  &sandboxAvail,
-			CommandSandbox:    &cmdSandbox,
-			RestrictFileTools: &restrictFiles,
-		})
+		if s.hooks.OnSetBrowserPolicy != nil {
+			browserOn, scriptsOn, err := s.hooks.OnSetBrowserPolicy(msg.BrowserTools, msg.BrowserScriptTools)
+			if err != nil {
+				s.sendReply(Reply{ID: msg.ID, OK: false, Error: err.Error()})
+				return false
+			}
+			rep.BrowserTools = &browserOn
+			rep.BrowserScriptTools = &scriptsOn
+		}
+		s.log.Printf("[connector] Session pipe: SET_SANDBOX_POLICY -> cmd=%v files=%v browser=%v scripts=%v",
+			derefBool(rep.CommandSandbox), derefBool(rep.RestrictFileTools), derefBool(rep.BrowserTools), derefBool(rep.BrowserScriptTools))
+		s.sendReply(rep)
 	default:
 		s.log.Printf("[connector] Session pipe: ignoring unknown cmd %q.", msg.Cmd)
 		if msg.ID != "" {
@@ -490,6 +506,11 @@ func (s *Server) handleFolderRequest(cmd string, msg *Message) {
 			cs, rf := s.hooks.SandboxPolicy()
 			rep.CommandSandbox = &cs
 			rep.RestrictFileTools = &rf
+		}
+		if s.hooks.BrowserPolicy != nil {
+			bt, bs := s.hooks.BrowserPolicy()
+			rep.BrowserTools = &bt
+			rep.BrowserScriptTools = &bs
 		}
 		s.sendReply(rep)
 	case "MOUNT_FOLDER":
@@ -554,4 +575,11 @@ func (s *Server) handleFolderRequest(cmd string, msg *Message) {
 		allow := *msg.AllowFolderSearch
 		s.sendReply(Reply{ID: msg.ID, OK: true, AllowFolderSearch: &allow})
 	}
+}
+
+func derefBool(b *bool) any {
+	if b == nil {
+		return nil
+	}
+	return *b
 }

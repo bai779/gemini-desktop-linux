@@ -503,3 +503,53 @@ func TestLiveCDPReadOnlySmoke(t *testing.T) {
 	}
 	t.Logf("live browser_list_pages total=%v selected=%v", res.Data["total"], res.Data["selected_page_id"])
 }
+
+func TestBrowserPolicyGating(t *testing.T) {
+	srv := newMockCDPServer(t)
+	policyStore, err := NewSandboxPolicyStore(filepath.Join(t.TempDir(), "sandbox.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := NewBrowserManager(srv.srv.URL, false, "none", nil)
+	mgr.SetPolicy(policyStore)
+	mgr.SetForceFlags(false, false)
+	t.Cleanup(mgr.CloseAll)
+
+	disp := NewDispatcher(Config{Browser: mgr})
+	ctx := context.Background()
+	ec := ExecContext{ChatID: "chat-policy", AccountKey: "acct-1"}
+
+	// Default off: browser_list_pages and browser_evaluate_script are blocked.
+	if mgr.ToolsEnabled() || mgr.ScriptsEnabled() {
+		t.Fatalf("expected ToolsEnabled=false and ScriptsEnabled=false by default")
+	}
+	if r := disp.Dispatch(ctx, ec, "browser_list_pages", nil); r.Data["error"] == nil {
+		t.Fatalf("expected browser_list_pages blocked when policy off, got %#v", r.Data)
+	}
+
+	// Enable BrowserTools only: list works, script stays blocked.
+	tr := true
+	if _, err := policyStore.UpdateAll(nil, nil, &tr, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !mgr.ToolsEnabled() || mgr.ScriptsEnabled() {
+		t.Fatalf("expected ToolsEnabled=true and ScriptsEnabled=false")
+	}
+	if r := disp.Dispatch(ctx, ec, "browser_list_pages", nil); r.Data["error"] != nil {
+		t.Fatalf("expected browser_list_pages allowed when BrowserTools=true, got %#v", r.Data)
+	}
+	if r := disp.Dispatch(ctx, ec, "browser_evaluate_script", map[string]any{"function": "() => 1"}); r.Data["error"] == nil {
+		t.Fatalf("expected browser_evaluate_script blocked when BrowserScriptTools=false")
+	}
+
+	// Enable BrowserScriptTools too: script succeeds.
+	if _, err := policyStore.UpdateAll(nil, nil, nil, &tr); err != nil {
+		t.Fatal(err)
+	}
+	if !mgr.ScriptsEnabled() {
+		t.Fatalf("expected ScriptsEnabled=true")
+	}
+	if r := disp.Dispatch(ctx, ec, "browser_evaluate_script", map[string]any{"function": "() => document.title"}); r.Data["error"] != nil {
+		t.Fatalf("expected browser_evaluate_script allowed, got %#v", r.Data)
+	}
+}

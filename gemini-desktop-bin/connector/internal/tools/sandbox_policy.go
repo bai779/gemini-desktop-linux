@@ -10,18 +10,22 @@ import (
 	"sync"
 )
 
-// SandboxPolicy controls Linux command isolation and file tool path restrictions.
-// Both default to true to match official Gemini Desktop behavior.
+// SandboxPolicy controls Linux command isolation, file tool path restrictions,
+// and opt-in built-in CDP browser automation tools.
 type SandboxPolicy struct {
-	CommandSandbox    bool `json:"commandSandbox"`
-	RestrictFileTools bool `json:"restrictFileTools"`
+	CommandSandbox     bool `json:"commandSandbox"`
+	RestrictFileTools  bool `json:"restrictFileTools"`
+	BrowserTools       bool `json:"browserTools"`
+	BrowserScriptTools bool `json:"browserScriptTools"`
 }
 
-// DefaultSandboxPolicy returns the default policy matching upstream behavior.
+// DefaultSandboxPolicy returns the default policy matching upstream Windows 1.24.6 behavior.
 func DefaultSandboxPolicy() SandboxPolicy {
 	return SandboxPolicy{
-		CommandSandbox:    true,
-		RestrictFileTools: true,
+		CommandSandbox:     true,
+		RestrictFileTools:  true,
+		BrowserTools:       false,
+		BrowserScriptTools: false,
 	}
 }
 
@@ -81,8 +85,10 @@ func (s *SandboxPolicyStore) load() error {
 		return fmt.Errorf("read sandbox policy %s: %w", s.filePath, err)
 	}
 	var loaded struct {
-		CommandSandbox    *bool `json:"commandSandbox"`
-		RestrictFileTools *bool `json:"restrictFileTools"`
+		CommandSandbox     *bool `json:"commandSandbox"`
+		RestrictFileTools  *bool `json:"restrictFileTools"`
+		BrowserTools       *bool `json:"browserTools"`
+		BrowserScriptTools *bool `json:"browserScriptTools"`
 	}
 	if err := json.Unmarshal(raw, &loaded); err != nil {
 		// Preserve defaults if config is corrupt rather than blocking connector startup.
@@ -94,11 +100,17 @@ func (s *SandboxPolicyStore) load() error {
 	if loaded.RestrictFileTools != nil {
 		s.policy.RestrictFileTools = *loaded.RestrictFileTools
 	}
+	if loaded.BrowserTools != nil {
+		s.policy.BrowserTools = *loaded.BrowserTools
+	}
+	if loaded.BrowserScriptTools != nil {
+		s.policy.BrowserScriptTools = *loaded.BrowserScriptTools
+	}
 	return nil
 }
 
-// Policy returns the effective SandboxPolicy including GEMINI_DISABLE_SANDBOX and
-// GEMINI_UNRESTRICTED_FILES environment overrides.
+// Policy returns the effective SandboxPolicy including GEMINI_DISABLE_SANDBOX,
+// GEMINI_UNRESTRICTED_FILES, GEMINI_ENABLE_BROWSER_TOOLS, and GEMINI_ENABLE_BROWSER_SCRIPT_TOOLS overrides.
 func (s *SandboxPolicyStore) Policy() SandboxPolicy {
 	s.mu.Lock()
 	p := s.policy
@@ -108,6 +120,12 @@ func (s *SandboxPolicyStore) Policy() SandboxPolicy {
 	}
 	if isTruthyEnv("GEMINI_UNRESTRICTED_FILES") {
 		p.RestrictFileTools = false
+	}
+	if isTruthyEnv("GEMINI_ENABLE_BROWSER_TOOLS") {
+		p.BrowserTools = true
+	}
+	if isTruthyEnv("GEMINI_ENABLE_BROWSER_SCRIPT_TOOLS") {
+		p.BrowserScriptTools = true
 	}
 	return p
 }
@@ -122,10 +140,28 @@ func (s *SandboxPolicyStore) RestrictFileTools() bool {
 	return s.Policy().RestrictFileTools
 }
 
-// Update modifies non-nil fields, persists sandbox.json atomically, and returns the
-// resulting effective policy.
+// BrowserToolsEnabled reports whether built-in CDP browser tools (569) are enabled.
+func (s *SandboxPolicyStore) BrowserToolsEnabled() bool {
+	return s.Policy().BrowserTools
+}
+
+// BrowserScriptToolsEnabled reports whether page script evaluation (570) is enabled
+// (only active while built-in browser tools are enabled).
+func (s *SandboxPolicyStore) BrowserScriptToolsEnabled() bool {
+	p := s.Policy()
+	return p.BrowserTools && p.BrowserScriptTools
+}
+
+// Update modifies non-nil sandbox/file fields, persists sandbox.json atomically, and returns
+// the resulting effective policy.
 func (s *SandboxPolicyStore) Update(commandSandbox, restrictFileTools *bool) (SandboxPolicy, error) {
-	if commandSandbox == nil && restrictFileTools == nil {
+	return s.UpdateAll(commandSandbox, restrictFileTools, nil, nil)
+}
+
+// UpdateAll modifies any non-nil policy fields, persists sandbox.json atomically, and returns
+// the resulting effective policy.
+func (s *SandboxPolicyStore) UpdateAll(commandSandbox, restrictFileTools, browserTools, browserScriptTools *bool) (SandboxPolicy, error) {
+	if commandSandbox == nil && restrictFileTools == nil && browserTools == nil && browserScriptTools == nil {
 		return s.Policy(), nil
 	}
 	s.mu.Lock()
@@ -135,6 +171,12 @@ func (s *SandboxPolicyStore) Update(commandSandbox, restrictFileTools *bool) (Sa
 	}
 	if restrictFileTools != nil {
 		next.RestrictFileTools = *restrictFileTools
+	}
+	if browserTools != nil {
+		next.BrowserTools = *browserTools
+	}
+	if browserScriptTools != nil {
+		next.BrowserScriptTools = *browserScriptTools
 	}
 	if err := s.saveLocked(next); err != nil {
 		s.mu.Unlock()
