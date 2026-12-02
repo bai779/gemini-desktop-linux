@@ -50,9 +50,9 @@ func TestListMcpAliases(t *testing.T) {
 		if res.Data["error"] != nil {
 			t.Fatalf("%q returned unexpected error: %#v", name, res.Data)
 		}
-		toolsVal, ok := res.Data["tools"].([]any)
-		if !ok || len(toolsVal) != 0 {
-			t.Fatalf("%q expected empty tools slice, got %#v", name, res.Data)
+		srvsVal, ok := res.Data["servers"].([]any)
+		if !ok || len(srvsVal) != 0 {
+			t.Fatalf("%q expected empty servers slice, got %#v", name, res.Data)
 		}
 	}
 }

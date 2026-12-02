@@ -38,6 +38,7 @@ type Dispatcher struct {
 	Folders             *FolderStore
 	Backup              *BackupManager
 	Commands            *CommandManager
+	MCP                 *McpManager
 	EnableRemoteCommand bool
 	NetworkPolicy       proto.NetworkAccessPolicy
 	Logger              *log.Logger
@@ -48,6 +49,7 @@ type Config struct {
 	Folders             *FolderStore
 	Backup              *BackupManager
 	Commands            *CommandManager
+	MCP                 *McpManager
 	EnableRemoteCommand bool
 	NetworkPolicy       proto.NetworkAccessPolicy
 	Logger              *log.Logger
@@ -67,6 +69,7 @@ func NewDispatcher(cfg Config) *Dispatcher {
 		Folders:             cfg.Folders,
 		Backup:              cfg.Backup,
 		Commands:            cmds,
+		MCP:                 cfg.MCP,
 		EnableRemoteCommand: cfg.EnableRemoteCommand,
 		NetworkPolicy:       cfg.NetworkPolicy,
 		Logger:              logger,
@@ -104,14 +107,69 @@ func (d *Dispatcher) Dispatch(ctx context.Context, execCtx ExecContext, toolName
 	case "ConnectFolders":
 		return d.handleConnectFolders(execCtx, args)
 	case "ListMcpServers":
-		return d.handleListMcpServers()
+		return d.handleListMcpServers(ctx, execCtx, args)
+	case "ExecuteMcp":
+		return d.handleExecuteMcp(ctx, execCtx, args)
 	default:
 		return SoftError("Tool %q is not implemented on this Linux device.", toolName)
 	}
 }
 
-func (d *Dispatcher) handleListMcpServers() ToolResult {
-	return ToolResult{Data: map[string]any{"tools": []any{}}}
+func (d *Dispatcher) handleListMcpServers(ctx context.Context, execCtx ExecContext, args map[string]any) ToolResult {
+	if d.MCP == nil {
+		return ToolResult{Data: map[string]any{"servers": []any{}}}
+	}
+	serverFilter, _ := ArgString(args, "ServerName", "server_name")
+	return ToolResult{Data: d.MCP.ListServers(ctx, execCtx.ChatID, serverFilter)}
+}
+
+func (d *Dispatcher) handleExecuteMcp(ctx context.Context, execCtx ExecContext, args map[string]any) ToolResult {
+	serverName, ok := ArgString(args, "ServerName", "server_name")
+	if !ok || strings.TrimSpace(serverName) == "" {
+		return SoftError("Missing required parameter: ServerName")
+	}
+	toolName, ok := ArgString(args, "ToolName", "tool_name")
+	if !ok || strings.TrimSpace(toolName) == "" {
+		return SoftError("Missing required parameter: ToolName")
+	}
+	mcpArgs, err := parseMcpArguments(args)
+	if err != nil {
+		return SoftError("Failed to parse Arguments: %v", err)
+	}
+	destructiveHint, _ := ArgBool(args, "destructiveHint", "destructive_hint")
+	if d.MCP == nil {
+		return SoftError("Unknown MCP server: '%s'. Use list_mcp to see available servers.", strings.TrimSpace(serverName))
+	}
+	return d.MCP.ExecuteTool(ctx, execCtx.ChatID, strings.TrimSpace(serverName), strings.TrimSpace(toolName), mcpArgs, destructiveHint)
+}
+
+func parseMcpArguments(args map[string]any) (map[string]any, error) {
+	rawVal, exists := args["Arguments"]
+	if !exists {
+		rawVal, exists = args["arguments"]
+	}
+	if !exists || rawVal == nil {
+		return map[string]any{}, nil
+	}
+	switch x := rawVal.(type) {
+	case map[string]any:
+		return x, nil
+	case string:
+		trimmed := strings.TrimSpace(x)
+		if trimmed == "" {
+			return map[string]any{}, nil
+		}
+		var parsed map[string]any
+		if err := json.Unmarshal([]byte(trimmed), &parsed); err != nil {
+			return nil, err
+		}
+		if parsed == nil {
+			return map[string]any{}, nil
+		}
+		return parsed, nil
+	default:
+		return nil, errors.New("expected JSON object or object map")
+	}
 }
 
 func canonicalToolName(name string) string {
@@ -142,6 +200,8 @@ func canonicalToolName(name string) string {
 		return "ConnectFolders"
 	case "listmcp", "list_mcp", "listmcpservers", "list_mcp_servers":
 		return "ListMcpServers"
+	case "executemcp", "execute_mcp", "runmcptool", "run_mcp_tool":
+		return "ExecuteMcp"
 	default:
 		return name
 	}

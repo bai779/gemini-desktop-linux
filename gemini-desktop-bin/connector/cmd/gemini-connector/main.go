@@ -64,6 +64,7 @@ func parseFlags(args []string, errOut *os.File) (connector.Options, io.Closer, e
 	routingKeys := fs.String("session_routing_key", "", "Comma-separated conversation routing keys for standalone mode")
 	workingDir := fs.String("working_dir", "", "Comma-separated default workspace directories")
 	stateDir := fs.String("state_dir", "", "Override XDG data/state directory for connector persistence")
+	mcpConfig := fs.String("mcp_config", "", "Path to local MCP servers JSON config (default: ~/.config/gemini-desktop/mcp_servers.json)")
 	enableRemoteCmd := fs.Bool("enable_remote_command", true, "Allow RunCommand tool execution")
 	networkAccess := fs.String("network_access", "ask", "Command network access policy: ask, always, or never")
 	allowNetForChat := fs.Bool("enable_network_access_allow_for_chat", false, "Advertise per-chat network access capability (567)")
@@ -114,6 +115,7 @@ func parseFlags(args []string, errOut *os.File) (connector.Options, io.Closer, e
 		SessionRoutingKeys:           splitCSV(*routingKeys),
 		WorkingDirs:                  splitCSV(*workingDir),
 		StateDir:                     *stateDir,
+		McpConfigPath:                *mcpConfig,
 		EnableRemoteCommand:          *enableRemoteCmd,
 		NetworkPolicy:                netPol,
 		EnableNetworkAccessAllowChat: *allowNetForChat,

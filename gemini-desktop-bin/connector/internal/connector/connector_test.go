@@ -19,16 +19,22 @@ import (
 )
 
 func TestBuildCapabilitiesAndRegisterRequest(t *testing.T) {
-	capsAsk := BuildCapabilities(proto.NetworkAccessAsk, true, true)
+	capsAsk := BuildCapabilities(proto.NetworkAccessAsk, true, true, false)
 	wantAsk := []int32{379, 451, 467, 453, 491, 506, 524, 567, 559}
 	if !reflect.DeepEqual(capsAsk, wantAsk) {
 		t.Fatalf("capsAsk = %v, want %v", capsAsk, wantAsk)
 	}
 
-	capsNever := BuildCapabilities(proto.NetworkAccessNever, false, false)
+	capsNever := BuildCapabilities(proto.NetworkAccessNever, false, false, false)
 	wantNever := []int32{379, 451, 467, 453, 491, 506, 524, 503}
 	if !reflect.DeepEqual(capsNever, wantNever) {
 		t.Fatalf("capsNever = %v, want %v", capsNever, wantNever)
+	}
+
+	capsFullFS := BuildCapabilities(proto.NetworkAccessAsk, false, false, true)
+	wantFullFS := []int32{379, 451, 467, 453, 491, 506, 524, 497}
+	if !reflect.DeepEqual(capsFullFS, wantFullFS) {
+		t.Fatalf("capsFullFS = %v, want %v", capsFullFS, wantFullFS)
 	}
 
 	req := BuildRegisterDeviceRequest("dev-1", "box", []string{"/w1"}, true, true, proto.NetworkAccessAlways, capsAsk, time.Unix(1770000000, 0))

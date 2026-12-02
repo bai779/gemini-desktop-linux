@@ -19,8 +19,8 @@ const (
 	defaultRetryMax          = 60 * time.Second
 )
 
-// BuildCapabilities returns the exact 1.24.6 ClientCapability numbers for the active flags.
-func BuildCapabilities(netPolicy proto.NetworkAccessPolicy, allowPerChat, vmCoexist bool) []int32 {
+// BuildCapabilities returns the exact ClientCapability numbers for the active flags.
+func BuildCapabilities(netPolicy proto.NetworkAccessPolicy, allowPerChat, vmCoexist, fullFSAccess bool) []int32 {
 	caps := []int32{
 		proto.CapabilityCoreA,
 		proto.CapabilityCoreB,
@@ -29,6 +29,9 @@ func BuildCapabilities(netPolicy proto.NetworkAccessPolicy, allowPerChat, vmCoex
 		proto.CapabilityCoreE,
 		proto.CapabilityCoreF,
 		proto.CapabilityCoreG,
+	}
+	if fullFSAccess {
+		caps = append(caps, proto.CapabilityFullFSAccess)
 	}
 	if allowPerChat {
 		caps = append(caps, proto.CapabilityNetworkPerChat)

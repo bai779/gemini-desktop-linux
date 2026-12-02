@@ -33,6 +33,7 @@ type Options struct {
 	SessionRoutingKeys            []string
 	WorkingDirs                   []string
 	StateDir                      string
+	McpConfigPath                 string
 	EnableRemoteCommand           bool
 	NetworkPolicy                 proto.NetworkAccessPolicy
 	EnableNetworkAccessAllowChat  bool
@@ -55,6 +56,7 @@ type App struct {
 	folders       *tools.FolderStore
 	sandbox       *tools.Sandbox
 	sandboxPolicy *tools.SandboxPolicyStore
+	mcp           *tools.McpManager
 	dispatcher    *tools.Dispatcher
 	tokens     *TokenSink
 	rpcClient  *rpc.Client
@@ -147,10 +149,17 @@ func NewApp(opts Options) (*App, error) {
 		},
 	}
 
+	mcpPath := strings.TrimSpace(opts.McpConfigPath)
+	if mcpPath == "" && strings.TrimSpace(opts.StateDir) != "" {
+		mcpPath = filepath.Join(stateDir, "mcp_servers.json")
+	}
+	app.mcp = tools.NewMcpManager(mcpPath, logger)
+
 	app.dispatcher = tools.NewDispatcher(tools.Config{
 		Folders:             folders,
 		Backup:              backupMgr,
 		Commands:            tools.NewCommandManager(app.sandbox),
+		MCP:                 app.mcp,
 		EnableRemoteCommand: opts.EnableRemoteCommand,
 		NetworkPolicy:       opts.NetworkPolicy,
 		Logger:              logger,
@@ -178,6 +187,9 @@ func NewApp(opts Options) (*App, error) {
 		OnSessionEnd: func(chatID string) {
 			if app.dispatcher != nil && app.dispatcher.Commands != nil {
 				app.dispatcher.Commands.TerminateChat(chatID)
+			}
+			if app.mcp != nil {
+				app.mcp.StopChat(chatID)
 			}
 		},
 		Dispatcher:    app.dispatcher,
@@ -245,6 +257,9 @@ func NewApp(opts Options) (*App, error) {
 				if ipcSrv != nil {
 					ipcSrv.NotifyFoldersChanged("")
 				}
+				if reg != nil {
+					reg.Trigger("sandbox_policy_changed")
+				}
 				return next.CommandSandbox, next.RestrictFileTools, app.sandbox.EffectiveAvailable(), nil
 			},
 			Logger:       logger,
@@ -301,6 +316,9 @@ func (a *App) Run(ctx context.Context) error {
 	defer func() {
 		if a.dispatcher != nil && a.dispatcher.Commands != nil {
 			a.dispatcher.Commands.TerminateAll()
+		}
+		if a.mcp != nil {
+			a.mcp.CloseAll()
 		}
 	}()
 
@@ -433,7 +451,8 @@ func (a *App) registerDeviceOnce(ctx context.Context) error {
 	if devID == "" {
 		return fmt.Errorf("cannot register device: device_id is empty")
 	}
-	caps := BuildCapabilities(a.opts.NetworkPolicy, a.opts.EnableNetworkAccessAllowChat, a.opts.EnableVMCoexistence)
+	fullFS := a.sandboxPolicy != nil && !a.sandboxPolicy.RestrictFileTools()
+	caps := BuildCapabilities(a.opts.NetworkPolicy, a.opts.EnableNetworkAccessAllowChat, a.opts.EnableVMCoexistence, fullFS)
 	req := BuildRegisterDeviceRequest(
 		devID,
 		a.deviceName,
