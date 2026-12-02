@@ -95,8 +95,9 @@ func TestUnaryHeadersAndRegisterDevice(t *testing.T) {
 	if resp.FCMToken != "dev-1" {
 		t.Fatalf("unexpected FCMToken: %q", resp.FCMToken)
 	}
-	if gotPath != MethodRegister {
-		t.Fatalf("unexpected path: %q", gotPath)
+	const wantRegisterPath = "/assistant.mobile.robin.notify.GeminiNotifyService/RegisterDevice"
+	if gotPath != wantRegisterPath {
+		t.Fatalf("unexpected path: got %q want %q", gotPath, wantRegisterPath)
 	}
 	if gotAuth != "Bearer ya29.test-token" {
 		t.Fatalf("unexpected Authorization header: %q", gotAuth)
@@ -113,6 +114,12 @@ func TestExecuteRemoteToolsStreamAndUnauthenticated(t *testing.T) {
 			w.Header().Set("Grpc-Status", "16")
 			w.Header().Set("Grpc-Message", "token expired")
 			w.WriteHeader(http.StatusOK)
+			return
+		}
+		const wantExecPath = "/assistant.mobile.robin.notify.GeminiNotifyService/ExecuteRemoteTools"
+		if r.URL.Path != wantExecPath {
+			t.Errorf("unexpected stream path: got %q want %q", r.URL.Path, wantExecPath)
+			w.WriteHeader(http.StatusNotFound)
 			return
 		}
 		f1, err := ReadFrame(r.Body)

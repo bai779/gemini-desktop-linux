@@ -9,8 +9,8 @@ import (
 )
 
 const (
-	// ServiceMethodPrefix is the RobinFrontendService gRPC service path.
-	ServiceMethodPrefix = "/google.internal.android.assistant.mobile.robin.v1.RobinFrontendService/"
+	// ServiceMethodPrefix is the GeminiNotifyService gRPC service path.
+	ServiceMethodPrefix = "/assistant.mobile.robin.notify.GeminiNotifyService/"
 	MethodRegister      = ServiceMethodPrefix + "RegisterDevice"
 	MethodExecuteRemote = ServiceMethodPrefix + "ExecuteRemoteTools"
 )
@@ -46,7 +46,7 @@ func ResolveEndpoint(env, serverOverride string) (string, error) {
 	return ep, nil
 }
 
-// RegisterDevice calls RobinFrontendService.RegisterDevice.
+// RegisterDevice calls GeminiNotifyService.RegisterDevice.
 func (c *Client) RegisterDevice(ctx context.Context, req *proto.RegisterDeviceRequest) (*proto.RegisterDeviceResponse, error) {
 	resp := &proto.RegisterDeviceResponse{}
 	if err := c.Unary(ctx, MethodRegister, req, resp); err != nil {

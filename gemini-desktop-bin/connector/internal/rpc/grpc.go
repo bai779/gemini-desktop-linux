@@ -146,6 +146,7 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 		protocols := new(http.Protocols)
 		protocols.SetHTTP2(true)
 		transport = &http.Transport{
+			Proxy:             http.ProxyFromEnvironment,
 			TLSClientConfig:   tlsCfg,
 			Protocols:         protocols,
 			ForceAttemptHTTP2: true,

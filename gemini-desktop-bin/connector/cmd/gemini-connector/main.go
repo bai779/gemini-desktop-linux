@@ -6,9 +6,11 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 
@@ -18,7 +20,10 @@ import (
 )
 
 func main() {
-	opts, err := parseFlags(os.Args[1:], os.Stderr)
+	opts, logFile, err := parseFlags(os.Args[1:], os.Stderr)
+	if logFile != nil {
+		defer logFile.Close()
+	}
 	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			os.Exit(0)
@@ -29,18 +34,18 @@ func main() {
 
 	app, err := connector.NewApp(opts)
 	if err != nil {
-		log.Fatalf("[connector] init failed: %v", err)
+		opts.Logger.Fatalf("[connector] init failed: %v", err)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
 	if err := app.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
-		log.Fatalf("[connector] exited with error: %v", err)
+		opts.Logger.Fatalf("[connector] exited with error: %v", err)
 	}
 }
 
-func parseFlags(args []string, errOut *os.File) (connector.Options, error) {
+func parseFlags(args []string, errOut *os.File) (connector.Options, *os.File, error) {
 	fs := flag.NewFlagSet("gemini-connector", flag.ContinueOnError)
 	if errOut != nil {
 		fs.SetOutput(errOut)
@@ -69,18 +74,23 @@ func parseFlags(args []string, errOut *os.File) (connector.Options, error) {
 	_ = noPause
 
 	if err := fs.Parse(args); err != nil {
-		return connector.Options{}, err
+		return connector.Options{}, nil, err
 	}
 
 	netPol, err := parseNetworkPolicy(*networkAccess)
 	if err != nil {
-		return connector.Options{}, err
+		return connector.Options{}, nil, err
 	}
 	if s := strings.TrimSpace(*devSignIn); s != "" && !strings.EqualFold(s, "loopback") {
-		return connector.Options{}, fmt.Errorf("unsupported --dev_sign_in=%q (expected 'loopback')", s)
+		return connector.Options{}, nil, fmt.Errorf("unsupported --dev_sign_in=%q (expected 'loopback')", s)
 	}
 
-	logger := log.New(os.Stderr, "", log.LstdFlags)
+	var logWriter io.Writer = os.Stderr
+	logFile := openConnectorLogFile(*stateDir)
+	if logFile != nil {
+		logWriter = io.MultiWriter(os.Stderr, logFile)
+	}
+	logger := log.New(logWriter, "", log.LstdFlags)
 	if *verbose {
 		logger.SetFlags(log.LstdFlags | log.Lmicroseconds)
 	}
@@ -105,7 +115,29 @@ func parseFlags(args []string, errOut *os.File) (connector.Options, error) {
 		EnableVMCoexistence:          *vmCoexistence,
 		RegisterOnly:                 *registerOnly,
 		Logger:                       logger,
-	}, nil
+	}, logFile, nil
+}
+
+func openConnectorLogFile(stateDirOverride string) *os.File {
+	var base string
+	if s := strings.TrimSpace(stateDirOverride); s != "" {
+		base = s
+	} else if xdg := strings.TrimSpace(os.Getenv("XDG_STATE_HOME")); xdg != "" {
+		base = filepath.Join(xdg, "gemini-desktop")
+	} else if home, err := os.UserHomeDir(); err == nil && home != "" {
+		base = filepath.Join(home, ".local", "state", "gemini-desktop")
+	}
+	if base == "" {
+		return nil
+	}
+	if err := os.MkdirAll(base, 0o700); err != nil {
+		return nil
+	}
+	f, err := os.OpenFile(filepath.Join(base, "connector.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return nil
+	}
+	return f
 }
 
 func parseNetworkPolicy(raw string) (proto.NetworkAccessPolicy, error) {
