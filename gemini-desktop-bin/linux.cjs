@@ -16,6 +16,7 @@ const logDir = () => path.join(stateDir(), 'logs');
 const crashDir = () => path.join(stateDir(), 'Crashpad');
 const connectorLogPath = () => path.join(stateDir(), 'connector.log');
 const authFile = () => path.join(configDir(), 'connector-auth.json');
+const sandboxConfigFile = () => path.join(configDir(), 'sandbox.json');
 const autostartFile = () => path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'autostart', desktopId);
 
 function connectorSocketPath() {
@@ -671,11 +672,62 @@ function connectorAuthStatus() {
   return {authorized, email};
 }
 
+function isTruthyEnv(name) {
+  const v = String(process.env[name] || '').trim().toLowerCase();
+  return v === '1' || v === 'true' || v === 'yes' || v === 'on';
+}
+
+function loadRawSandboxPolicy() {
+  const policy = {commandSandbox: true, restrictFileTools: true};
+  try {
+    const raw = fs.readFileSync(sandboxConfigFile(), 'utf8');
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      if (typeof parsed.commandSandbox === 'boolean') policy.commandSandbox = parsed.commandSandbox;
+      if (typeof parsed.restrictFileTools === 'boolean') policy.restrictFileTools = parsed.restrictFileTools;
+    }
+  } catch {}
+  return policy;
+}
+
+function getSandboxPolicy() {
+  const policy = loadRawSandboxPolicy();
+  if (isTruthyEnv('GEMINI_DISABLE_SANDBOX')) policy.commandSandbox = false;
+  if (isTruthyEnv('GEMINI_UNRESTRICTED_FILES')) policy.restrictFileTools = false;
+  return policy;
+}
+
+async function setSandboxPolicy(patch) {
+  const next = loadRawSandboxPolicy();
+  if (patch && typeof patch === 'object') {
+    if (typeof patch.commandSandbox === 'boolean') next.commandSandbox = patch.commandSandbox;
+    if (typeof patch.restrictFileTools === 'boolean') next.restrictFileTools = patch.restrictFileTools;
+  }
+  const filename = sandboxConfigFile();
+  try {
+    fs.mkdirSync(path.dirname(filename), {recursive: true, mode: 0o700});
+    const tmp = `${filename}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmp, `${JSON.stringify(next, null, 2)}\n`, {mode: 0o600});
+    fs.renameSync(tmp, filename);
+  } catch (error) {
+    console.error('[linux] Cannot save sandbox policy:', error.message);
+    return {ok: false, error: error.message, ...getSandboxPolicy()};
+  }
+  const effective = getSandboxPolicy();
+  try {
+    await authHooks?.sendSandboxPolicy?.(effective);
+  } catch {}
+  return {ok: true, ...effective};
+}
+
 function connectorAuthFields() {
   const status = connectorAuthStatus();
+  const sandbox = getSandboxPolicy();
   return {
     tasksAuthorized: status.authorized,
     tasksAccountEmail: status.email,
+    commandSandbox: sandbox.commandSandbox,
+    restrictFileTools: sandbox.restrictFileTools,
   };
 }
 
@@ -719,4 +771,6 @@ module.exports = {
   hasConnectorAuth,
   connectorAuthStatus,
   connectorAuthFields,
+  getSandboxPolicy,
+  setSandboxPolicy,
 };

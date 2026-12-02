@@ -1,0 +1,202 @@
+package tools
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestSandboxPolicyDefaultsUpdateAndEnvOverrides(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "gemini-desktop", "sandbox.json")
+	store, err := NewSandboxPolicyStore(cfgPath)
+	if err != nil {
+		t.Fatalf("NewSandboxPolicyStore: %v", err)
+	}
+	p := store.Policy()
+	if !p.CommandSandbox || !p.RestrictFileTools {
+		t.Fatalf("expected defaults true/true, got %+v", p)
+	}
+
+	f := false
+	tr := true
+	updated, err := store.Update(&f, &f)
+	if err != nil {
+		t.Fatalf("Update(false, false): %v", err)
+	}
+	if updated.CommandSandbox || updated.RestrictFileTools {
+		t.Fatalf("expected false/false after update, got %+v", updated)
+	}
+
+	reloaded, err := NewSandboxPolicyStore(cfgPath)
+	if err != nil {
+		t.Fatalf("reload SandboxPolicyStore: %v", err)
+	}
+	if reloaded.CommandSandboxEnabled() || reloaded.RestrictFileTools() {
+		t.Fatalf("expected persisted false/false, got %+v", reloaded.Policy())
+	}
+
+	if _, err := reloaded.Update(&tr, &tr); err != nil {
+		t.Fatalf("Update(true, true): %v", err)
+	}
+	t.Setenv("GEMINI_DISABLE_SANDBOX", "1")
+	t.Setenv("GEMINI_UNRESTRICTED_FILES", "true")
+	if reloaded.CommandSandboxEnabled() || reloaded.RestrictFileTools() {
+		t.Fatalf("expected env overrides to disable both, got %+v", reloaded.Policy())
+	}
+}
+
+func TestSandboxCommandBypassAndRestore(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "sandbox.json")
+	store, err := NewSandboxPolicyStore(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sb := NewSandbox()
+	sb.SetPolicy(store)
+	// Even if bwrap probe fails, disabling command sandbox keeps EffectiveAvailable true.
+	sb.SetForceFallbackForTest(true)
+	if sb.EffectiveAvailable() {
+		t.Fatalf("expected EffectiveAvailable=false when bwrap missing and CommandSandbox=true")
+	}
+
+	f := false
+	if _, err := store.Update(&f, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !sb.EffectiveAvailable() {
+		t.Fatalf("expected EffectiveAvailable=true when CommandSandbox=false")
+	}
+
+	t.Setenv("GEMINI_HOST_ENV_SENTINEL", "host-visible-123")
+	work := t.TempDir()
+	cmd, sandboxed, err := sb.PrepareCommand(context.Background(), SandboxConfig{
+		CommandLine: "printf '%s' \"$GEMINI_HOST_ENV_SENTINEL\"",
+		WorkingDir:  work,
+		Env:         []string{"EXTRA_TEST_VAR=ok"},
+	})
+	if err != nil {
+		t.Fatalf("PrepareCommand: %v", err)
+	}
+	if sandboxed {
+		t.Fatalf("expected sandboxed=false when CommandSandbox=false")
+	}
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("host command run: %v", err)
+	}
+	if string(out) != "host-visible-123" {
+		t.Fatalf("expected host env preserved, got %q", string(out))
+	}
+
+	tr := true
+	if _, err := store.Update(&tr, nil); err != nil {
+		t.Fatal(err)
+	}
+	cmd2, _, err := sb.PrepareCommand(context.Background(), SandboxConfig{
+		CommandLine: "echo hi",
+		WorkingDir:  work,
+	})
+	if err != nil {
+		t.Fatalf("PrepareCommand after restore: %v", err)
+	}
+	joined := strings.Join(cmd2.Env, "\n")
+	if strings.Contains(joined, "GEMINI_HOST_ENV_SENTINEL=") {
+		t.Fatalf("expected sanitized env once CommandSandbox re-enabled")
+	}
+}
+
+func TestFolderStoreUnrestrictedFileToolsAndRestore(t *testing.T) {
+	stateDir := t.TempDir()
+	connected := t.TempDir()
+	outsideDir := t.TempDir()
+	outsideFile := filepath.Join(outsideDir, "note.txt")
+	if err := os.WriteFile(outsideFile, []byte("outside-ok\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	policyStore, err := NewSandboxPolicyStore(filepath.Join(stateDir, "sandbox.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs, err := NewFolderStore(stateDir, nil, nil, func() bool { return true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs.SetPolicy(policyStore)
+	if _, _, err := fs.AttachFolder("c_1", connected); err != nil {
+		t.Fatal(err)
+	}
+
+	// Default restricted: outsideDir is denied.
+	if _, err := fs.AuthorizePath("", "c_1", outsideFile); err == nil {
+		t.Fatalf("expected outside path denied when RestrictFileTools=true")
+	}
+
+	// Turn off RestrictFileTools: outsideFile is allowed and relative paths work.
+	f := false
+	if _, err := policyStore.Update(nil, &f); err != nil {
+		t.Fatal(err)
+	}
+	got, err := fs.AuthorizePath("", "c_1", outsideFile)
+	if err != nil {
+		t.Fatalf("expected outside path allowed when RestrictFileTools=false: %v", err)
+	}
+	canonOutside, _ := ResolveCanonical(outsideFile)
+	if got != canonOutside {
+		t.Fatalf("got %q want %q", got, canonOutside)
+	}
+	if err := fs.VerifyResolvedPath("", "c_1", canonOutside); err != nil {
+		t.Fatalf("VerifyResolvedPath unrestricted failed: %v", err)
+	}
+	if _, err := fs.AuthorizePath("", "c_1", "bad\x00path"); err == nil {
+		t.Fatalf("expected NUL byte rejected even when unrestricted")
+	}
+
+	// Re-enable RestrictFileTools: outsideFile is denied again.
+	tr := true
+	if _, err := policyStore.Update(nil, &tr); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fs.AuthorizePath("", "c_1", outsideFile); err == nil {
+		t.Fatalf("expected outside path denied after re-enabling RestrictFileTools")
+	}
+}
+
+func TestRunCommandUnrestrictedWithoutConnectedFolders(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	stateDir := t.TempDir()
+	policyStore, err := NewSandboxPolicyStore(filepath.Join(stateDir, "sandbox.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := false
+	if _, err := policyStore.Update(&f, &f); err != nil {
+		t.Fatal(err)
+	}
+	fs, err := NewFolderStore(stateDir, nil, nil, func() bool { return true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs.SetPolicy(policyStore)
+	sb := NewSandbox()
+	sb.SetPolicy(policyStore)
+
+	disp := NewDispatcher(Config{
+		Folders:             fs,
+		Commands:            NewCommandManager(sb),
+		EnableRemoteCommand: true,
+	})
+	res := disp.Dispatch(context.Background(), ExecContext{ChatID: "c_no_folders"}, "run_command", map[string]any{
+		"command_line": "pwd",
+	})
+	if res.Data["error"] != nil {
+		t.Fatalf("expected unrestricted run_command without connected folders to succeed, got %#v", res.Data)
+	}
+	if !strings.Contains(res.Data["stdout"].(string), home) {
+		t.Fatalf("expected fallback CWD %q in stdout, got %#v", home, res.Data["stdout"])
+	}
+}

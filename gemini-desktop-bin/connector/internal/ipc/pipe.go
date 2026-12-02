@@ -35,6 +35,8 @@ type Message struct {
 	Chat              string   `json:"chat"`
 	Path              string   `json:"path"`
 	AllowFolderSearch *bool    `json:"allow_folder_search,omitempty"`
+	CommandSandbox    *bool    `json:"command_sandbox,omitempty"`
+	RestrictFileTools *bool    `json:"restrict_file_tools,omitempty"`
 }
 
 // FolderEntry represents a mounted folder item in REPLY.
@@ -54,6 +56,8 @@ type Reply struct {
 	Attached          []string      `json:"attached,omitempty"`
 	AllowFolderSearch *bool         `json:"allow_folder_search,omitempty"`
 	SandboxAvailable  *bool         `json:"sandbox_available,omitempty"`
+	CommandSandbox    *bool         `json:"command_sandbox,omitempty"`
+	RestrictFileTools *bool         `json:"restrict_file_tools,omitempty"`
 }
 
 // Event represents FOLDERS_CHANGED or TOKEN_REQUEST push events.
@@ -82,14 +86,16 @@ type FolderHandler interface {
 
 // Hooks connects incoming shell IPC messages to connector subsystems.
 type Hooks struct {
-	OnHello        func(deviceID string)
-	OnBye          func()
-	OnToken        func(accessToken string, expiresAtMs int64, accountKey string)
-	OnClearAccount func(accountKey string) bool
-	OnSetSessions  func(keys []string)
-	Folders        FolderHandler
-	SandboxAvail   func() bool
-	Logger         *log.Logger
+	OnHello            func(deviceID string)
+	OnBye              func()
+	OnToken            func(accessToken string, expiresAtMs int64, accountKey string)
+	OnClearAccount     func(accountKey string) bool
+	OnSetSessions      func(keys []string)
+	Folders            FolderHandler
+	SandboxAvail       func() bool
+	SandboxPolicy      func() (commandSandbox bool, restrictFileTools bool)
+	OnSetSandboxPolicy func(commandSandbox, restrictFileTools *bool) (cmdSandbox bool, restrictFiles bool, sandboxAvail bool, err error)
+	Logger             *log.Logger
 }
 
 // ResolveSessionPipePath maps --session_pipe to a Linux Unix Domain Socket path.
@@ -433,6 +439,24 @@ func (s *Server) handleMessage(msg *Message) bool {
 		}
 	case "LIST_FOLDERS", "MOUNT_FOLDER", "ATTACH_FOLDER", "DETACH_FOLDER", "UNMOUNT_FOLDER", "SET_ALLOW_FOLDER_SEARCH":
 		s.handleFolderRequest(cmd, msg)
+	case "SET_SANDBOX_POLICY":
+		if s.hooks.OnSetSandboxPolicy == nil {
+			s.sendReply(Reply{ID: msg.ID, OK: false, Error: "sandbox policy updates are not available"})
+			return false
+		}
+		cmdSandbox, restrictFiles, sandboxAvail, err := s.hooks.OnSetSandboxPolicy(msg.CommandSandbox, msg.RestrictFileTools)
+		if err != nil {
+			s.sendReply(Reply{ID: msg.ID, OK: false, Error: err.Error()})
+			return false
+		}
+		s.log.Printf("[connector] Session pipe: SET_SANDBOX_POLICY -> command_sandbox=%v restrict_file_tools=%v", cmdSandbox, restrictFiles)
+		s.sendReply(Reply{
+			ID:                msg.ID,
+			OK:                true,
+			SandboxAvailable:  &sandboxAvail,
+			CommandSandbox:    &cmdSandbox,
+			RestrictFileTools: &restrictFiles,
+		})
 	default:
 		s.log.Printf("[connector] Session pipe: ignoring unknown cmd %q.", msg.Cmd)
 		if msg.ID != "" {
@@ -454,14 +478,20 @@ func (s *Server) handleFolderRequest(cmd string, msg *Message) {
 			s.sendReply(Reply{ID: msg.ID, OK: false, Error: err.Error()})
 			return
 		}
-		s.sendReply(Reply{
+		rep := Reply{
 			ID:                msg.ID,
 			OK:                true,
 			Mounted:           mounted,
 			Attached:          attached,
 			AllowFolderSearch: &allowSearch,
 			SandboxAvailable:  &sandboxAvail,
-		})
+		}
+		if s.hooks.SandboxPolicy != nil {
+			cs, rf := s.hooks.SandboxPolicy()
+			rep.CommandSandbox = &cs
+			rep.RestrictFileTools = &rf
+		}
+		s.sendReply(rep)
 	case "MOUNT_FOLDER":
 		if strings.TrimSpace(msg.Path) == "" {
 			s.sendReply(Reply{ID: msg.ID, OK: false, Error: "path is required"})

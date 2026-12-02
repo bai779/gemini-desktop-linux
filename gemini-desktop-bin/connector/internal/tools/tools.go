@@ -825,9 +825,11 @@ func (d *Dispatcher) handleRunCommand(execCtx ExecContext, args map[string]any) 
 		return SoftError("Command requires network access, which is disabled by device policy (--network_access=never).")
 	}
 
+	var chatFolders []string
 	var writableDirs []string
 	if d.Folders != nil {
-		writableDirs = append(writableDirs, d.Folders.ChatFolders(execCtx.AccountKey, execCtx.ChatID)...)
+		chatFolders = d.Folders.ChatFolders(execCtx.AccountKey, execCtx.ChatID)
+		writableDirs = append(writableDirs, chatFolders...)
 		if taskDir, err := d.Folders.ChatTaskDir(execCtx.AccountKey, execCtx.ChatID); err == nil {
 			writableDirs = appendUnique(writableDirs, taskDir)
 		}
@@ -840,6 +842,14 @@ func (d *Dispatcher) handleRunCommand(execCtx ExecContext, args map[string]any) 
 		cwd, err = d.authorize(execCtx, rawCwd)
 		if err != nil {
 			return SoftError("%v", err)
+		}
+	} else if len(chatFolders) > 0 {
+		cwd = chatFolders[0]
+	} else if d.Folders != nil && !d.Folders.RestrictFileTools() {
+		if home, herr := os.UserHomeDir(); herr == nil && strings.TrimSpace(home) != "" {
+			cwd = home
+		} else {
+			cwd = "/"
 		}
 	} else if len(writableDirs) > 0 {
 		cwd = writableDirs[0]

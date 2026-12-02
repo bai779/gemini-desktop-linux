@@ -262,6 +262,73 @@ func TestUDSServerNDJSONProtocol(t *testing.T) {
 	}
 }
 
+func TestServerSandboxPolicyIPC(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "policy.sock")
+	cmdSandbox := true
+	restrictFiles := true
+
+	srv, err := Listen(sock, Hooks{
+		Folders:      newFakeFolders(),
+		SandboxAvail: func() bool { return true },
+		SandboxPolicy: func() (bool, bool) {
+			return cmdSandbox, restrictFiles
+		},
+		OnSetSandboxPolicy: func(cs, rf *bool) (bool, bool, bool, error) {
+			if cs != nil {
+				cmdSandbox = *cs
+			}
+			if rf != nil {
+				restrictFiles = *rf
+			}
+			return cmdSandbox, restrictFiles, true, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+	defer srv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = srv.Serve(ctx) }()
+
+	conn, err := net.Dial("unix", sock)
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	defer conn.Close()
+	r := bufio.NewReader(conn)
+
+	sendAndRecv := func(msg map[string]any) Reply {
+		b, _ := json.Marshal(msg)
+		b = append(b, '\n')
+		if _, err := conn.Write(b); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+		line, err := r.ReadBytes('\n')
+		if err != nil {
+			t.Fatalf("read: %v", err)
+		}
+		var rep Reply
+		if err := json.Unmarshal(line, &rep); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		return rep
+	}
+
+	repList := sendAndRecv(map[string]any{"id": "1", "cmd": "LIST_FOLDERS", "chat": ""})
+	if !repList.OK || repList.CommandSandbox == nil || !*repList.CommandSandbox || repList.RestrictFileTools == nil || !*repList.RestrictFileTools {
+		t.Fatalf("unexpected LIST_FOLDERS sandbox policy: %#v", repList)
+	}
+
+	repSet := sendAndRecv(map[string]any{"id": "2", "cmd": "SET_SANDBOX_POLICY", "command_sandbox": false, "restrict_file_tools": false})
+	if !repSet.OK || repSet.CommandSandbox == nil || *repSet.CommandSandbox || repSet.RestrictFileTools == nil || *repSet.RestrictFileTools {
+		t.Fatalf("unexpected SET_SANDBOX_POLICY reply: %#v", repSet)
+	}
+
+	_ = sendAndRecv(map[string]any{"id": "3", "cmd": "BYE"})
+}
+
 func TestWatchParent(t *testing.T) {
 	cmd := exec.Command("sleep", "10")
 	if err := cmd.Start(); err != nil {

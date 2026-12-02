@@ -29,11 +29,40 @@ type Sandbox struct {
 	probed  bool
 	bwrapOK bool
 	bwrap   string
+	policy  *SandboxPolicyStore
 }
 
 // NewSandbox constructs a Sandbox runner.
 func NewSandbox() *Sandbox {
 	return &Sandbox{}
+}
+
+// SetPolicy attaches an optional SandboxPolicyStore controlling whether bwrap is active.
+func (s *Sandbox) SetPolicy(p *SandboxPolicyStore) {
+	s.mu.Lock()
+	s.policy = p
+	s.mu.Unlock()
+}
+
+// CommandSandboxEnabled reports whether command sandboxing is currently enabled.
+func (s *Sandbox) CommandSandboxEnabled() bool {
+	s.mu.Lock()
+	p := s.policy
+	s.mu.Unlock()
+	if p == nil {
+		return !isTruthyEnv("GEMINI_DISABLE_SANDBOX")
+	}
+	return p.CommandSandboxEnabled()
+}
+
+// EffectiveAvailable reports sandbox availability to the desktop shell and cloud.
+// When the user disables command sandboxing, it still returns true so Gemini keeps
+// local task mode enabled while running commands directly on the host.
+func (s *Sandbox) EffectiveAvailable() bool {
+	if !s.CommandSandboxEnabled() {
+		return true
+	}
+	return s.Available()
 }
 
 // Available reports whether bwrap is installed and functional on this host.
@@ -90,6 +119,13 @@ func (s *Sandbox) PrepareCommand(ctx context.Context, cfg SandboxConfig) (cmd *e
 		} else {
 			wd = "/"
 		}
+	}
+
+	if !s.CommandSandboxEnabled() {
+		cmd = exec.CommandContext(ctx, "/bin/sh", "-c", cfg.CommandLine)
+		cmd.Dir = wd
+		cmd.Env = hostEnv(cfg.Env)
+		return cmd, false, nil
 	}
 
 	if s.Available() {
@@ -296,4 +332,14 @@ func sanitizedEnv(extra []string, tmpDir string) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+func hostEnv(extra []string) []string {
+	base := os.Environ()
+	if len(extra) == 0 {
+		return base
+	}
+	out := make([]string, len(base), len(base)+len(extra))
+	copy(out, base)
+	return append(out, extra...)
 }

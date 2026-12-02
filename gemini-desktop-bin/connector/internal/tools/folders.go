@@ -53,6 +53,25 @@ type FolderStore struct {
 	defaultDirs   []string
 	onChanged     func(affectedChats []string)
 	sandboxAvail  func() bool
+	policy        *SandboxPolicyStore
+}
+
+// SetPolicy attaches an optional SandboxPolicyStore controlling file tool path restriction.
+func (s *FolderStore) SetPolicy(p *SandboxPolicyStore) {
+	s.mu.Lock()
+	s.policy = p
+	s.mu.Unlock()
+}
+
+// RestrictFileTools reports whether file tools are restricted to connected folders.
+func (s *FolderStore) RestrictFileTools() bool {
+	s.mu.Lock()
+	p := s.policy
+	s.mu.Unlock()
+	if p == nil {
+		return !isTruthyEnv("GEMINI_UNRESTRICTED_FILES")
+	}
+	return p.RestrictFileTools()
 }
 
 // DefaultStateBaseDir returns $XDG_DATA_HOME/gemini-desktop or ~/.local/share/gemini-desktop.
@@ -479,6 +498,25 @@ func (s *FolderStore) ChatFolders(acct, chat string) []string {
 // AuthorizePath verifies rawPath is free of traversal and sits inside an authorized folder for chat
 // (or the chat's own task scratch directory). Relative paths resolve against the first chat folder.
 func (s *FolderStore) AuthorizePath(acct, chat, rawPath string) (string, error) {
+	if !s.RestrictFileTools() {
+		if strings.IndexByte(rawPath, 0) >= 0 {
+			return "", ErrPathTraversal
+		}
+		expanded := ExpandPath(rawPath)
+		if !filepath.IsAbs(expanded) {
+			allowed := s.ChatFolders(acct, chat)
+			base := ""
+			if len(allowed) > 0 {
+				base = allowed[0]
+			} else if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+				base = home
+			} else {
+				base = "/"
+			}
+			expanded = filepath.Join(base, expanded)
+		}
+		return ResolveCanonical(expanded)
+	}
 	if HasTraversal(rawPath) {
 		return "", ErrPathTraversal
 	}
@@ -508,6 +546,9 @@ func (s *FolderStore) AuthorizePath(acct, chat, rawPath string) (string, error) 
 // VerifyResolvedPath verifies an already-resolved canonical path (such as from /proc/self/fd)
 // remains within authorized folders or the chat's own task directory and outside forbidden paths.
 func (s *FolderStore) VerifyResolvedPath(acct, chat, realPath string) error {
+	if !s.RestrictFileTools() {
+		return nil
+	}
 	canon := filepath.Clean(realPath)
 	allowed := s.ChatFolders(acct, chat)
 	taskDir, err := s.ChatTaskDir(acct, chat)

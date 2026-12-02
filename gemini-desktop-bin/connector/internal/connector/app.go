@@ -52,9 +52,10 @@ type App struct {
 	devMu    sync.Mutex
 	deviceID string
 
-	folders    *tools.FolderStore
-	sandbox    *tools.Sandbox
-	dispatcher *tools.Dispatcher
+	folders       *tools.FolderStore
+	sandbox       *tools.Sandbox
+	sandboxPolicy *tools.SandboxPolicyStore
+	dispatcher    *tools.Dispatcher
 	tokens     *TokenSink
 	rpcClient  *rpc.Client
 	registrar  *DeviceRegistrar
@@ -91,15 +92,26 @@ func NewApp(opts Options) (*App, error) {
 		}
 	}
 
-	app := &App{
-		opts:       opts,
-		log:        logger,
-		stateDir:   stateDir,
-		deviceName: devName,
-		deviceID:   strings.TrimSpace(opts.DeviceID),
-		sandbox:    tools.NewSandbox(),
-		tokens:     NewTokenSink(logger),
+	policyPath := ""
+	if strings.TrimSpace(opts.StateDir) != "" {
+		policyPath = filepath.Join(stateDir, "sandbox.json")
 	}
+	policyStore, err := tools.NewSandboxPolicyStore(policyPath)
+	if err != nil {
+		return nil, err
+	}
+
+	app := &App{
+		opts:          opts,
+		log:           logger,
+		stateDir:      stateDir,
+		deviceName:    devName,
+		deviceID:      strings.TrimSpace(opts.DeviceID),
+		sandbox:       tools.NewSandbox(),
+		sandboxPolicy: policyStore,
+		tokens:        NewTokenSink(logger),
+	}
+	app.sandbox.SetPolicy(policyStore)
 
 	var ipcSrv *ipc.Server
 	var reg *DeviceRegistrar
@@ -118,10 +130,11 @@ func NewApp(opts Options) (*App, error) {
 		if reg != nil {
 			reg.Trigger("folders_changed")
 		}
-	}, app.sandbox.Available)
+	}, app.sandbox.EffectiveAvailable)
 	if err != nil {
 		return nil, err
 	}
+	folders.SetPolicy(policyStore)
 	app.folders = folders
 
 	backupMgr := &tools.BackupManager{
@@ -219,7 +232,21 @@ func NewApp(opts Options) (*App, error) {
 	if !opts.RegisterOnly {
 		srv, err := ipc.Listen(opts.SessionPipe, ipc.Hooks{
 			Folders:      app.folders,
-			SandboxAvail: app.sandbox.Available,
+			SandboxAvail: app.sandbox.EffectiveAvailable,
+			SandboxPolicy: func() (bool, bool) {
+				p := app.sandboxPolicy.Policy()
+				return p.CommandSandbox, p.RestrictFileTools
+			},
+			OnSetSandboxPolicy: func(commandSandbox, restrictFileTools *bool) (bool, bool, bool, error) {
+				next, err := app.sandboxPolicy.Update(commandSandbox, restrictFileTools)
+				if err != nil {
+					return false, false, false, err
+				}
+				if ipcSrv != nil {
+					ipcSrv.NotifyFoldersChanged("")
+				}
+				return next.CommandSandbox, next.RestrictFileTools, app.sandbox.EffectiveAvailable(), nil
+			},
 			Logger:       logger,
 			OnHello: func(deviceID string) {
 				if strings.TrimSpace(deviceID) != "" {
