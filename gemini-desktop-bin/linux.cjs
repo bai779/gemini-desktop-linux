@@ -128,6 +128,192 @@ function computeLayoutBounds(contentBounds, topBarHeight = 36, extraTopOffset = 
   };
 }
 
+const windowBoundsState = new WeakMap();
+const mainBoundsTracked = new WeakSet();
+const minichatBoundsTracked = new WeakSet();
+
+function isWaylandSession() {
+  return Boolean(process.env.WAYLAND_DISPLAY) || String(process.env.XDG_SESSION_TYPE || '').toLowerCase() === 'wayland';
+}
+
+function isValidBounds(b) {
+  return Boolean(
+    b &&
+    Number.isFinite(b.x) &&
+    Number.isFinite(b.y) &&
+    Number.isFinite(b.width) &&
+    Number.isFinite(b.height) &&
+    b.x > -30000 &&
+    b.y > -30000 &&
+    b.width > 0 &&
+    b.height > 0
+  );
+}
+
+function boundsCloseEnough(a, b, tol = 8) {
+  return Boolean(
+    a &&
+    b &&
+    Math.abs(a.x - b.x) <= tol &&
+    Math.abs(a.y - b.y) <= tol &&
+    Math.abs(a.width - b.width) <= tol &&
+    Math.abs(a.height - b.height) <= tol
+  );
+}
+
+function isNormalWindow(win) {
+  return Boolean(
+    win &&
+    !win.isDestroyed() &&
+    !win.isMinimized?.() &&
+    !win.isMaximized?.() &&
+    !win.isFullScreen?.()
+  );
+}
+
+function getBoundsState(win, initialSuppressMs = 0) {
+  let state = windowBoundsState.get(win);
+  if (!state) {
+    state = {
+      suppressUntil: initialSuppressMs > 0 ? Date.now() + initialSuppressMs : 0,
+      lastNormalBounds: null,
+      restoreTimer: null,
+      wrappedSetBounds: false,
+    };
+    windowBoundsState.set(win, state);
+  }
+  return state;
+}
+
+function clearRestoreTimer(state) {
+  if (state.restoreTimer !== null) {
+    clearTimeout(state.restoreTimer);
+    state.restoreTimer = null;
+  }
+}
+
+function wrapSetBounds(win, state) {
+  if (state.wrappedSetBounds || typeof win.setBounds !== 'function') return;
+  const originalSetBounds = win.setBounds.bind(win);
+  state.wrappedSetBounds = true;
+  win.setBounds = (bounds, animate) => {
+    state.suppressUntil = Math.max(state.suppressUntil, Date.now() + 250);
+    if (isValidBounds(bounds) && isNormalWindow(win)) {
+      state.lastNormalBounds = {x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height};
+    }
+    return originalSetBounds(bounds, animate);
+  };
+}
+
+function trackMainWindowBounds(win, onBoundsChange) {
+  if (!win || win.isDestroyed() || mainBoundsTracked.has(win) || typeof onBoundsChange !== 'function') return;
+  mainBoundsTracked.add(win);
+  const state = getBoundsState(win, 300);
+  state.suppressUntil = Math.max(state.suppressUntil, Date.now() + 300);
+  wrapSetBounds(win, state);
+
+  const handleBoundsEvent = () => {
+    if (!isNormalWindow(win) || !win.isVisible()) return;
+    if (Date.now() < state.suppressUntil) return;
+    try {
+      const b = win.getBounds();
+      if (isValidBounds(b)) state.lastNormalBounds = b;
+    } catch {}
+    onBoundsChange();
+  };
+
+  win.on('move', handleBoundsEvent);
+  win.on('resize', handleBoundsEvent);
+  win.on('closed', () => clearRestoreTimer(state));
+}
+
+function hideMainWindow(win) {
+  if (!win || win.isDestroyed()) return;
+  const state = getBoundsState(win);
+  clearRestoreTimer(state);
+  if (win.isVisible() && isNormalWindow(win)) {
+    try {
+      const b = win.getBounds();
+      if (isValidBounds(b)) state.lastNormalBounds = b;
+    } catch {}
+  }
+  state.suppressUntil = Math.max(state.suppressUntil, Date.now() + 300);
+  win.hide();
+}
+
+function showMainWindow(win) {
+  if (!win || win.isDestroyed()) return;
+  const state = getBoundsState(win);
+  clearRestoreTimer(state);
+  const wasHidden = !win.isVisible();
+  const wayland = isWaylandSession();
+  let target = null;
+
+  if (isNormalWindow(win)) {
+    let cur = null;
+    try {
+      cur = win.getBounds();
+    } catch {}
+    if (isValidBounds(cur)) {
+      if (
+        !wayland &&
+        state.lastNormalBounds &&
+        cur.x === 0 &&
+        cur.y === 0 &&
+        (state.lastNormalBounds.x !== 0 || state.lastNormalBounds.y !== 0)
+      ) {
+        target = state.lastNormalBounds;
+      } else {
+        target = cur;
+      }
+    } else if (isValidBounds(state.lastNormalBounds)) {
+      target = state.lastNormalBounds;
+    }
+  }
+
+  state.suppressUntil = Math.max(state.suppressUntil, Date.now() + 350);
+  win.show();
+
+  if (wasHidden && !wayland && target && isNormalWindow(win)) {
+    const reapply = () => {
+      if (!isNormalWindow(win) || !win.isVisible()) return;
+      try {
+        const now = win.getBounds();
+        if (!boundsCloseEnough(now, target, 8)) {
+          state.suppressUntil = Math.max(state.suppressUntil, Date.now() + 250);
+          win.setBounds(target);
+        }
+      } catch {}
+    };
+    reapply();
+    state.restoreTimer = setTimeout(() => {
+      state.restoreTimer = null;
+      reapply();
+    }, 80);
+    state.restoreTimer.unref?.();
+  }
+}
+
+function trackMinichatBounds(win, onMove, onResize) {
+  if (!win || win.isDestroyed() || minichatBoundsTracked.has(win)) return;
+  minichatBoundsTracked.add(win);
+  const state = getBoundsState(win, 250);
+  state.suppressUntil = Math.max(state.suppressUntil, Date.now() + 250);
+  wrapSetBounds(win, state);
+
+  win.on('show', () => {
+    state.suppressUntil = Math.max(state.suppressUntil, Date.now() + 200);
+  });
+  win.on('move', () => {
+    if (win.isDestroyed() || !win.isVisible() || Date.now() < state.suppressUntil) return;
+    onMove?.();
+  });
+  win.on('resize', () => {
+    if (win.isDestroyed() || !win.isVisible() || Date.now() < state.suppressUntil) return;
+    onResize?.();
+  });
+}
+
 function suppressShortcut() {
   if (!setting('disableShortcutInFullScreen', true)) return false;
   try {
@@ -978,4 +1164,8 @@ module.exports = {
   getSandboxPolicy,
   setSandboxPolicy,
   settingsMessages,
+  trackMainWindowBounds,
+  hideMainWindow,
+  showMainWindow,
+  trackMinichatBounds,
 };

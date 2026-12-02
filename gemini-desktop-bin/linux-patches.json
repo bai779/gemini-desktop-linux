@@ -297,6 +297,70 @@
     "fix": "void 0"
   },
   {
+    "id": "linux-main-window-bounds-events",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {
+      "pattern": "$T || $WIN.on(\"resized\", () => { $SAVE() })",
+      "inside": {
+        "kind": "function_declaration",
+        "has": {"pattern": "\"will-move\"", "stopBy": "end"},
+        "stopBy": "end"
+      }
+    },
+    "fix": "$T || ($WIN.on(\"resized\", () => { $SAVE() }), require(\"./linux.cjs\").trackMainWindowBounds($WIN, $SAVE))"
+  },
+  {
+    "id": "linux-main-window-hide-bounds",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {
+      "pattern": "$H.hide()",
+      "inside": {
+        "kind": "function_declaration",
+        "all": [
+          {"has": {"pattern": "Eh()", "stopBy": "end"}},
+          {"has": {"pattern": "ys()", "stopBy": "end"}},
+          {"has": {"pattern": "BS()", "stopBy": "end"}}
+        ],
+        "stopBy": "end"
+      }
+    },
+    "fix": "require(\"./linux.cjs\").hideMainWindow($H)"
+  },
+  {
+    "id": "linux-main-window-show-bounds",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {
+      "pattern": "$H.show()",
+      "inside": {
+        "kind": "function_declaration",
+        "has": {"pattern": "\"Failed to resolve displays in showWindow\"", "stopBy": "end"},
+        "stopBy": "end"
+      }
+    },
+    "fix": "require(\"./linux.cjs\").showMainWindow($H)"
+  },
+  {
+    "id": "linux-minichat-bounds-events",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {
+      "pattern": "$WIN.on(\"resized\", () => { $SAVE(\"resized\") })",
+      "inside": {
+        "kind": "function_declaration",
+        "has": {"pattern": "u.windowDragTimer !== null", "stopBy": "end"},
+        "stopBy": "end"
+      }
+    },
+    "fix": "$WIN.on(\"resized\", () => { $SAVE(\"resized\") }), require(\"./linux.cjs\").trackMinichatBounds($WIN, () => { u.isProgrammaticPositioning || u.windowDragTimer !== null || (ua($WIN), $SAVE(\"moved\")) }, () => { u.isProgrammaticPositioning || $SAVE(\"resized\") })"
+  },
+  {
     "id": "linux-topbar-bounds-guard",
     "language": "JavaScript",
     "files": ["src/main.js"],
