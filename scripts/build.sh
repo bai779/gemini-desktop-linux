@@ -369,7 +369,16 @@ cmd_test() {
 }
 
 cmd_dev() {
-  local electron_bin="${GEMINI_ELECTRON:-/usr/bin/electron44}"
+  # Prefer the real Electron binary over Arch's /usr/bin/electron44 wrapper,
+  # which forces ELECTRON_FORCE_IS_PACKAGED=true and blocks debugging switches.
+  local electron_bin="${GEMINI_ELECTRON:-}"
+  if [[ -z "$electron_bin" ]]; then
+    if [[ -x /usr/lib/electron44/electron ]]; then
+      electron_bin="/usr/lib/electron44/electron"
+    else
+      electron_bin="/usr/bin/electron44"
+    fi
+  fi
   require_cmd "$electron_bin"
 
   local dev_dir="${REPO_ROOT}/.tmp/dev"
@@ -420,7 +429,8 @@ console.log("Dev N-API check OK:", ping, "electron=" + process.versions.electron
     read -r -a extra_args <<< "$DEV_ARGS"
   fi
 
-  export ELECTRON_FORCE_IS_PACKAGED=true
+  unset ELECTRON_FORCE_IS_PACKAGED
+  export ELECTRON_IS_DEV=1
   export ELECTRON_ENABLE_LOGGING=1
   export ELECTRON_ENABLE_STACK_DUMPING=1
 
