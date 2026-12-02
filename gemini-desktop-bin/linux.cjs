@@ -499,11 +499,136 @@ async function refreshConnectorToken(force = false) {
   return refreshPromise;
 }
 
+const LINUX_SETTINGS_MESSAGES = {
+  en: {
+    linux_tasks_auth_label: 'Google Tasks authorization',
+    linux_tasks_auth_desc_unauth: 'Authorize Google OAuth to enable cloud tasks and per-chat folder attachment.',
+    linux_tasks_auth_desc_auth: 'Authorized for cloud tasks and per-chat folder attachment.',
+    linux_tasks_auth_desc_auth_as: 'Authorized as $1',
+    linux_tasks_auth_btn_authorize: 'Authorize Tasks',
+    linux_tasks_auth_btn_signout: 'Sign out Tasks',
+    linux_tasks_auth_failed: 'Tasks authorization failed: $1',
+    linux_tasks_command_sandbox_label: 'Command sandbox (bubblewrap)',
+    linux_tasks_command_sandbox_desc: 'Run local task commands inside bubblewrap isolation. Turn off to execute directly on the host.',
+    linux_tasks_restrict_files_label: 'Restrict file tools to connected folders',
+    linux_tasks_restrict_files_desc: 'Limit file reading, search, and editing to connected folders. Turn off for full user filesystem access.',
+    linux_tasks_connector_starting: 'Local connector is starting or unavailable.',
+    linux_oauth_connected_title: 'Gemini Tasks Connected',
+    linux_oauth_connected_detail: 'Authorization succeeded. You can close this browser tab and return to Gemini.',
+    linux_oauth_failed_title: 'Authorization Failed',
+    linux_oauth_failed_detail: 'Unable to authorize local tasks. Please try again from Gemini.',
+  },
+  zh_CN: {
+    linux_tasks_auth_label: 'Google 任务授权',
+    linux_tasks_auth_desc_unauth: '完成 Google OAuth 授权以启用云端任务及对话内文件夹关联。',
+    linux_tasks_auth_desc_auth: '已授权云端任务及对话内文件夹关联。',
+    linux_tasks_auth_desc_auth_as: '已授权账号：$1',
+    linux_tasks_auth_btn_authorize: '授权任务',
+    linux_tasks_auth_btn_signout: '取消授权',
+    linux_tasks_auth_failed: '任务授权失败：$1',
+    linux_tasks_command_sandbox_label: '命令沙盒（bubblewrap）',
+    linux_tasks_command_sandbox_desc: '在 bubblewrap 隔离环境中执行本地任务命令。关闭后将直接在宿主机执行。',
+    linux_tasks_restrict_files_label: '将文件工具限制在已关联文件夹内',
+    linux_tasks_restrict_files_desc: '仅允许读写和搜索已关联文件夹内的文件。关闭后将允许访问当前用户的完整文件系统。',
+    linux_tasks_connector_starting: '本地连接器正在启动或暂不可用。',
+    linux_oauth_connected_title: 'Gemini 任务已连接',
+    linux_oauth_connected_detail: '授权成功，你可以关闭此浏览器标签页并返回 Gemini。',
+    linux_oauth_failed_title: '授权失败',
+    linux_oauth_failed_detail: '无法授权本地任务，请返回 Gemini 重试。',
+  },
+  zh_TW: {
+    linux_tasks_auth_label: 'Google 任務授權',
+    linux_tasks_auth_desc_unauth: '完成 Google OAuth 授權以啟用雲端任務及對話內資料夾連結。',
+    linux_tasks_auth_desc_auth: '已授權雲端任務及對話內資料夾連結。',
+    linux_tasks_auth_desc_auth_as: '已授權帳號：$1',
+    linux_tasks_auth_btn_authorize: '授權任務',
+    linux_tasks_auth_btn_signout: '取消授權',
+    linux_tasks_auth_failed: '任務授權失敗：$1',
+    linux_tasks_command_sandbox_label: '指令沙盒（bubblewrap）',
+    linux_tasks_command_sandbox_desc: '在 bubblewrap 隔離環境中執行本機任務指令。關閉後將直接在主機執行。',
+    linux_tasks_restrict_files_label: '將檔案工具限制於已連結資料夾內',
+    linux_tasks_restrict_files_desc: '僅允許讀寫與搜尋已連結資料夾內的檔案。關閉後將允許存取目前使用者的完整檔案系統。',
+    linux_tasks_connector_starting: '本機連接器正在啟動或暫時無法使用。',
+    linux_oauth_connected_title: 'Gemini 任務已連線',
+    linux_oauth_connected_detail: '授權成功，你可以關閉此瀏覽器分頁並返回 Gemini。',
+    linux_oauth_failed_title: '授權失敗',
+    linux_oauth_failed_detail: '無法授權本機任務，請返回 Gemini 重試。',
+  },
+  ja: {
+    linux_tasks_auth_label: 'Google タスク認証',
+    linux_tasks_auth_desc_unauth: 'Google OAuth を認証して、クラウドタスクとチャット内のフォルダ連携を有効にします。',
+    linux_tasks_auth_desc_auth: 'クラウドタスクとチャット内のフォルダ連携が認証されています。',
+    linux_tasks_auth_desc_auth_as: '認証済みアカウント: $1',
+    linux_tasks_auth_btn_authorize: 'タスクを認証',
+    linux_tasks_auth_btn_signout: '認証を解除',
+    linux_tasks_auth_failed: 'タスクの認証に失敗しました: $1',
+    linux_tasks_command_sandbox_label: 'コマンド サンドボックス（bubblewrap）',
+    linux_tasks_command_sandbox_desc: 'ローカル タスクのコマンドを bubblewrap の隔離環境で実行します。オフにするとホスト上で直接実行されます。',
+    linux_tasks_restrict_files_label: 'ファイルツールを接続済みフォルダに制限',
+    linux_tasks_restrict_files_desc: 'ファイルの読み取り、検索、編集を接続済みフォルダ内に制限します。オフにするとユーザーのファイルシステム全体にアクセスできます。',
+    linux_tasks_connector_starting: 'ローカル コネクタを起動中または利用できません。',
+    linux_oauth_connected_title: 'Gemini タスクに接続しました',
+    linux_oauth_connected_detail: '認証が完了しました。このタブを閉じて Gemini に戻ることができます。',
+    linux_oauth_failed_title: '認証に失敗しました',
+    linux_oauth_failed_detail: 'ローカル タスクを認証できませんでした。Gemini からもう一度お試しください。',
+  },
+  ko: {
+    linux_tasks_auth_label: 'Google 작업 인증',
+    linux_tasks_auth_desc_unauth: 'Google OAuth를 인증하여 클라우드 작업 및 채팅별 폴더 연결을 활성화합니다.',
+    linux_tasks_auth_desc_auth: '클라우드 작업 및 채팅별 폴더 연결이 인증되었습니다.',
+    linux_tasks_auth_desc_auth_as: '인증된 계정: $1',
+    linux_tasks_auth_btn_authorize: '작업 인증',
+    linux_tasks_auth_btn_signout: '인증 해제',
+    linux_tasks_auth_failed: '작업 인증 실패: $1',
+    linux_tasks_command_sandbox_label: '명령 샌드박스(bubblewrap)',
+    linux_tasks_command_sandbox_desc: 'bubblewrap 격리 환경에서 로컬 작업 명령을 실행합니다. 끄면 호스트에서 직접 실행됩니다.',
+    linux_tasks_restrict_files_label: '파일 도구를 연결된 폴더로 제한',
+    linux_tasks_restrict_files_desc: '파일 읽기, 검색 및 편집을 연결된 폴더로 제한합니다. 끄면 현재 사용자의 전체 파일 시스템에 액세스합니다.',
+    linux_tasks_connector_starting: '로컬 커넥터를 시작 중이거나 사용할 수 없습니다.',
+    linux_oauth_connected_title: 'Gemini 작업이 연결됨',
+    linux_oauth_connected_detail: '인증이 완료되었습니다. 이 브라우저 탭을 닫고 Gemini로 돌아가세요.',
+    linux_oauth_failed_title: '인증 실패',
+    linux_oauth_failed_detail: '로컬 작업을 인증할 수 없습니다. Gemini에서 다시 시도하세요.',
+  },
+};
+
+function resolveLocale() {
+  let raw = '';
+  try { raw = app.getLocale() || ''; } catch {}
+  if (!raw) raw = process.env.LC_ALL || process.env.LC_MESSAGES || process.env.LANG || '';
+  const norm = String(raw).split('.')[0].trim().replace(/-/g, '_').toLowerCase();
+  if (!norm) return 'en';
+  if (norm === 'zh' || norm === 'zh_cn' || norm === 'zh_sg' || norm.startsWith('zh_hans')) return 'zh_CN';
+  if (norm === 'zh_tw' || norm === 'zh_hk' || norm === 'zh_mo' || norm.startsWith('zh_hant')) return 'zh_TW';
+  if (norm === 'ja' || norm.startsWith('ja_')) return 'ja';
+  if (norm === 'ko' || norm.startsWith('ko_')) return 'ko';
+  return 'en';
+}
+
+function settingsMessages() {
+  const dict = LINUX_SETTINGS_MESSAGES[resolveLocale()] || LINUX_SETTINGS_MESSAGES.en;
+  return {
+    linux_tasks_auth_label: dict.linux_tasks_auth_label,
+    linux_tasks_auth_desc_unauth: dict.linux_tasks_auth_desc_unauth,
+    linux_tasks_auth_desc_auth: dict.linux_tasks_auth_desc_auth,
+    linux_tasks_auth_desc_auth_as: dict.linux_tasks_auth_desc_auth_as,
+    linux_tasks_auth_btn_authorize: dict.linux_tasks_auth_btn_authorize,
+    linux_tasks_auth_btn_signout: dict.linux_tasks_auth_btn_signout,
+    linux_tasks_auth_failed: dict.linux_tasks_auth_failed,
+    linux_tasks_command_sandbox_label: dict.linux_tasks_command_sandbox_label,
+    linux_tasks_command_sandbox_desc: dict.linux_tasks_command_sandbox_desc,
+    linux_tasks_restrict_files_label: dict.linux_tasks_restrict_files_label,
+    linux_tasks_restrict_files_desc: dict.linux_tasks_restrict_files_desc,
+    linux_tasks_connector_starting: dict.linux_tasks_connector_starting,
+  };
+}
+
 function completionHtml(ok, message) {
-  const title = ok ? 'Gemini Tasks Connected' : 'Authorization Failed';
+  const dict = LINUX_SETTINGS_MESSAGES[resolveLocale()] || LINUX_SETTINGS_MESSAGES.en;
+  const title = ok ? dict.linux_oauth_connected_title : dict.linux_oauth_failed_title;
   const detail = ok
-    ? 'Authorization succeeded. You can close this browser tab and return to Gemini.'
-    : (message || 'Unable to authorize local tasks. Please try again from Gemini.');
+    ? dict.linux_oauth_connected_detail
+    : (message || dict.linux_oauth_failed_detail);
   const escapedDetail = String(detail).replace(/[&<>"']/g, ch => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[ch]));
   return `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title><style>body{font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;background:#131314;color:#e3e3e3}.card{max-width:420px;padding:28px 32px;border-radius:16px;background:#1e1f20;border:1px solid #3c4043;text-align:center}h1{font-size:18px;margin:0 0 10px}p{font-size:14px;color:#c4c7c5;line-height:1.5;margin:0}</style></head><body><div class="card"><h1>${title}</h1><p>${escapedDetail}</p>${ok ? '<script>setTimeout(()=>window.close(),1500)</script>' : ''}</div></body></html>`;
 }
@@ -773,4 +898,5 @@ module.exports = {
   connectorAuthFields,
   getSandboxPolicy,
   setSandboxPolicy,
+  settingsMessages,
 };
