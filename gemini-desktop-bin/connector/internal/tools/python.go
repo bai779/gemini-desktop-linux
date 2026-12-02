@@ -121,10 +121,16 @@ func (d *Dispatcher) handleRunPython(ctx context.Context, execCtx ExecContext, a
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
+	var roDirs []string
+	if sc := d.skillCacheDir(); sc != "" {
+		roDirs = append(roDirs, sc)
+	}
+
 	// Use exec.CommandContext inside PrepareExec only for base setup, while managing pgid kill on timeout explicitly.
 	cmd, _, err := sb.PrepareExec(context.Background(), SandboxConfig{
 		WorkingDir:   cwd,
 		WritableDirs: writableDirs,
+		ReadOnlyDirs: roDirs,
 		AllowNetwork: false,
 		ScratchTmp:   scratchTmp,
 		Env:          envExtras,

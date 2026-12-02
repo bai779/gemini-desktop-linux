@@ -192,13 +192,18 @@ func BuildBwrapArgs(cfg SandboxConfig, wd string) []string {
 			args = append(args, "--ro-bind", p, p)
 		}
 	}
+	var customRODirs []string
 	for _, p := range cfg.ReadOnlyDirs {
-		if p == "" || roSeen[p] {
+		if p == "" {
 			continue
 		}
-		if _, err := os.Stat(p); err == nil {
-			roSeen[p] = true
-			args = append(args, "--ro-bind", p, p)
+		cleanP := filepath.Clean(p)
+		if roSeen[cleanP] {
+			continue
+		}
+		if _, err := os.Stat(cleanP); err == nil {
+			roSeen[cleanP] = true
+			customRODirs = append(customRODirs, cleanP)
 		}
 	}
 
@@ -248,6 +253,15 @@ func BuildBwrapArgs(cfg SandboxConfig, wd string) []string {
 		return false
 	}
 
+	var primaryRO, nestedRO []string
+	for _, p := range customRODirs {
+		if isInsideMasked(p) {
+			nestedRO = append(nestedRO, p)
+		} else {
+			primaryRO = append(primaryRO, p)
+		}
+	}
+
 	var primaryRW, nestedRW []string
 	for _, p := range rwDirs {
 		if isInsideMasked(p) {
@@ -257,6 +271,9 @@ func BuildBwrapArgs(cfg SandboxConfig, wd string) []string {
 		}
 	}
 
+	for _, p := range primaryRO {
+		args = append(args, "--ro-bind", p, p)
+	}
 	for _, p := range primaryRW {
 		args = append(args, "--bind", p, p)
 	}
@@ -265,6 +282,9 @@ func BuildBwrapArgs(cfg SandboxConfig, wd string) []string {
 	}
 	for _, m := range maskedDirs {
 		args = append(args, "--tmpfs", m)
+	}
+	for _, p := range nestedRO {
+		args = append(args, "--ro-bind", p, p)
 	}
 	for _, p := range nestedRW {
 		args = append(args, "--bind", p, p)

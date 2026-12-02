@@ -40,6 +40,7 @@ type Dispatcher struct {
 	Commands            *CommandManager
 	MCP                 *McpManager
 	Browser             *BrowserManager
+	Skills              *SkillManager
 	EnableRemoteCommand bool
 	EnablePythonTool    bool
 	RunPythonTimeout    time.Duration
@@ -54,6 +55,7 @@ type Config struct {
 	Commands            *CommandManager
 	MCP                 *McpManager
 	Browser             *BrowserManager
+	Skills              *SkillManager
 	EnableRemoteCommand bool
 	EnablePythonTool    bool
 	RunPythonTimeout    time.Duration
@@ -77,6 +79,7 @@ func NewDispatcher(cfg Config) *Dispatcher {
 		Commands:            cmds,
 		MCP:                 cfg.MCP,
 		Browser:             cfg.Browser,
+		Skills:              cfg.Skills,
 		EnableRemoteCommand: cfg.EnableRemoteCommand,
 		EnablePythonTool:    cfg.EnablePythonTool,
 		RunPythonTimeout:    cfg.RunPythonTimeout,
@@ -186,6 +189,16 @@ func (d *Dispatcher) Dispatch(ctx context.Context, execCtx ExecContext, toolName
 			return SoftError("Browser tools are unavailable on this Linux device.")
 		}
 		return d.Browser.EvaluateScript(ctx, execCtx, args)
+	case "InstallCloudSkill":
+		if d.Skills == nil {
+			return SoftError("Cloud skills are unavailable on this Linux device.")
+		}
+		return d.Skills.InstallCloudSkill(ctx, execCtx, args)
+	case "PackageAndUploadSkill":
+		if d.Skills == nil {
+			return SoftError("Cloud skills are unavailable on this Linux device.")
+		}
+		return d.Skills.PackageAndUploadSkill(ctx, execCtx, d.Folders, args)
 	default:
 		return SoftError("Tool %q is not implemented on this Linux device.", toolName)
 	}
@@ -306,6 +319,10 @@ func canonicalToolName(name string) string {
 		return "BrowserHandleDialog"
 	case "browserevaluatescript", "browser_evaluate_script":
 		return "BrowserEvaluateScript"
+	case "installcloudskill", "install_cloud_skill":
+		return "InstallCloudSkill"
+	case "packageanduploadskill", "package_and_upload_skill":
+		return "PackageAndUploadSkill"
 	default:
 		return name
 	}
@@ -318,12 +335,54 @@ func (d *Dispatcher) authorize(execCtx ExecContext, raw string) (string, error) 
 	return d.Folders.AuthorizePath(execCtx.AccountKey, execCtx.ChatID, raw)
 }
 
+func (d *Dispatcher) skillCacheDir() string {
+	if d.Skills == nil {
+		return ""
+	}
+	cacheDir := d.Skills.CacheDir()
+	if cacheDir == "" {
+		return ""
+	}
+	st, err := os.Stat(cacheDir)
+	if err != nil || !st.IsDir() {
+		return ""
+	}
+	return cacheDir
+}
+
+func (d *Dispatcher) authorizeReadOnly(execCtx ExecContext, raw string) (string, error) {
+	resolved, err := d.authorize(execCtx, raw)
+	if err == nil {
+		return resolved, nil
+	}
+	if cacheDir := d.skillCacheDir(); cacheDir != "" {
+		if canon, rerr := ResolveCanonical(raw); rerr == nil && IsWithin(cacheDir, canon) {
+			return canon, nil
+		}
+	}
+	return "", err
+}
+
+func (d *Dispatcher) verifyReadOnlyPath(execCtx ExecContext, realPath string) error {
+	if d.Folders == nil {
+		return errors.New("no sandbox for this chat")
+	}
+	err := d.Folders.VerifyResolvedPath(execCtx.AccountKey, execCtx.ChatID, realPath)
+	if err == nil {
+		return nil
+	}
+	if cacheDir := d.skillCacheDir(); cacheDir != "" && IsWithin(cacheDir, filepath.Clean(realPath)) {
+		return nil
+	}
+	return err
+}
+
 func (d *Dispatcher) handleListDir(execCtx ExecContext, args map[string]any) ToolResult {
 	rawPath, ok := ArgString(args, "DirectoryPath", "directory_path")
 	if !ok || strings.TrimSpace(rawPath) == "" {
 		return SoftError("Missing required argument: DirectoryPath")
 	}
-	dirPath, err := d.authorize(execCtx, rawPath)
+	dirPath, err := d.authorizeReadOnly(execCtx, rawPath)
 	if err != nil {
 		return SoftError("%v", err)
 	}
@@ -363,14 +422,14 @@ func (d *Dispatcher) handleViewFile(execCtx ExecContext, args map[string]any) To
 	if !ok || strings.TrimSpace(rawPath) == "" {
 		return SoftError("Missing required argument: AbsolutePath")
 	}
-	target, err := d.authorize(execCtx, rawPath)
+	target, err := d.authorizeReadOnly(execCtx, rawPath)
 	if err != nil {
 		return SoftError("%v", err)
 	}
 	var verifyFn func(string) error
 	if d.Folders != nil {
 		verifyFn = func(realPath string) error {
-			return d.Folders.VerifyResolvedPath(execCtx.AccountKey, execCtx.ChatID, realPath)
+			return d.verifyReadOnlyPath(execCtx, realPath)
 		}
 	}
 	data, err := safeReadFile(target, verifyFn, maxViewFileBytes)
@@ -743,6 +802,14 @@ func (d *Dispatcher) isAuthorizedSymlinkTarget(execCtx ExecContext, p string) bo
 	return d.Folders.VerifyResolvedPath(execCtx.AccountKey, execCtx.ChatID, realTarget) == nil
 }
 
+func (d *Dispatcher) isAuthorizedSymlinkTargetReadOnly(execCtx ExecContext, p string) bool {
+	realTarget, err := filepath.EvalSymlinks(p)
+	if err != nil {
+		return false
+	}
+	return d.verifyReadOnlyPath(execCtx, realTarget) == nil
+}
+
 func (d *Dispatcher) handleFindByName(execCtx ExecContext, args map[string]any) ToolResult {
 	rawDir, ok := ArgString(args, "SearchDirectory", "search_directory")
 	if !ok || strings.TrimSpace(rawDir) == "" {
@@ -759,7 +826,7 @@ func (d *Dispatcher) handleFindByName(execCtx ExecContext, args map[string]any) 
 	typeFilter, _ := ArgString(args, "Type", "type")
 	typeFilter = strings.ToLower(strings.TrimSpace(typeFilter))
 
-	root, err := d.authorize(execCtx, rawDir)
+	root, err := d.authorizeReadOnly(execCtx, rawDir)
 	if err != nil {
 		return SoftError("%v", err)
 	}
@@ -786,7 +853,7 @@ func (d *Dispatcher) handleFindByName(execCtx ExecContext, args map[string]any) 
 			}
 			return nil
 		}
-		if entry.Type()&fs.ModeSymlink != 0 && !d.isAuthorizedSymlinkTarget(execCtx, p) {
+		if entry.Type()&fs.ModeSymlink != 0 && !d.isAuthorizedSymlinkTargetReadOnly(execCtx, p) {
 			unreadable = append(unreadable, p)
 			return nil
 		}
@@ -844,7 +911,7 @@ func (d *Dispatcher) handleGrepSearch(execCtx ExecContext, args map[string]any) 
 	caseInsensitive, _ := ArgBool(args, "CaseInsensitive", "case_insensitive")
 	isRegex, _ := ArgBool(args, "IsRegex", "is_regex")
 
-	root, err := d.authorize(execCtx, rawPath)
+	root, err := d.authorizeReadOnly(execCtx, rawPath)
 	if err != nil {
 		return SoftError("%v", err)
 	}
@@ -876,7 +943,7 @@ func (d *Dispatcher) handleGrepSearch(execCtx ExecContext, args map[string]any) 
 			unreadable = append(unreadable, fp)
 			return nil
 		}
-		if linfo.Mode()&os.ModeSymlink != 0 && !d.isAuthorizedSymlinkTarget(execCtx, fp) {
+		if linfo.Mode()&os.ModeSymlink != 0 && !d.isAuthorizedSymlinkTargetReadOnly(execCtx, fp) {
 			unreadable = append(unreadable, fp)
 			return nil
 		}
@@ -936,7 +1003,7 @@ func (d *Dispatcher) handleGrepSearch(execCtx ExecContext, args map[string]any) 
 				unreadable = append(unreadable, p)
 				return nil
 			}
-			if entry.Type()&fs.ModeSymlink != 0 && !d.isAuthorizedSymlinkTarget(execCtx, p) {
+			if entry.Type()&fs.ModeSymlink != 0 && !d.isAuthorizedSymlinkTargetReadOnly(execCtx, p) {
 				unreadable = append(unreadable, p)
 				return nil
 			}
@@ -991,11 +1058,13 @@ func (d *Dispatcher) handleRunCommand(execCtx ExecContext, args map[string]any) 
 
 	var chatFolders []string
 	var writableDirs []string
+	var taskDir string
 	if d.Folders != nil {
 		chatFolders = d.Folders.ChatFolders(execCtx.AccountKey, execCtx.ChatID)
 		writableDirs = append(writableDirs, chatFolders...)
-		if taskDir, err := d.Folders.ChatTaskDir(execCtx.AccountKey, execCtx.ChatID); err == nil {
-			writableDirs = appendUnique(writableDirs, taskDir)
+		if td, err := d.Folders.ChatTaskDir(execCtx.AccountKey, execCtx.ChatID); err == nil && td != "" {
+			taskDir = td
+			writableDirs = appendUnique(writableDirs, td)
 		}
 	}
 
@@ -1030,14 +1099,26 @@ func (d *Dispatcher) handleRunCommand(execCtx ExecContext, args map[string]any) 
 	}
 
 	scratchTmp := ""
-	if d.Folders != nil {
-		if taskDir, err := d.Folders.ChatTaskDir(execCtx.AccountKey, execCtx.ChatID); err == nil {
-			scratchTmp = filepath.Join(taskDir, "tmp")
-		}
+	var envExtras []string
+	if taskDir != "" {
+		scratchTmp = filepath.Join(taskDir, "tmp")
+		envExtras = append(envExtras, "GEMINI_WORKSPACE_DIR="+taskDir)
+	}
+	var readOnlyDirs []string
+	if sc := d.skillCacheDir(); sc != "" {
+		readOnlyDirs = append(readOnlyDirs, sc)
 	}
 
 	waitMs, _ := ArgInt(args, "WaitMsBeforeAsync", "wait_ms_before_async")
-	res, err := d.Commands.Start(execCtx.ChatID, cmdLine, cwd, writableDirs, scratchTmp, reqNet, waitMs)
+	res, err := d.Commands.StartWithOptions(execCtx.ChatID, cmdLine, CommandStartOptions{
+		WorkingDir:   cwd,
+		WritableDirs: writableDirs,
+		ReadOnlyDirs: readOnlyDirs,
+		ScratchTmp:   scratchTmp,
+		AllowNetwork: reqNet,
+		Env:          envExtras,
+		WaitMs:       waitMs,
+	})
 	if err != nil {
 		return SoftError("Failed to run command: %v", err)
 	}

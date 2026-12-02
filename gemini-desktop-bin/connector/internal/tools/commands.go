@@ -129,17 +129,41 @@ func NewCommandManager(sb *Sandbox) *CommandManager {
 	}
 }
 
+// CommandStartOptions configures a sandboxed or host command execution.
+type CommandStartOptions struct {
+	WorkingDir   string
+	WritableDirs []string
+	ReadOnlyDirs []string
+	ScratchTmp   string
+	AllowNetwork bool
+	Env          []string
+	WaitMs       int
+}
+
 // Start executes commandLine inside workingDir, waiting up to waitMs before moving to background.
 func (m *CommandManager) Start(chatID, commandLine, workingDir string, writableDirs []string, scratchTmp string, allowNetwork bool, waitMs int) (map[string]any, error) {
+	return m.StartWithOptions(chatID, commandLine, CommandStartOptions{
+		WorkingDir:   workingDir,
+		WritableDirs: writableDirs,
+		ScratchTmp:   scratchTmp,
+		AllowNetwork: allowNetwork,
+		WaitMs:       waitMs,
+	})
+}
+
+// StartWithOptions executes commandLine inside opts.WorkingDir with optional read-only binds and extra env.
+func (m *CommandManager) StartWithOptions(chatID, commandLine string, opts CommandStartOptions) (map[string]any, error) {
 	m.sweepExpired()
 
 	cmdCtx, cancel := context.WithTimeout(context.Background(), maxCommandLifetime)
 	cmd, _, err := m.Sandbox.PrepareCommand(cmdCtx, SandboxConfig{
 		CommandLine:  commandLine,
-		WorkingDir:   workingDir,
-		WritableDirs: writableDirs,
-		AllowNetwork: allowNetwork,
-		ScratchTmp:   scratchTmp,
+		WorkingDir:   opts.WorkingDir,
+		WritableDirs: opts.WritableDirs,
+		ReadOnlyDirs: opts.ReadOnlyDirs,
+		AllowNetwork: opts.AllowNetwork,
+		ScratchTmp:   opts.ScratchTmp,
+		Env:          opts.Env,
 	})
 	if err != nil {
 		cancel()
@@ -169,7 +193,7 @@ func (m *CommandManager) Start(chatID, commandLine, workingDir string, writableD
 		id:         id,
 		chatID:     chatID,
 		command:    commandLine,
-		workingDir: workingDir,
+		workingDir: opts.WorkingDir,
 		cmd:        cmd,
 		cancel:     cancel,
 		started:    time.Now(),
@@ -205,6 +229,7 @@ func (m *CommandManager) Start(chatID, commandLine, workingDir string, writableD
 		close(rc.done)
 	}()
 
+	waitMs := opts.WaitMs
 	if waitMs <= 0 {
 		waitMs = 5000
 	}

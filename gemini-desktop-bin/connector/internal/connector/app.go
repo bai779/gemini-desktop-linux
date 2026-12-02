@@ -62,6 +62,7 @@ type App struct {
 	sandboxPolicy *tools.SandboxPolicyStore
 	mcp           *tools.McpManager
 	browser       *tools.BrowserManager
+	skills        *tools.SkillManager
 	dispatcher    *tools.Dispatcher
 	tokens     *TokenSink
 	rpcClient  *rpc.Client
@@ -164,12 +165,19 @@ func NewApp(opts Options) (*App, error) {
 	app.browser.SetPolicy(policyStore)
 	app.browser.SetForceFlags(opts.EnableBrowserTools, opts.EnableBrowserScriptTools)
 
+	skillsCacheDir := ""
+	if strings.TrimSpace(opts.StateDir) != "" {
+		skillsCacheDir = filepath.Join(stateDir, "skills-cache")
+	}
+	app.skills = tools.NewSkillManager(skillsCacheDir, app.tokens, logger)
+
 	app.dispatcher = tools.NewDispatcher(tools.Config{
 		Folders:             folders,
 		Backup:              backupMgr,
 		Commands:            tools.NewCommandManager(app.sandbox),
 		MCP:                 app.mcp,
 		Browser:             app.browser,
+		Skills:              app.skills,
 		EnableRemoteCommand: opts.EnableRemoteCommand,
 		EnablePythonTool:    opts.EnablePythonTool,
 		NetworkPolicy:       opts.NetworkPolicy,
