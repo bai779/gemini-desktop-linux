@@ -64,7 +64,7 @@ func parseFlags(args []string, errOut *os.File) (connector.Options, io.Closer, e
 	routingKeys := fs.String("session_routing_key", "", "Comma-separated conversation routing keys for standalone mode")
 	workingDir := fs.String("working_dir", "", "Comma-separated default workspace directories")
 	stateDir := fs.String("state_dir", "", "Override XDG data/state directory for connector persistence")
-	mcpConfig := fs.String("mcp_config", "", "Path to local MCP servers JSON config (default: ~/.config/gemini-desktop/mcp_servers.json)")
+	mcpConfig := fs.String("mcp_config", "", "Path to MCP servers JSON config (overrides Antigravity/default ~/.gemini/gemini-desktop/mcp_config.json)")
 	enableRemoteCmd := fs.Bool("enable_remote_command", true, "Allow RunCommand tool execution")
 	enablePython := fs.Bool("enable_python_tool", true, "Allow RunPython tool execution and advertise capability 471 when python3 is available")
 	enableBrowser := fs.Bool("enable_browser_tools", false, "Force-enable browser_* CDP tools and advertise capability 569 when reachable (default: controlled by Tasks settings)")

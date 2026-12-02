@@ -11,12 +11,13 @@ import (
 )
 
 // SandboxPolicy controls Linux command isolation, file tool path restrictions,
-// and opt-in built-in CDP browser automation tools.
+// opt-in built-in CDP browser automation tools, and Antigravity MCP config sharing.
 type SandboxPolicy struct {
 	CommandSandbox     bool `json:"commandSandbox"`
 	RestrictFileTools  bool `json:"restrictFileTools"`
 	BrowserTools       bool `json:"browserTools"`
 	BrowserScriptTools bool `json:"browserScriptTools"`
+	UseAntigravityMcp  bool `json:"useAntigravityMcp"`
 }
 
 // DefaultSandboxPolicy returns the default policy matching upstream Windows 1.24.6 behavior.
@@ -26,6 +27,7 @@ func DefaultSandboxPolicy() SandboxPolicy {
 		RestrictFileTools:  true,
 		BrowserTools:       false,
 		BrowserScriptTools: false,
+		UseAntigravityMcp:  true,
 	}
 }
 
@@ -89,6 +91,7 @@ func (s *SandboxPolicyStore) load() error {
 		RestrictFileTools  *bool `json:"restrictFileTools"`
 		BrowserTools       *bool `json:"browserTools"`
 		BrowserScriptTools *bool `json:"browserScriptTools"`
+		UseAntigravityMcp  *bool `json:"useAntigravityMcp"`
 	}
 	if err := json.Unmarshal(raw, &loaded); err != nil {
 		// Preserve defaults if config is corrupt rather than blocking connector startup.
@@ -105,6 +108,9 @@ func (s *SandboxPolicyStore) load() error {
 	}
 	if loaded.BrowserScriptTools != nil {
 		s.policy.BrowserScriptTools = *loaded.BrowserScriptTools
+	}
+	if loaded.UseAntigravityMcp != nil {
+		s.policy.UseAntigravityMcp = *loaded.UseAntigravityMcp
 	}
 	return nil
 }
@@ -150,6 +156,29 @@ func (s *SandboxPolicyStore) BrowserToolsEnabled() bool {
 func (s *SandboxPolicyStore) BrowserScriptToolsEnabled() bool {
 	p := s.Policy()
 	return p.BrowserTools && p.BrowserScriptTools
+}
+
+// UseAntigravityMcp reports whether Antigravity's MCP config path should be used.
+func (s *SandboxPolicyStore) UseAntigravityMcp() bool {
+	return s.Policy().UseAntigravityMcp
+}
+
+// UpdateMcp updates UseAntigravityMcp, persists sandbox.json atomically, and returns
+// the resulting effective policy.
+func (s *SandboxPolicyStore) UpdateMcp(useAntigravityMcp *bool) (SandboxPolicy, error) {
+	if useAntigravityMcp == nil {
+		return s.Policy(), nil
+	}
+	s.mu.Lock()
+	next := s.policy
+	next.UseAntigravityMcp = *useAntigravityMcp
+	if err := s.saveLocked(next); err != nil {
+		s.mu.Unlock()
+		return SandboxPolicy{}, err
+	}
+	s.policy = next
+	s.mu.Unlock()
+	return s.Policy(), nil
 }
 
 // Update modifies non-nil sandbox/file fields, persists sandbox.json atomically, and returns

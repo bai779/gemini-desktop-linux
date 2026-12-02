@@ -268,6 +268,7 @@ func TestServerSandboxPolicyIPC(t *testing.T) {
 	restrictFiles := true
 	browserTools := false
 	browserScripts := false
+	useAntigravityMcp := true
 
 	srv, err := Listen(sock, Hooks{
 		Folders:      newFakeFolders(),
@@ -295,6 +296,15 @@ func TestServerSandboxPolicyIPC(t *testing.T) {
 				browserScripts = *bs
 			}
 			return browserTools, browserScripts, nil
+		},
+		McpPolicy: func() bool {
+			return useAntigravityMcp
+		},
+		OnSetMcpPolicy: func(uam *bool) (bool, error) {
+			if uam != nil {
+				useAntigravityMcp = *uam
+			}
+			return useAntigravityMcp, nil
 		},
 	})
 	if err != nil {
@@ -331,12 +341,12 @@ func TestServerSandboxPolicyIPC(t *testing.T) {
 	}
 
 	repList := sendAndRecv(map[string]any{"id": "1", "cmd": "LIST_FOLDERS", "chat": ""})
-	if !repList.OK || repList.CommandSandbox == nil || !*repList.CommandSandbox || repList.RestrictFileTools == nil || !*repList.RestrictFileTools || repList.BrowserTools == nil || *repList.BrowserTools || repList.BrowserScriptTools == nil || *repList.BrowserScriptTools {
+	if !repList.OK || repList.CommandSandbox == nil || !*repList.CommandSandbox || repList.RestrictFileTools == nil || !*repList.RestrictFileTools || repList.BrowserTools == nil || *repList.BrowserTools || repList.BrowserScriptTools == nil || *repList.BrowserScriptTools || repList.UseAntigravityMcp == nil || !*repList.UseAntigravityMcp {
 		t.Fatalf("unexpected LIST_FOLDERS sandbox policy: %#v", repList)
 	}
 
-	repSet := sendAndRecv(map[string]any{"id": "2", "cmd": "SET_SANDBOX_POLICY", "command_sandbox": false, "restrict_file_tools": false, "browser_tools": true, "browser_script_tools": true})
-	if !repSet.OK || repSet.CommandSandbox == nil || *repSet.CommandSandbox || repSet.RestrictFileTools == nil || *repSet.RestrictFileTools || repSet.BrowserTools == nil || !*repSet.BrowserTools || repSet.BrowserScriptTools == nil || !*repSet.BrowserScriptTools {
+	repSet := sendAndRecv(map[string]any{"id": "2", "cmd": "SET_SANDBOX_POLICY", "command_sandbox": false, "restrict_file_tools": false, "browser_tools": true, "browser_script_tools": true, "use_antigravity_mcp": false})
+	if !repSet.OK || repSet.CommandSandbox == nil || *repSet.CommandSandbox || repSet.RestrictFileTools == nil || *repSet.RestrictFileTools || repSet.BrowserTools == nil || !*repSet.BrowserTools || repSet.BrowserScriptTools == nil || !*repSet.BrowserScriptTools || repSet.UseAntigravityMcp == nil || *repSet.UseAntigravityMcp {
 		t.Fatalf("unexpected SET_SANDBOX_POLICY reply: %#v", repSet)
 	}
 

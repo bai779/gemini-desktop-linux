@@ -39,6 +39,7 @@ type Message struct {
 	RestrictFileTools  *bool    `json:"restrict_file_tools,omitempty"`
 	BrowserTools       *bool    `json:"browser_tools,omitempty"`
 	BrowserScriptTools *bool    `json:"browser_script_tools,omitempty"`
+	UseAntigravityMcp   *bool    `json:"use_antigravity_mcp,omitempty"`
 }
 
 // FolderEntry represents a mounted folder item in REPLY.
@@ -62,6 +63,7 @@ type Reply struct {
 	RestrictFileTools  *bool         `json:"restrict_file_tools,omitempty"`
 	BrowserTools       *bool         `json:"browser_tools,omitempty"`
 	BrowserScriptTools *bool         `json:"browser_script_tools,omitempty"`
+	UseAntigravityMcp   *bool         `json:"use_antigravity_mcp,omitempty"`
 }
 
 // Event represents FOLDERS_CHANGED or TOKEN_REQUEST push events.
@@ -101,6 +103,8 @@ type Hooks struct {
 	OnSetSandboxPolicy func(commandSandbox, restrictFileTools *bool) (cmdSandbox bool, restrictFiles bool, sandboxAvail bool, err error)
 	BrowserPolicy      func() (browserTools bool, browserScriptTools bool)
 	OnSetBrowserPolicy func(browserTools, browserScriptTools *bool) (browserOn bool, scriptsOn bool, err error)
+	McpPolicy          func() bool
+	OnSetMcpPolicy     func(useAntigravityMcp *bool) (useAntigravity bool, err error)
 	Logger             *log.Logger
 }
 
@@ -446,7 +450,7 @@ func (s *Server) handleMessage(msg *Message) bool {
 	case "LIST_FOLDERS", "MOUNT_FOLDER", "ATTACH_FOLDER", "DETACH_FOLDER", "UNMOUNT_FOLDER", "SET_ALLOW_FOLDER_SEARCH":
 		s.handleFolderRequest(cmd, msg)
 	case "SET_SANDBOX_POLICY":
-		if s.hooks.OnSetSandboxPolicy == nil && s.hooks.OnSetBrowserPolicy == nil {
+		if s.hooks.OnSetSandboxPolicy == nil && s.hooks.OnSetBrowserPolicy == nil && s.hooks.OnSetMcpPolicy == nil {
 			s.sendReply(Reply{ID: msg.ID, OK: false, Error: "sandbox policy updates are not available"})
 			return false
 		}
@@ -470,8 +474,16 @@ func (s *Server) handleMessage(msg *Message) bool {
 			rep.BrowserTools = &browserOn
 			rep.BrowserScriptTools = &scriptsOn
 		}
-		s.log.Printf("[connector] Session pipe: SET_SANDBOX_POLICY -> cmd=%v files=%v browser=%v scripts=%v",
-			derefBool(rep.CommandSandbox), derefBool(rep.RestrictFileTools), derefBool(rep.BrowserTools), derefBool(rep.BrowserScriptTools))
+		if s.hooks.OnSetMcpPolicy != nil {
+			useAntigravity, err := s.hooks.OnSetMcpPolicy(msg.UseAntigravityMcp)
+			if err != nil {
+				s.sendReply(Reply{ID: msg.ID, OK: false, Error: err.Error()})
+				return false
+			}
+			rep.UseAntigravityMcp = &useAntigravity
+		}
+		s.log.Printf("[connector] Session pipe: SET_SANDBOX_POLICY -> cmd=%v files=%v browser=%v scripts=%v use_antigravity_mcp=%v",
+			derefBool(rep.CommandSandbox), derefBool(rep.RestrictFileTools), derefBool(rep.BrowserTools), derefBool(rep.BrowserScriptTools), derefBool(rep.UseAntigravityMcp))
 		s.sendReply(rep)
 	default:
 		s.log.Printf("[connector] Session pipe: ignoring unknown cmd %q.", msg.Cmd)
@@ -511,6 +523,10 @@ func (s *Server) handleFolderRequest(cmd string, msg *Message) {
 			bt, bs := s.hooks.BrowserPolicy()
 			rep.BrowserTools = &bt
 			rep.BrowserScriptTools = &bs
+		}
+		if s.hooks.McpPolicy != nil {
+			uam := s.hooks.McpPolicy()
+			rep.UseAntigravityMcp = &uam
 		}
 		s.sendReply(rep)
 	case "MOUNT_FOLDER":

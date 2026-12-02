@@ -154,11 +154,7 @@ func NewApp(opts Options) (*App, error) {
 		},
 	}
 
-	mcpPath := strings.TrimSpace(opts.McpConfigPath)
-	if mcpPath == "" && strings.TrimSpace(opts.StateDir) != "" {
-		mcpPath = filepath.Join(stateDir, "mcp_servers.json")
-	}
-	app.mcp = tools.NewMcpManager(mcpPath, logger)
+	app.mcp = tools.NewMcpManager(resolveMcpConfigPath(opts, stateDir, policyStore.UseAntigravityMcp()), logger)
 
 	browserCfgPath := ""
 	if strings.TrimSpace(opts.StateDir) != "" {
@@ -298,6 +294,19 @@ func NewApp(opts Options) (*App, error) {
 					reg.Trigger("sandbox_policy_changed")
 				}
 				return next.BrowserTools, next.BrowserScriptTools, nil
+			},
+			McpPolicy: func() bool {
+				return app.sandboxPolicy.UseAntigravityMcp()
+			},
+			OnSetMcpPolicy: func(useAntigravityMcp *bool) (bool, error) {
+				next, err := app.sandboxPolicy.UpdateMcp(useAntigravityMcp)
+				if err != nil {
+					return false, err
+				}
+				if app.mcp != nil && strings.TrimSpace(opts.McpConfigPath) == "" && strings.TrimSpace(opts.StateDir) == "" {
+					app.mcp.SetConfigPath(resolveMcpConfigPath(opts, stateDir, next.UseAntigravityMcp))
+				}
+				return next.UseAntigravityMcp, nil
 			},
 			Logger:       logger,
 			OnHello: func(deviceID string) {
@@ -509,6 +518,20 @@ func (a *App) registerDeviceOnce(ctx context.Context) error {
 	)
 	_, err := a.rpcClient.RegisterDevice(ctx, req)
 	return err
+}
+
+func resolveMcpConfigPath(opts Options, stateDir string, useAntigravity bool) string {
+	if p := strings.TrimSpace(opts.McpConfigPath); p != "" {
+		return p
+	}
+	if strings.TrimSpace(opts.StateDir) != "" {
+		return filepath.Join(stateDir, "mcp_config.json")
+	}
+	p, err := tools.ResolveMcpConfigPath(useAntigravity)
+	if err != nil {
+		return ""
+	}
+	return p
 }
 
 func loadOrCreateDeviceID(path string) (string, error) {

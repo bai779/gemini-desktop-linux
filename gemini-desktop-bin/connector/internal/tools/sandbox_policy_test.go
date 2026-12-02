@@ -15,11 +15,14 @@ func TestSandboxPolicyDefaultsUpdateAndEnvOverrides(t *testing.T) {
 		t.Fatalf("NewSandboxPolicyStore: %v", err)
 	}
 	p := store.Policy()
-	if !p.CommandSandbox || !p.RestrictFileTools || p.BrowserTools || p.BrowserScriptTools {
-		t.Fatalf("expected defaults true/true/false/false, got %+v", p)
+	if !p.CommandSandbox || !p.RestrictFileTools || p.BrowserTools || p.BrowserScriptTools || !p.UseAntigravityMcp {
+		t.Fatalf("expected defaults true/true/false/false/true, got %+v", p)
 	}
 	if store.BrowserToolsEnabled() || store.BrowserScriptToolsEnabled() {
 		t.Fatalf("expected browser tools and scripts disabled by default")
+	}
+	if !store.UseAntigravityMcp() {
+		t.Fatalf("expected UseAntigravityMcp default true")
 	}
 
 	f := false
@@ -69,6 +72,38 @@ func TestSandboxPolicyDefaultsUpdateAndEnvOverrides(t *testing.T) {
 	t.Setenv("GEMINI_ENABLE_BROWSER_SCRIPT_TOOLS", "1")
 	if !reloaded.BrowserToolsEnabled() || !reloaded.BrowserScriptToolsEnabled() {
 		t.Fatalf("expected browser env overrides to enable both, got %+v", reloaded.Policy())
+	}
+
+	if _, err := reloaded.UpdateMcp(&f); err != nil {
+		t.Fatalf("UpdateMcp(false): %v", err)
+	}
+	reloaded2, err := NewSandboxPolicyStore(cfgPath)
+	if err != nil {
+		t.Fatalf("reload2 SandboxPolicyStore: %v", err)
+	}
+	if reloaded2.UseAntigravityMcp() {
+		t.Fatalf("expected persisted UseAntigravityMcp=false across reload")
+	}
+	if _, err := reloaded2.UpdateMcp(&tr); err != nil {
+		t.Fatalf("UpdateMcp(true): %v", err)
+	}
+	if !reloaded2.UseAntigravityMcp() {
+		t.Fatalf("expected UseAntigravityMcp=true after UpdateMcp(true)")
+	}
+}
+
+func TestSandboxPolicyLegacyConfigKeepsAntigravityMcpDefault(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "sandbox.json")
+	if err := os.WriteFile(cfgPath, []byte(`{"commandSandbox":false,"restrictFileTools":false}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := NewSandboxPolicyStore(cfgPath)
+	if err != nil {
+		t.Fatalf("NewSandboxPolicyStore: %v", err)
+	}
+	p := store.Policy()
+	if p.CommandSandbox || p.RestrictFileTools || !p.UseAntigravityMcp {
+		t.Fatalf("expected false/false/true for legacy config, got %+v", p)
 	}
 }
 

@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"mime"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -33,34 +35,57 @@ const (
 	mcpStopGrace          = 500 * time.Millisecond
 )
 
-// McpConfig mirrors the standard desktop mcp_servers.json structure.
+// McpConfig mirrors the standard desktop/Antigravity MCP JSON structure.
 type McpConfig struct {
 	Servers map[string]McpServerConfig `json:"mcpServers"`
 }
 
-// McpServerConfig describes a local stdio MCP server.
+// McpServerConfig describes a local stdio or remote Streamable HTTP MCP server.
 type McpServerConfig struct {
-	Command        string            `json:"command"`
+	Command        string            `json:"command,omitempty"`
 	Args           []string          `json:"args,omitempty"`
 	Env            map[string]string `json:"env,omitempty"`
 	Cwd            string            `json:"cwd,omitempty"`
+	ServerURL      string            `json:"serverUrl,omitempty"`
+	URL            string            `json:"url,omitempty"`
+	Headers        map[string]string `json:"headers,omitempty"`
 	DisplayName    string            `json:"displayName,omitempty"`
 	Description    string            `json:"description,omitempty"`
 	Disabled       bool              `json:"disabled,omitempty"`
 	TimeoutSeconds int               `json:"timeoutSeconds,omitempty"`
 }
 
-// DefaultMcpConfigPath returns $XDG_CONFIG_HOME/gemini-desktop/mcp_servers.json
-// or ~/.config/gemini-desktop/mcp_servers.json.
-func DefaultMcpConfigPath() (string, error) {
-	if cfgHome := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); cfgHome != "" {
-		return filepath.Join(cfgHome, "gemini-desktop", "mcp_servers.json"), nil
+func (c McpServerConfig) remoteURL() string {
+	if u := os.ExpandEnv(strings.TrimSpace(c.ServerURL)); u != "" {
+		return u
 	}
+	return os.ExpandEnv(strings.TrimSpace(c.URL))
+}
+
+// AntigravityMcpConfigPath returns ~/.gemini/config/mcp_config.json.
+func AntigravityMcpConfigPath() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil || strings.TrimSpace(home) == "" {
-		return "", errors.New("cannot determine user config directory")
+		return "", errors.New("cannot determine user home directory")
 	}
-	return filepath.Join(home, ".config", "gemini-desktop", "mcp_servers.json"), nil
+	return filepath.Join(home, ".gemini", "config", "mcp_config.json"), nil
+}
+
+// DefaultMcpConfigPath returns ~/.gemini/gemini-desktop/mcp_config.json.
+func DefaultMcpConfigPath() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(home) == "" {
+		return "", errors.New("cannot determine user home directory")
+	}
+	return filepath.Join(home, ".gemini", "gemini-desktop", "mcp_config.json"), nil
+}
+
+// ResolveMcpConfigPath returns the Antigravity or Gemini Desktop MCP config path.
+func ResolveMcpConfigPath(useAntigravity bool) (string, error) {
+	if useAntigravity {
+		return AntigravityMcpConfigPath()
+	}
+	return DefaultMcpConfigPath()
 }
 
 type mcpClientKey struct {
@@ -103,6 +128,30 @@ func NewMcpManager(configPath string, logger *log.Logger) *McpManager {
 		servers:    make(map[string]McpServerConfig),
 		clients:    make(map[mcpClientKey]*mcpClientEntry),
 	}
+}
+
+// SetConfigPath switches the active MCP config file and closes all cached clients.
+func (m *McpManager) SetConfigPath(configPath string) {
+	configPath = strings.TrimSpace(configPath)
+	m.mu.Lock()
+	if m.configPath == configPath {
+		m.mu.Unlock()
+		return
+	}
+	m.configPath = configPath
+	m.hasLoaded = false
+	m.lastExists = false
+	m.lastMod = time.Time{}
+	m.lastSize = 0
+	m.servers = make(map[string]McpServerConfig)
+	var toClose []*mcpClient
+	for k, ent := range m.clients {
+		toClose = append(toClose, ent.client)
+		delete(m.clients, k)
+	}
+	m.mu.Unlock()
+	m.log.Printf("[McpTools] Switched MCP config path to %s", configPath)
+	closeMcpClientsAsync(toClose)
 }
 
 func normalizeChatKey(chatID string) string {
@@ -563,8 +612,171 @@ func (r *ringStderr) Tail() string {
 	return strings.TrimSpace(string(r.buf))
 }
 
+type mcpTransport interface {
+	call(ctx context.Context, method string, params any, resultOut any) error
+	notify(ctx context.Context, method string, params any) error
+	isClosed() bool
+	Close() error
+}
+
+type mcpProtocolVersionSetter interface {
+	setProtocolVersion(version string)
+}
+
 type mcpClient struct {
-	name   string
+	name      string
+	transport mcpTransport
+}
+
+func (c *mcpClient) isClosed() bool {
+	if c == nil || c.transport == nil {
+		return true
+	}
+	return c.transport.isClosed()
+}
+
+func (c *mcpClient) Close() error {
+	if c == nil || c.transport == nil {
+		return nil
+	}
+	return c.transport.Close()
+}
+
+func (c *mcpClient) initialize(ctx context.Context) error {
+	params := map[string]any{
+		"protocolVersion": mcpProtocolVersion,
+		"capabilities":    map[string]any{},
+		"clientInfo": map[string]any{
+			"name":    "gemini-desktop-linux",
+			"version": "1.24.6",
+		},
+	}
+	var res map[string]any
+	if err := c.transport.call(ctx, "initialize", params, &res); err != nil {
+		return fmt.Errorf("initialize: %w", err)
+	}
+	if setter, ok := c.transport.(mcpProtocolVersionSetter); ok {
+		ver := mcpProtocolVersion
+		if v, ok := res["protocolVersion"].(string); ok && strings.TrimSpace(v) != "" {
+			ver = strings.TrimSpace(v)
+		}
+		setter.setProtocolVersion(ver)
+	}
+	if err := c.transport.notify(ctx, "notifications/initialized", map[string]any{}); err != nil {
+		return fmt.Errorf("notifications/initialized: %w", err)
+	}
+	return nil
+}
+
+func (c *mcpClient) listTools(ctx context.Context) ([]mcpToolDef, error) {
+	var all []mcpToolDef
+	cursor := ""
+	for page := 0; page < maxMcpListPages; page++ {
+		var params any
+		if cursor != "" {
+			params = map[string]any{"cursor": cursor}
+		} else {
+			params = map[string]any{}
+		}
+		var res struct {
+			Tools []struct {
+				Name        string         `json:"name"`
+				Description string         `json:"description"`
+				InputSchema map[string]any `json:"inputSchema"`
+				Annotations *struct {
+					DestructiveHint *bool `json:"destructiveHint"`
+				} `json:"annotations"`
+			} `json:"tools"`
+			NextCursor string `json:"nextCursor"`
+		}
+		if err := c.transport.call(ctx, "tools/list", params, &res); err != nil {
+			return nil, err
+		}
+		for _, item := range res.Tools {
+			td := mcpToolDef{
+				Name:        item.Name,
+				Description: item.Description,
+				InputSchema: item.InputSchema,
+			}
+			if item.Annotations != nil && item.Annotations.DestructiveHint != nil {
+				td.DestructiveHint = *item.Annotations.DestructiveHint
+			}
+			all = append(all, td)
+		}
+		if res.NextCursor == "" {
+			break
+		}
+		cursor = res.NextCursor
+	}
+	return all, nil
+}
+
+func (c *mcpClient) callTool(ctx context.Context, toolName string, args map[string]any) (string, bool, error) {
+	if args == nil {
+		args = map[string]any{}
+	}
+	var res struct {
+		Content []struct {
+			Type     string `json:"type"`
+			Text     string `json:"text"`
+			MimeType string `json:"mimeType"`
+			Data     string `json:"data"`
+			URI      string `json:"uri"`
+			Name     string `json:"name"`
+			Resource *struct {
+				URI      string `json:"uri"`
+				MimeType string `json:"mimeType"`
+				Text     string `json:"text"`
+				Blob     string `json:"blob"`
+			} `json:"resource"`
+		} `json:"content"`
+		StructuredContent any  `json:"structuredContent"`
+		IsError           bool `json:"isError"`
+	}
+	if err := c.transport.call(ctx, "tools/call", map[string]any{
+		"name":      toolName,
+		"arguments": args,
+	}, &res); err != nil {
+		return "", false, err
+	}
+
+	var parts []string
+	for _, block := range res.Content {
+		switch block.Type {
+		case "text":
+			parts = append(parts, block.Text)
+		case "resource":
+			if block.Resource != nil {
+				if block.Resource.Text != "" {
+					parts = append(parts, block.Resource.Text)
+				} else if block.Resource.URI != "" {
+					parts = append(parts, fmt.Sprintf("[resource: %s (%s)]", block.Resource.URI, block.Resource.MimeType))
+				}
+			}
+		case "resource_link":
+			if block.URI != "" {
+				parts = append(parts, fmt.Sprintf("[resource_link: %s (%s)]", block.URI, block.Name))
+			}
+		case "image", "audio":
+			parts = append(parts, fmt.Sprintf("[%s: %s, %d base64 chars]", block.Type, block.MimeType, len(block.Data)))
+		default:
+			if block.Text != "" {
+				parts = append(parts, block.Text)
+			} else {
+				b, _ := json.Marshal(block)
+				parts = append(parts, string(b))
+			}
+		}
+	}
+	if len(parts) == 0 && res.StructuredContent != nil {
+		if b, err := json.MarshalIndent(res.StructuredContent, "", "  "); err == nil {
+			parts = append(parts, string(b))
+		}
+	}
+	return strings.Join(parts, "\n"), res.IsError, nil
+}
+
+type stdioTransport struct {
 	cmd    *exec.Cmd
 	pgid   int
 	stdin  io.WriteCloser
@@ -596,6 +808,16 @@ func expandMcpPath(raw string) string {
 }
 
 func startMcpClient(ctx context.Context, name string, cfg McpServerConfig) (*mcpClient, error) {
+	if expandMcpPath(cfg.Command) != "" {
+		return startStdioMcpClient(ctx, name, cfg)
+	}
+	if cfg.remoteURL() != "" {
+		return startHTTPMcpClient(ctx, name, cfg)
+	}
+	return nil, errors.New("MCP server config must specify command or serverUrl/url")
+}
+
+func startStdioMcpClient(ctx context.Context, name string, cfg McpServerConfig) (*mcpClient, error) {
 	cmdPath := expandMcpPath(cfg.Command)
 	if cmdPath == "" {
 		return nil, errors.New("empty command in MCP server config")
@@ -639,8 +861,7 @@ func startMcpClient(ctx context.Context, name string, cfg McpServerConfig) (*mcp
 		pgid = cmd.Process.Pid
 	}
 
-	c := &mcpClient{
-		name:    name,
+	tr := &stdioTransport{
 		cmd:     cmd,
 		pgid:    pgid,
 		stdin:   stdin,
@@ -649,9 +870,10 @@ func startMcpClient(ctx context.Context, name string, cfg McpServerConfig) (*mcp
 		done:    make(chan struct{}),
 	}
 
-	go c.waitLoop()
-	go c.readLoop(stdout)
+	go tr.waitLoop()
+	go tr.readLoop(stdout)
 
+	c := &mcpClient{name: name, transport: tr}
 	if err := c.initialize(ctx); err != nil {
 		tail := stderrBuf.Tail()
 		_ = c.Close()
@@ -663,12 +885,12 @@ func startMcpClient(ctx context.Context, name string, cfg McpServerConfig) (*mcp
 	return c, nil
 }
 
-func (c *mcpClient) waitLoop() {
+func (c *stdioTransport) waitLoop() {
 	_ = c.cmd.Wait()
 	close(c.done)
 }
 
-func (c *mcpClient) readLoop(stdout io.Reader) {
+func (c *stdioTransport) readLoop(stdout io.Reader) {
 	reader := bufio.NewReaderSize(stdout, 64*1024)
 	var readErr error
 	for {
@@ -740,7 +962,7 @@ func readBoundedLine(r *bufio.Reader, limit int) ([]byte, error) {
 	}
 }
 
-func (c *mcpClient) isClosed() bool {
+func (c *stdioTransport) isClosed() bool {
 	c.pendMu.Lock()
 	defer c.pendMu.Unlock()
 	if c.closed {
@@ -754,7 +976,7 @@ func (c *mcpClient) isClosed() bool {
 	}
 }
 
-func (c *mcpClient) sendRaw(v any) error {
+func (c *stdioTransport) sendRaw(v any) error {
 	b, err := json.Marshal(v)
 	if err != nil {
 		return err
@@ -766,7 +988,7 @@ func (c *mcpClient) sendRaw(v any) error {
 	return err
 }
 
-func (c *mcpClient) notify(method string, params any) error {
+func (c *stdioTransport) notify(_ context.Context, method string, params any) error {
 	return c.sendRaw(jsonRPCRequest{
 		JSONRPC: "2.0",
 		Method:  method,
@@ -774,7 +996,7 @@ func (c *mcpClient) notify(method string, params any) error {
 	})
 }
 
-func (c *mcpClient) call(ctx context.Context, method string, params any, resultOut any) error {
+func (c *stdioTransport) call(ctx context.Context, method string, params any, resultOut any) error {
 	id := c.nextID.Add(1)
 	ch := make(chan jsonRPCResponse, 1)
 
@@ -818,146 +1040,11 @@ func (c *mcpClient) call(ctx context.Context, method string, params any, resultO
 			}
 			return err
 		}
-		if resp.Error != nil {
-			return fmt.Errorf("JSON-RPC error %d: %s", resp.Error.Code, resp.Error.Message)
-		}
-		if resultOut != nil && len(bytes.TrimSpace(resp.Result)) > 0 {
-			if err := json.Unmarshal(resp.Result, resultOut); err != nil {
-				return fmt.Errorf("decode %s result: %w", method, err)
-			}
-		}
-		return nil
+		return decodeJSONRPCResult(method, resp, resultOut)
 	}
 }
 
-func (c *mcpClient) initialize(ctx context.Context) error {
-	params := map[string]any{
-		"protocolVersion": mcpProtocolVersion,
-		"capabilities":    map[string]any{},
-		"clientInfo": map[string]any{
-			"name":    "gemini-desktop-linux",
-			"version": "1.24.6",
-		},
-	}
-	var res map[string]any
-	if err := c.call(ctx, "initialize", params, &res); err != nil {
-		return fmt.Errorf("initialize: %w", err)
-	}
-	if err := c.notify("notifications/initialized", map[string]any{}); err != nil {
-		return fmt.Errorf("notifications/initialized: %w", err)
-	}
-	return nil
-}
-
-func (c *mcpClient) listTools(ctx context.Context) ([]mcpToolDef, error) {
-	var all []mcpToolDef
-	cursor := ""
-	for page := 0; page < maxMcpListPages; page++ {
-		var params any
-		if cursor != "" {
-			params = map[string]any{"cursor": cursor}
-		} else {
-			params = map[string]any{}
-		}
-		var res struct {
-			Tools []struct {
-				Name        string         `json:"name"`
-				Description string         `json:"description"`
-				InputSchema map[string]any `json:"inputSchema"`
-				Annotations *struct {
-					DestructiveHint *bool `json:"destructiveHint"`
-				} `json:"annotations"`
-			} `json:"tools"`
-			NextCursor string `json:"nextCursor"`
-		}
-		if err := c.call(ctx, "tools/list", params, &res); err != nil {
-			return nil, err
-		}
-		for _, item := range res.Tools {
-			td := mcpToolDef{
-				Name:        item.Name,
-				Description: item.Description,
-				InputSchema: item.InputSchema,
-			}
-			if item.Annotations != nil && item.Annotations.DestructiveHint != nil {
-				td.DestructiveHint = *item.Annotations.DestructiveHint
-			}
-			all = append(all, td)
-		}
-		if res.NextCursor == "" {
-			break
-		}
-		cursor = res.NextCursor
-	}
-	return all, nil
-}
-
-func (c *mcpClient) callTool(ctx context.Context, toolName string, args map[string]any) (string, bool, error) {
-	if args == nil {
-		args = map[string]any{}
-	}
-	var res struct {
-		Content []struct {
-			Type     string `json:"type"`
-			Text     string `json:"text"`
-			MimeType string `json:"mimeType"`
-			Data     string `json:"data"`
-			URI      string `json:"uri"`
-			Name     string `json:"name"`
-			Resource *struct {
-				URI      string `json:"uri"`
-				MimeType string `json:"mimeType"`
-				Text     string `json:"text"`
-				Blob     string `json:"blob"`
-			} `json:"resource"`
-		} `json:"content"`
-		StructuredContent any  `json:"structuredContent"`
-		IsError           bool `json:"isError"`
-	}
-	if err := c.call(ctx, "tools/call", map[string]any{
-		"name":      toolName,
-		"arguments": args,
-	}, &res); err != nil {
-		return "", false, err
-	}
-
-	var parts []string
-	for _, block := range res.Content {
-		switch block.Type {
-		case "text":
-			parts = append(parts, block.Text)
-		case "resource":
-			if block.Resource != nil {
-				if block.Resource.Text != "" {
-					parts = append(parts, block.Resource.Text)
-				} else if block.Resource.URI != "" {
-					parts = append(parts, fmt.Sprintf("[resource: %s (%s)]", block.Resource.URI, block.Resource.MimeType))
-				}
-			}
-		case "resource_link":
-			if block.URI != "" {
-				parts = append(parts, fmt.Sprintf("[resource_link: %s (%s)]", block.URI, block.Name))
-			}
-		case "image", "audio":
-			parts = append(parts, fmt.Sprintf("[%s: %s, %d base64 chars]", block.Type, block.MimeType, len(block.Data)))
-		default:
-			if block.Text != "" {
-				parts = append(parts, block.Text)
-			} else {
-				b, _ := json.Marshal(block)
-				parts = append(parts, string(b))
-			}
-		}
-	}
-	if len(parts) == 0 && res.StructuredContent != nil {
-		if b, err := json.MarshalIndent(res.StructuredContent, "", "  "); err == nil {
-			parts = append(parts, string(b))
-		}
-	}
-	return strings.Join(parts, "\n"), res.IsError, nil
-}
-
-func (c *mcpClient) Close() error {
+func (c *stdioTransport) Close() error {
 	c.pendMu.Lock()
 	c.closed = true
 	for id, ch := range c.pending {
@@ -985,4 +1072,334 @@ func (c *mcpClient) Close() error {
 		}
 	})
 	return nil
+}
+
+func decodeJSONRPCResult(method string, resp jsonRPCResponse, resultOut any) error {
+	if resp.Error != nil {
+		return fmt.Errorf("JSON-RPC error %d: %s", resp.Error.Code, resp.Error.Message)
+	}
+	if resultOut != nil && len(bytes.TrimSpace(resp.Result)) > 0 {
+		if err := json.Unmarshal(resp.Result, resultOut); err != nil {
+			return fmt.Errorf("decode %s result: %w", method, err)
+		}
+	}
+	return nil
+}
+
+type httpTransport struct {
+	endpoint   string
+	headers    map[string]string
+	httpClient *http.Client
+	nextID     atomic.Int64
+
+	mu              sync.Mutex
+	sessionID       string
+	protocolVersion string
+	closed          bool
+}
+
+func startHTTPMcpClient(ctx context.Context, name string, cfg McpServerConfig) (*mcpClient, error) {
+	endpoint := cfg.remoteURL()
+	if endpoint == "" {
+		return nil, errors.New("empty serverUrl in MCP server config")
+	}
+	headers := make(map[string]string, len(cfg.Headers))
+	for k, v := range cfg.Headers {
+		k = strings.TrimSpace(k)
+		if k == "" {
+			continue
+		}
+		headers[k] = os.ExpandEnv(v)
+	}
+
+	var baseTransport *http.Transport
+	if dt, ok := http.DefaultTransport.(*http.Transport); ok {
+		baseTransport = dt.Clone()
+	} else {
+		baseTransport = &http.Transport{}
+	}
+	baseTransport.Proxy = http.ProxyFromEnvironment
+
+	tr := &httpTransport{
+		endpoint:   endpoint,
+		headers:    headers,
+		httpClient: &http.Client{Transport: baseTransport},
+	}
+	c := &mcpClient{name: name, transport: tr}
+	if err := c.initialize(ctx); err != nil {
+		_ = c.Close()
+		return nil, err
+	}
+	return c, nil
+}
+
+func (h *httpTransport) setProtocolVersion(version string) {
+	h.mu.Lock()
+	h.protocolVersion = version
+	h.mu.Unlock()
+}
+
+func (h *httpTransport) isClosed() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.closed
+}
+
+func (h *httpTransport) newRequest(ctx context.Context, method string, body io.Reader, includeContentHeaders bool) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, method, h.endpoint, body)
+	if err != nil {
+		return nil, err
+	}
+	for k, v := range h.headers {
+		req.Header.Set(k, v)
+	}
+	if includeContentHeaders {
+		if req.Header.Get("Content-Type") == "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if req.Header.Get("Accept") == "" {
+			req.Header.Set("Accept", "application/json, text/event-stream")
+		}
+	}
+	h.mu.Lock()
+	sid := h.sessionID
+	protoVer := h.protocolVersion
+	h.mu.Unlock()
+	if sid != "" {
+		req.Header.Set("Mcp-Session-Id", sid)
+	}
+	if protoVer != "" {
+		req.Header.Set("MCP-Protocol-Version", protoVer)
+	}
+	return req, nil
+}
+
+func (h *httpTransport) captureSessionID(resp *http.Response) {
+	if sid := strings.TrimSpace(resp.Header.Get("Mcp-Session-Id")); sid != "" {
+		h.mu.Lock()
+		h.sessionID = sid
+		h.mu.Unlock()
+	}
+}
+
+func (h *httpTransport) notify(ctx context.Context, method string, params any) error {
+	if h.isClosed() {
+		return errors.New("MCP client closed")
+	}
+	payload, err := json.Marshal(jsonRPCRequest{
+		JSONRPC: "2.0",
+		Method:  method,
+		Params:  params,
+	})
+	if err != nil {
+		return err
+	}
+	req, err := h.newRequest(ctx, http.MethodPost, bytes.NewReader(payload), true)
+	if err != nil {
+		return err
+	}
+	resp, err := h.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	h.captureSessionID(resp)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		msg := strings.TrimSpace(string(snippet))
+		if msg != "" {
+			return fmt.Errorf("HTTP %d: %s", resp.StatusCode, msg)
+		}
+		return fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64*1024))
+	return nil
+}
+
+func (h *httpTransport) call(ctx context.Context, method string, params any, resultOut any) error {
+	if h.isClosed() {
+		return errors.New("MCP client closed")
+	}
+	id := h.nextID.Add(1)
+	payload, err := json.Marshal(jsonRPCRequest{
+		JSONRPC: "2.0",
+		ID:      &id,
+		Method:  method,
+		Params:  params,
+	})
+	if err != nil {
+		return err
+	}
+	req, err := h.newRequest(ctx, http.MethodPost, bytes.NewReader(payload), true)
+	if err != nil {
+		return err
+	}
+	resp, err := h.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	h.captureSessionID(resp)
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		msg := strings.TrimSpace(string(snippet))
+		if msg != "" {
+			return fmt.Errorf("HTTP %d: %s", resp.StatusCode, msg)
+		}
+		return fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+
+	mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	if strings.EqualFold(mediaType, "text/event-stream") {
+		rpcResp, err := readSSEJSONRPCResponse(resp.Body, id, maxMcpMessageBytes)
+		if err != nil {
+			return err
+		}
+		return decodeJSONRPCResult(method, rpcResp, resultOut)
+	}
+
+	raw, err := readBoundedBody(resp.Body, maxMcpMessageBytes)
+	if err != nil {
+		return err
+	}
+	rpcResp, ok, err := matchJSONRPCResponse(raw, id)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("missing JSON-RPC response for id %d", id)
+	}
+	return decodeJSONRPCResult(method, rpcResp, resultOut)
+}
+
+func (h *httpTransport) Close() error {
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return nil
+	}
+	h.closed = true
+	sid := h.sessionID
+	h.mu.Unlock()
+
+	if sid != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), mcpStopGrace)
+		if req, err := h.newRequest(ctx, http.MethodDelete, nil, false); err == nil {
+			if resp, err := h.httpClient.Do(req); err == nil {
+				_ = resp.Body.Close()
+			}
+		}
+		cancel()
+	}
+	h.httpClient.CloseIdleConnections()
+	return nil
+}
+
+func readBoundedBody(r io.Reader, limit int) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, int64(limit)+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > limit {
+		return nil, fmt.Errorf("MCP HTTP response exceeded %d bytes", limit)
+	}
+	return data, nil
+}
+
+func matchJSONRPCResponse(raw []byte, targetID int64) (jsonRPCResponse, bool, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return jsonRPCResponse{}, false, nil
+	}
+	if trimmed[0] == '[' {
+		var batch []jsonRPCResponse
+		if err := json.Unmarshal(trimmed, &batch); err != nil {
+			return jsonRPCResponse{}, false, fmt.Errorf("decode JSON-RPC batch: %w", err)
+		}
+		for _, item := range batch {
+			if responseMatchesID(item, targetID) {
+				return item, true, nil
+			}
+		}
+		return jsonRPCResponse{}, false, nil
+	}
+	var resp jsonRPCResponse
+	if err := json.Unmarshal(trimmed, &resp); err != nil {
+		return jsonRPCResponse{}, false, fmt.Errorf("decode JSON-RPC response: %w", err)
+	}
+	if !responseMatchesID(resp, targetID) {
+		return jsonRPCResponse{}, false, nil
+	}
+	return resp, true, nil
+}
+
+func responseMatchesID(resp jsonRPCResponse, targetID int64) bool {
+	idRaw := bytes.TrimSpace(resp.ID)
+	if len(idRaw) == 0 || bytes.Equal(idRaw, []byte("null")) {
+		return false
+	}
+	var id int64
+	if err := json.Unmarshal(idRaw, &id); err != nil {
+		return false
+	}
+	return id == targetID
+}
+
+func readSSEJSONRPCResponse(body io.Reader, targetID int64, limit int) (jsonRPCResponse, error) {
+	reader := bufio.NewReaderSize(body, 64*1024)
+	totalBytes := 0
+	var dataLines []string
+
+	flushEvent := func() (jsonRPCResponse, bool, error) {
+		if len(dataLines) == 0 {
+			return jsonRPCResponse{}, false, nil
+		}
+		payload := strings.Join(dataLines, "\n")
+		dataLines = dataLines[:0]
+		return matchJSONRPCResponse([]byte(payload), targetID)
+	}
+
+	for {
+		lineBytes, err := readBoundedLine(reader, limit-totalBytes)
+		if err != nil && !errors.Is(err, io.EOF) {
+			return jsonRPCResponse{}, err
+		}
+		totalBytes += len(lineBytes)
+		if totalBytes > limit {
+			return jsonRPCResponse{}, fmt.Errorf("MCP SSE stream exceeded %d bytes", limit)
+		}
+
+		if len(lineBytes) > 0 {
+			line := strings.TrimRight(string(lineBytes), "\r\n")
+			if line == "" {
+				resp, ok, matchErr := flushEvent()
+				if matchErr != nil {
+					return jsonRPCResponse{}, matchErr
+				}
+				if ok {
+					return resp, nil
+				}
+			} else if !strings.HasPrefix(line, ":") {
+				field, value, hasColon := strings.Cut(line, ":")
+				if hasColon && strings.HasPrefix(value, " ") {
+					value = value[1:]
+				}
+				if field == "data" {
+					dataLines = append(dataLines, value)
+				}
+			}
+		}
+
+		if errors.Is(err, io.EOF) {
+			resp, ok, matchErr := flushEvent()
+			if matchErr != nil {
+				return jsonRPCResponse{}, matchErr
+			}
+			if ok {
+				return resp, nil
+			}
+			return jsonRPCResponse{}, fmt.Errorf("SSE stream ended without response for id %d", targetID)
+		}
+	}
 }

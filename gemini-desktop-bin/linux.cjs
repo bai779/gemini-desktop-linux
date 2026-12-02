@@ -536,6 +536,9 @@ const LINUX_SETTINGS_MESSAGES = {
     linux_tasks_browser_tools_desc: 'Enable built-in browser tools via local CDP (9222/9223). Keep this off if you already configured chrome-devtools-mcp or another browser MCP server to avoid tool conflicts.',
     linux_tasks_browser_scripts_label: 'Allow Gemini to run scripts on pages',
     linux_tasks_browser_scripts_desc: 'Enable browser_evaluate_script to read structured page data. Only active when built-in browser tools are enabled.',
+    linux_tasks_antigravity_mcp_label: 'Use Antigravity MCP configuration',
+    linux_tasks_antigravity_mcp_desc_on: 'Currently using Antigravity config: ~/.gemini/config/mcp_config.json. Turn off to use ~/.gemini/gemini-desktop/mcp_config.json.',
+    linux_tasks_antigravity_mcp_desc_off: 'Currently using default config: ~/.gemini/gemini-desktop/mcp_config.json. Turn on to use Antigravity (~/.gemini/config/mcp_config.json).',
     linux_tasks_connector_starting: 'Local connector is starting or unavailable.',
     linux_oauth_connected_title: 'Gemini Tasks Connected',
     linux_oauth_connected_detail: 'Authorization succeeded. You can close this browser tab and return to Gemini.',
@@ -558,6 +561,9 @@ const LINUX_SETTINGS_MESSAGES = {
     linux_tasks_browser_tools_desc: '通过本地 CDP（9222/9223）启用内置浏览器工具。如果你已在 MCP 中配置了 chrome-devtools-mcp 等浏览器服务，请关闭此项以避免冲突。',
     linux_tasks_browser_scripts_label: '允许 Gemini 在页面上运行脚本',
     linux_tasks_browser_scripts_desc: '启用 browser_evaluate_script 以读取结构化页面数据。仅在开启内置浏览器工具时生效。',
+    linux_tasks_antigravity_mcp_label: '接入 Antigravity MCP 配置',
+    linux_tasks_antigravity_mcp_desc_on: '当前使用 Antigravity 配置：~/.gemini/config/mcp_config.json。关闭后将改用 ~/.gemini/gemini-desktop/mcp_config.json。',
+    linux_tasks_antigravity_mcp_desc_off: '当前使用默认配置：~/.gemini/gemini-desktop/mcp_config.json。开启后将接入 ~/.gemini/config/mcp_config.json。',
     linux_tasks_connector_starting: '本地连接器正在启动或暂不可用。',
     linux_oauth_connected_title: 'Gemini 任务已连接',
     linux_oauth_connected_detail: '授权成功，你可以关闭此浏览器标签页并返回 Gemini。',
@@ -580,6 +586,9 @@ const LINUX_SETTINGS_MESSAGES = {
     linux_tasks_browser_tools_desc: '透過本機 CDP（9222/9223）啟用內建瀏覽器工具。若你已在 MCP 中設定 chrome-devtools-mcp 等瀏覽器服務，請關閉此項以避免衝突。',
     linux_tasks_browser_scripts_label: '允許 Gemini 在頁面上執行指令碼',
     linux_tasks_browser_scripts_desc: '啟用 browser_evaluate_script 以讀取結構化頁面資料。僅在開啟內建瀏覽器工具時生效。',
+    linux_tasks_antigravity_mcp_label: '接入 Antigravity MCP 設定',
+    linux_tasks_antigravity_mcp_desc_on: '目前使用 Antigravity 設定：~/.gemini/config/mcp_config.json。關閉後將改用 ~/.gemini/gemini-desktop/mcp_config.json。',
+    linux_tasks_antigravity_mcp_desc_off: '目前使用預設設定：~/.gemini/gemini-desktop/mcp_config.json。開啟後將接入 ~/.gemini/config/mcp_config.json。',
     linux_tasks_connector_starting: '本機連接器正在啟動或暫時無法使用。',
     linux_oauth_connected_title: 'Gemini 任務已連線',
     linux_oauth_connected_detail: '授權成功，你可以關閉此瀏覽器分頁並返回 Gemini。',
@@ -602,6 +611,9 @@ const LINUX_SETTINGS_MESSAGES = {
     linux_tasks_browser_tools_desc: 'ローカル CDP（9222/9223）経由で組み込みブラウザツールを有効にします。MCP で chrome-devtools-mcp 等を設定済みの場合は競合を避けるためオフにしてください。',
     linux_tasks_browser_scripts_label: 'ページ上で Gemini のスクリプト実行を許可',
     linux_tasks_browser_scripts_desc: '構造化されたページデータを読み取る browser_evaluate_script を有効にします。組み込みブラウザツールがオンの場合のみ有効です。',
+    linux_tasks_antigravity_mcp_label: 'Antigravity MCP 設定を使用',
+    linux_tasks_antigravity_mcp_desc_on: '現在 Antigravity 設定を使用中: ~/.gemini/config/mcp_config.json。オフにすると ~/.gemini/gemini-desktop/mcp_config.json を使用します。',
+    linux_tasks_antigravity_mcp_desc_off: '現在デフォルト設定を使用中: ~/.gemini/gemini-desktop/mcp_config.json。オンにすると ~/.gemini/config/mcp_config.json を使用します。',
     linux_tasks_connector_starting: 'ローカル コネクタを起動中または利用できません。',
     linux_oauth_connected_title: 'Gemini タスクに接続しました',
     linux_oauth_connected_detail: '認証が完了しました。このタブを閉じて Gemini に戻ることができます。',
@@ -624,6 +636,9 @@ const LINUX_SETTINGS_MESSAGES = {
     linux_tasks_browser_tools_desc: '로컬 CDP(9222/9223)를 통해 내장 브라우저 도구를 활성화합니다. MCP에 chrome-devtools-mcp 등을 이미 설정한 경우 충돌을 피하려면 꺼 두세요.',
     linux_tasks_browser_scripts_label: '페이지에서 Gemini 스크립트 실행 허용',
     linux_tasks_browser_scripts_desc: '구조화된 페이지 데이터를 읽기 위해 browser_evaluate_script를 활성화합니다. 내장 브라우저 도구가 켜져 있을 때만 적용됩니다.',
+    linux_tasks_antigravity_mcp_label: 'Antigravity MCP 설정 사용',
+    linux_tasks_antigravity_mcp_desc_on: '현재 Antigravity 설정 사용 중: ~/.gemini/config/mcp_config.json. 끄면 ~/.gemini/gemini-desktop/mcp_config.json을 사용합니다.',
+    linux_tasks_antigravity_mcp_desc_off: '현재 기본 설정 사용 중: ~/.gemini/gemini-desktop/mcp_config.json. 켜면 ~/.gemini/config/mcp_config.json을 사용합니다.',
     linux_tasks_connector_starting: '로컬 커넥터를 시작 중이거나 사용할 수 없습니다.',
     linux_oauth_connected_title: 'Gemini 작업이 연결됨',
     linux_oauth_connected_detail: '인증이 완료되었습니다. 이 브라우저 탭을 닫고 Gemini로 돌아가세요.',
@@ -659,6 +674,9 @@ function settingsMessages() {
     linux_tasks_command_sandbox_desc: dict.linux_tasks_command_sandbox_desc,
     linux_tasks_restrict_files_label: dict.linux_tasks_restrict_files_label,
     linux_tasks_restrict_files_desc: dict.linux_tasks_restrict_files_desc,
+    linux_tasks_antigravity_mcp_label: dict.linux_tasks_antigravity_mcp_label,
+    linux_tasks_antigravity_mcp_desc_on: dict.linux_tasks_antigravity_mcp_desc_on,
+    linux_tasks_antigravity_mcp_desc_off: dict.linux_tasks_antigravity_mcp_desc_off,
     linux_tasks_connector_starting: dict.linux_tasks_connector_starting,
   };
 }
@@ -843,7 +861,13 @@ function isTruthyEnv(name) {
 }
 
 function loadRawSandboxPolicy() {
-  const policy = {commandSandbox: true, restrictFileTools: true, browserTools: false, browserScriptTools: false};
+  const policy = {
+    commandSandbox: true,
+    restrictFileTools: true,
+    browserTools: false,
+    browserScriptTools: false,
+    useAntigravityMcp: true,
+  };
   try {
     const raw = fs.readFileSync(sandboxConfigFile(), 'utf8');
     const parsed = JSON.parse(raw);
@@ -852,6 +876,7 @@ function loadRawSandboxPolicy() {
       if (typeof parsed.restrictFileTools === 'boolean') policy.restrictFileTools = parsed.restrictFileTools;
       if (typeof parsed.browserTools === 'boolean') policy.browserTools = parsed.browserTools;
       if (typeof parsed.browserScriptTools === 'boolean') policy.browserScriptTools = parsed.browserScriptTools;
+      if (typeof parsed.useAntigravityMcp === 'boolean') policy.useAntigravityMcp = parsed.useAntigravityMcp;
     }
   } catch {}
   return policy;
@@ -873,6 +898,7 @@ async function setSandboxPolicy(patch) {
     if (typeof patch.restrictFileTools === 'boolean') next.restrictFileTools = patch.restrictFileTools;
     if (typeof patch.browserTools === 'boolean') next.browserTools = patch.browserTools;
     if (typeof patch.browserScriptTools === 'boolean') next.browserScriptTools = patch.browserScriptTools;
+    if (typeof patch.useAntigravityMcp === 'boolean') next.useAntigravityMcp = patch.useAntigravityMcp;
   }
   const filename = sandboxConfigFile();
   try {
@@ -901,6 +927,7 @@ function connectorAuthFields() {
     restrictFileTools: sandbox.restrictFileTools,
     browserTools: sandbox.browserTools,
     browserScriptTools: sandbox.browserScriptTools,
+    useAntigravityMcp: sandbox.useAntigravityMcp,
   };
 }
 
