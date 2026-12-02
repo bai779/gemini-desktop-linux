@@ -740,6 +740,7 @@ const LINUX_SETTINGS_MESSAGES = {
     linux_oauth_connected_detail: 'Authorization succeeded. You can close this browser tab and return to Gemini.',
     linux_oauth_failed_title: 'Authorization Failed',
     linux_oauth_failed_detail: 'Unable to authorize local tasks. Please try again from Gemini.',
+    linux_desktop_settings_menu_item: 'Desktop settings',
   },
   zh_CN: {
     linux_tasks_auth_label: 'Google 任务授权',
@@ -765,6 +766,7 @@ const LINUX_SETTINGS_MESSAGES = {
     linux_oauth_connected_detail: '授权成功，你可以关闭此浏览器标签页并返回 Gemini。',
     linux_oauth_failed_title: '授权失败',
     linux_oauth_failed_detail: '无法授权本地任务，请返回 Gemini 重试。',
+    linux_desktop_settings_menu_item: '桌面版设置',
   },
   zh_TW: {
     linux_tasks_auth_label: 'Google 任務授權',
@@ -790,6 +792,7 @@ const LINUX_SETTINGS_MESSAGES = {
     linux_oauth_connected_detail: '授權成功，你可以關閉此瀏覽器分頁並返回 Gemini。',
     linux_oauth_failed_title: '授權失敗',
     linux_oauth_failed_detail: '無法授權本機任務，請返回 Gemini 重試。',
+    linux_desktop_settings_menu_item: '桌面版設定',
   },
   ja: {
     linux_tasks_auth_label: 'Google タスク認証',
@@ -815,6 +818,7 @@ const LINUX_SETTINGS_MESSAGES = {
     linux_oauth_connected_detail: '認証が完了しました。このタブを閉じて Gemini に戻ることができます。',
     linux_oauth_failed_title: '認証に失敗しました',
     linux_oauth_failed_detail: 'ローカル タスクを認証できませんでした。Gemini からもう一度お試しください。',
+    linux_desktop_settings_menu_item: 'デスクトップ設定',
   },
   ko: {
     linux_tasks_auth_label: 'Google 작업 인증',
@@ -840,20 +844,32 @@ const LINUX_SETTINGS_MESSAGES = {
     linux_oauth_connected_detail: '인증이 완료되었습니다. 이 브라우저 탭을 닫고 Gemini로 돌아가세요.',
     linux_oauth_failed_title: '인증 실패',
     linux_oauth_failed_detail: '로컬 작업을 인증할 수 없습니다. Gemini에서 다시 시도하세요.',
+    linux_desktop_settings_menu_item: '데스크톱 설정',
   },
 };
+
+function normalizeLocale(raw) {
+  const norm = String(raw || '').split('.')[0].trim().replace(/-/g, '_').toLowerCase();
+  if (!norm) return null;
+  if (norm === 'zh' || norm === 'zh_cn' || norm === 'zh_sg' || norm.startsWith('zh_hans')) return 'zh_CN';
+  if (norm === 'zh_tw' || norm === 'zh_hk' || norm === 'zh_mo' || norm.startsWith('zh_hant')) return 'zh_TW';
+  if (norm === 'ja' || norm.startsWith('ja_')) return 'ja';
+  if (norm === 'ko' || norm.startsWith('ko_')) return 'ko';
+  if (norm === 'en' || norm.startsWith('en_')) return 'en';
+  return null;
+}
 
 function resolveLocale() {
   let raw = '';
   try { raw = app.getLocale() || ''; } catch {}
   if (!raw) raw = process.env.LC_ALL || process.env.LC_MESSAGES || process.env.LANG || '';
-  const norm = String(raw).split('.')[0].trim().replace(/-/g, '_').toLowerCase();
-  if (!norm) return 'en';
-  if (norm === 'zh' || norm === 'zh_cn' || norm === 'zh_sg' || norm.startsWith('zh_hans')) return 'zh_CN';
-  if (norm === 'zh_tw' || norm === 'zh_hk' || norm === 'zh_mo' || norm.startsWith('zh_hant')) return 'zh_TW';
-  if (norm === 'ja' || norm.startsWith('ja_')) return 'ja';
-  if (norm === 'ko' || norm.startsWith('ko_')) return 'ko';
-  return 'en';
+  return normalizeLocale(raw) || 'en';
+}
+
+function desktopSettingsLabel(preferredLocale) {
+  const locale = normalizeLocale(preferredLocale) || resolveLocale();
+  const dict = LINUX_SETTINGS_MESSAGES[locale] || LINUX_SETTINGS_MESSAGES.en;
+  return dict.linux_desktop_settings_menu_item;
 }
 
 function settingsMessages() {
@@ -1176,6 +1192,7 @@ module.exports = {
   getSandboxPolicy,
   setSandboxPolicy,
   settingsMessages,
+  desktopSettingsLabel,
   trackMainWindowBounds,
   hideMainWindow,
   showMainWindow,
