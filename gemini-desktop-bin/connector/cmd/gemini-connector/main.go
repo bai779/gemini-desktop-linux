@@ -66,6 +66,7 @@ func parseFlags(args []string, errOut *os.File) (connector.Options, io.Closer, e
 	stateDir := fs.String("state_dir", "", "Override XDG data/state directory for connector persistence")
 	mcpConfig := fs.String("mcp_config", "", "Path to local MCP servers JSON config (default: ~/.config/gemini-desktop/mcp_servers.json)")
 	enableRemoteCmd := fs.Bool("enable_remote_command", true, "Allow RunCommand tool execution")
+	enablePython := fs.Bool("enable_python_tool", true, "Allow RunPython tool execution and advertise capability 471 when python3 is available")
 	networkAccess := fs.String("network_access", "ask", "Command network access policy: ask, always, or never")
 	allowNetForChat := fs.Bool("enable_network_access_allow_for_chat", false, "Advertise per-chat network access capability (567)")
 	vmCoexistence := fs.Bool("enable_vm_coexistence", false, "Advertise VM coexistence capability (559)")
@@ -117,6 +118,7 @@ func parseFlags(args []string, errOut *os.File) (connector.Options, io.Closer, e
 		StateDir:                     *stateDir,
 		McpConfigPath:                *mcpConfig,
 		EnableRemoteCommand:          *enableRemoteCmd,
+		EnablePythonTool:             *enablePython,
 		NetworkPolicy:                netPol,
 		EnableNetworkAccessAllowChat: *allowNetForChat,
 		EnableVMCoexistence:          *vmCoexistence,

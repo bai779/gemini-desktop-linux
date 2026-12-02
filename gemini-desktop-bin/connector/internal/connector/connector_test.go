@@ -19,22 +19,28 @@ import (
 )
 
 func TestBuildCapabilitiesAndRegisterRequest(t *testing.T) {
-	capsAsk := BuildCapabilities(proto.NetworkAccessAsk, true, true, false)
+	capsAsk := BuildCapabilities(proto.NetworkAccessAsk, true, true, false, false)
 	wantAsk := []int32{379, 451, 467, 453, 491, 506, 524, 567, 559}
 	if !reflect.DeepEqual(capsAsk, wantAsk) {
 		t.Fatalf("capsAsk = %v, want %v", capsAsk, wantAsk)
 	}
 
-	capsNever := BuildCapabilities(proto.NetworkAccessNever, false, false, false)
+	capsNever := BuildCapabilities(proto.NetworkAccessNever, false, false, false, false)
 	wantNever := []int32{379, 451, 467, 453, 491, 506, 524, 503}
 	if !reflect.DeepEqual(capsNever, wantNever) {
 		t.Fatalf("capsNever = %v, want %v", capsNever, wantNever)
 	}
 
-	capsFullFS := BuildCapabilities(proto.NetworkAccessAsk, false, false, true)
+	capsFullFS := BuildCapabilities(proto.NetworkAccessAsk, false, false, true, false)
 	wantFullFS := []int32{379, 451, 467, 453, 491, 506, 524, 497}
 	if !reflect.DeepEqual(capsFullFS, wantFullFS) {
 		t.Fatalf("capsFullFS = %v, want %v", capsFullFS, wantFullFS)
+	}
+
+	capsPython := BuildCapabilities(proto.NetworkAccessAsk, false, false, false, true)
+	wantPython := []int32{379, 451, 467, 453, 491, 506, 524, 471}
+	if !reflect.DeepEqual(capsPython, wantPython) {
+		t.Fatalf("capsPython = %v, want %v", capsPython, wantPython)
 	}
 
 	req := BuildRegisterDeviceRequest("dev-1", "box", []string{"/w1"}, true, true, proto.NetworkAccessAlways, capsAsk, time.Unix(1770000000, 0))

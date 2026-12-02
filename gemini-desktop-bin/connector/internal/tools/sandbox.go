@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -112,6 +113,15 @@ func (s *Sandbox) SetForceFallbackForTest(disable bool) {
 // PrepareCommand constructs an exec.Cmd running `sh -c <CommandLine>` either inside bwrap
 // or via controlled working-directory & sanitized-environment isolation.
 func (s *Sandbox) PrepareCommand(ctx context.Context, cfg SandboxConfig) (cmd *exec.Cmd, sandboxed bool, err error) {
+	return s.PrepareExec(ctx, cfg, []string{"/bin/sh", "-c", cfg.CommandLine})
+}
+
+// PrepareExec constructs an exec.Cmd running argv either inside bwrap or via controlled
+// working-directory & sanitized-environment isolation.
+func (s *Sandbox) PrepareExec(ctx context.Context, cfg SandboxConfig, argv []string) (cmd *exec.Cmd, sandboxed bool, err error) {
+	if len(argv) == 0 {
+		return nil, false, errors.New("empty exec argv")
+	}
 	wd := cfg.WorkingDir
 	if wd == "" {
 		if len(cfg.WritableDirs) > 0 {
@@ -122,7 +132,7 @@ func (s *Sandbox) PrepareCommand(ctx context.Context, cfg SandboxConfig) (cmd *e
 	}
 
 	if !s.CommandSandboxEnabled() {
-		cmd = exec.CommandContext(ctx, "/bin/sh", "-c", cfg.CommandLine)
+		cmd = exec.CommandContext(ctx, argv[0], argv[1:]...)
 		cmd.Dir = wd
 		cmd.Env = hostEnv(cfg.Env)
 		return cmd, false, nil
@@ -130,14 +140,15 @@ func (s *Sandbox) PrepareCommand(ctx context.Context, cfg SandboxConfig) (cmd *e
 
 	if s.Available() {
 		args := BuildBwrapArgs(cfg, wd)
-		args = append(args, "--", "/bin/sh", "-c", cfg.CommandLine)
+		args = append(args, "--")
+		args = append(args, argv...)
 		cmd = exec.CommandContext(ctx, s.bwrap, args...)
 		cmd.Env = sanitizedEnv(cfg.Env, "/tmp")
 		return cmd, true, nil
 	}
 
 	// Controlled fallback without bwrap: enforce working dir, sanitized env, private TMPDIR.
-	cmd = exec.CommandContext(ctx, "/bin/sh", "-c", cfg.CommandLine)
+	cmd = exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = wd
 	tmpDir := cfg.ScratchTmp
 	if tmpDir != "" {

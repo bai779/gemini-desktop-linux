@@ -35,6 +35,7 @@ type Options struct {
 	StateDir                      string
 	McpConfigPath                 string
 	EnableRemoteCommand           bool
+	EnablePythonTool              bool
 	NetworkPolicy                 proto.NetworkAccessPolicy
 	EnableNetworkAccessAllowChat  bool
 	EnableVMCoexistence           bool
@@ -161,6 +162,7 @@ func NewApp(opts Options) (*App, error) {
 		Commands:            tools.NewCommandManager(app.sandbox),
 		MCP:                 app.mcp,
 		EnableRemoteCommand: opts.EnableRemoteCommand,
+		EnablePythonTool:    opts.EnablePythonTool,
 		NetworkPolicy:       opts.NetworkPolicy,
 		Logger:              logger,
 	})
@@ -452,7 +454,8 @@ func (a *App) registerDeviceOnce(ctx context.Context) error {
 		return fmt.Errorf("cannot register device: device_id is empty")
 	}
 	fullFS := a.sandboxPolicy != nil && !a.sandboxPolicy.RestrictFileTools()
-	caps := BuildCapabilities(a.opts.NetworkPolicy, a.opts.EnableNetworkAccessAllowChat, a.opts.EnableVMCoexistence, fullFS)
+	pythonTool := a.opts.EnableRemoteCommand && a.opts.EnablePythonTool && tools.PythonAvailable()
+	caps := BuildCapabilities(a.opts.NetworkPolicy, a.opts.EnableNetworkAccessAllowChat, a.opts.EnableVMCoexistence, fullFS, pythonTool)
 	req := BuildRegisterDeviceRequest(
 		devID,
 		a.deviceName,

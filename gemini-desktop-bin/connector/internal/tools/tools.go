@@ -40,6 +40,8 @@ type Dispatcher struct {
 	Commands            *CommandManager
 	MCP                 *McpManager
 	EnableRemoteCommand bool
+	EnablePythonTool    bool
+	RunPythonTimeout    time.Duration
 	NetworkPolicy       proto.NetworkAccessPolicy
 	Logger              *log.Logger
 }
@@ -51,6 +53,8 @@ type Config struct {
 	Commands            *CommandManager
 	MCP                 *McpManager
 	EnableRemoteCommand bool
+	EnablePythonTool    bool
+	RunPythonTimeout    time.Duration
 	NetworkPolicy       proto.NetworkAccessPolicy
 	Logger              *log.Logger
 }
@@ -71,6 +75,8 @@ func NewDispatcher(cfg Config) *Dispatcher {
 		Commands:            cmds,
 		MCP:                 cfg.MCP,
 		EnableRemoteCommand: cfg.EnableRemoteCommand,
+		EnablePythonTool:    cfg.EnablePythonTool,
+		RunPythonTimeout:    cfg.RunPythonTimeout,
 		NetworkPolicy:       cfg.NetworkPolicy,
 		Logger:              logger,
 	}
@@ -102,6 +108,8 @@ func (d *Dispatcher) Dispatch(ctx context.Context, execCtx ExecContext, toolName
 		return d.handleCommandStatus(execCtx, args)
 	case "SendCommandInput":
 		return d.handleSendCommandInput(execCtx, args)
+	case "RunPython":
+		return d.handleRunPython(ctx, execCtx, args)
 	case "FindFolders":
 		return d.handleFindFolders(execCtx, args)
 	case "ConnectFolders":
@@ -194,6 +202,8 @@ func canonicalToolName(name string) string {
 		return "CommandStatus"
 	case "sendcommandinput", "send_command_input":
 		return "SendCommandInput"
+	case "runpython", "run_python":
+		return "RunPython"
 	case "findfolders", "find_folders":
 		return "FindFolders"
 	case "connectfolders", "connect_folders":
