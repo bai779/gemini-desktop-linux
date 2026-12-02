@@ -129,15 +129,33 @@ func (s *FolderStore) ensureAccountLocked(acct string) *folderStoreAccount {
 }
 
 // SetActiveAccount switches the active account key and optional display alias.
+// If the account has no saved folder state yet, any non-empty settings configured
+// under the pre-auth "default" account are migrated into it.
 func (s *FolderStore) SetActiveAccount(accountKey, userAlias string) {
 	if strings.TrimSpace(accountKey) == "" {
 		accountKey = "default"
 	}
 	s.mu.Lock()
 	s.activeAccount = accountKey
+	_, existed := s.accounts[accountKey]
 	a := s.ensureAccountLocked(accountKey)
+	changed := false
+	if !existed && accountKey != "default" {
+		if def, ok := s.accounts["default"]; ok && (len(def.Mounted) > 0 || def.AllowFolderSearch) {
+			for _, p := range def.Mounted {
+				a.Mounted = appendUnique(a.Mounted, p)
+			}
+			if def.AllowFolderSearch {
+				a.AllowFolderSearch = true
+			}
+			changed = true
+		}
+	}
 	if userAlias != "" && a.UserAlias != userAlias {
 		a.UserAlias = userAlias
+		changed = true
+	}
+	if changed {
 		_ = s.saveLocked()
 	}
 	s.mu.Unlock()

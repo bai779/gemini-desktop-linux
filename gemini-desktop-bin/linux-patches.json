@@ -267,6 +267,21 @@
     "fix": "new $E.BaseWindow({x:$X,y:$Y,width:$W,height:$H,minWidth:$MINW,minHeight:$MINH,title:$TITLE,icon:$ICON,show:$SHOW,backgroundColor:$BG,frame:!0,autoHideMenuBar:!0})"
   },
   {
+    "id": "linux-basewindow-max-listeners",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {
+      "pattern": "$H=$O,$BO=!1,$JA($O,$E,$T),$ZI=!1",
+      "inside": {
+        "kind": "function_declaration",
+        "has": {"pattern": "\"window_manager\"", "stopBy": "end"},
+        "stopBy": "end"
+      }
+    },
+    "fix": "$O.setMaxListeners?.(32),$H=$O,$BO=!1,$JA($O,$E,$T),$ZI=!1"
+  },
+  {
     "id": "linux-disable-titlebar-overlay-update",
     "language": "JavaScript",
     "files": ["src/main.js"],
@@ -403,6 +418,17 @@
     "fix": "[...$T !== null ? [`--env=${$T}`] : [], `--parent_pid=${$FN.getPid()}`, `--session_pipe=${require(\"./linux.cjs\").connectorSocketPath()}`]"
   },
   {
+    "id": "linux-connector-always-spawnable",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {
+      "kind": "function_declaration",
+      "pattern": "function $FN(){return $CR.size>0||$ET()}"
+    },
+    "fix": "function $FN() { return Boolean(require(\"./linux.cjs\").connectorPath()); }"
+  },
+  {
     "id": "linux-connector-ipc-gf",
     "language": "JavaScript",
     "files": ["src/main.js"],
@@ -455,7 +481,31 @@
     "rule": {
       "pattern": "ff(Bd)"
     },
-    "fix": "ff(Bd), require(\"./linux.cjs\").initConnectorAuth({setToken: vr, clearAccount: hf, onTokenRequest: yf, isAuthenticated: mf})"
+    "fix": "ff(Bd), require(\"./linux.cjs\").initConnectorAuth({setToken: vr, clearAccount: hf, onTokenRequest: yf, isAuthenticated: mf, onAuthChanged: () => jp()})"
+  },
+  {
+    "id": "linux-tasks-auth-fields",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "4"},
+    "rule": {
+      "pattern": {
+        "context": "({connectedFolders: $VAL})",
+        "selector": "pair"
+      },
+      "inside": {
+        "kind": "object",
+        "has": {
+          "pattern": {
+            "context": "({taskSandboxAvailable: $TSA})",
+            "selector": "pair"
+          },
+          "stopBy": "end"
+        },
+        "stopBy": "end"
+      }
+    },
+    "fix": "connectedFolders: $VAL, ...require(\"./linux.cjs\").connectorAuthFields()"
   },
   {
     "id": "linux-connector-auth-signout",
@@ -490,7 +540,7 @@
     "rule": {
       "pattern": "K.handleIpc(\"settings:open-windows-update\", $HANDLER)"
     },
-    "fix": "K.handleIpc(\"settings:open-windows-update\", $HANDLER), K.handleIpc(\"settings:authorize-tasks\", async ev => { if (!S(ev, A)) return {ok: !1}; let res = await require(\"./linux.cjs\").authorizeTasks(); await jp(); return res; })"
+    "fix": "K.handleIpc(\"settings:open-windows-update\", $HANDLER), K.handleIpc(\"settings:authorize-tasks\", async ev => { if (!S(ev, A)) return {ok: !1, error: \"Unauthorized.\"}; let res = await require(\"./linux.cjs\").authorizeTasks(); await jp(); return {...res, ...require(\"./linux.cjs\").connectorAuthFields()}; }), K.handleIpc(\"settings:disconnect-tasks\", async ev => { if (!S(ev, A)) return {ok: !1, error: \"Unauthorized.\"}; require(\"./linux.cjs\").clearConnectorAuth(); await jp(); return {ok: !0, ...require(\"./linux.cjs\").connectorAuthFields()}; })"
   },
   {
     "id": "linux-settings-preload-authorize-tasks",
@@ -503,7 +553,7 @@
         "selector": "pair"
       }
     },
-    "fix": "openWindowsUpdate: () => e.ipcRenderer.invoke(\"settings:open-windows-update\"), authorizeTasks: () => e.ipcRenderer.invoke(\"settings:authorize-tasks\")"
+    "fix": "openWindowsUpdate: () => e.ipcRenderer.invoke(\"settings:open-windows-update\"), authorizeTasks: () => e.ipcRenderer.invoke(\"settings:authorize-tasks\"), disconnectTasks: () => e.ipcRenderer.invoke(\"settings:disconnect-tasks\")"
   },
   {
     "id": "linux-settings-tasks-ui",
@@ -514,7 +564,7 @@
       "kind": "if_statement",
       "has": {"pattern": "R.settings_tasks_connector_unavailable", "stopBy": "end"}
     },
-    "fix": "let wu = document.getElementById(\"btn-open-windows-update\"); if (wu) wu.style.display = \"none\"; if (m) { while (m.firstChild) m.removeChild(m.firstChild); if (e) { m.textContent = R.settings_connected_folders_empty || \"No folders connected yet.\"; m.style.display = l.length === 0 ? \"block\" : \"none\"; } else if (U && n) { let txt = document.createElement(\"span\"); txt.textContent = (R.settings_tasks_connector_unavailable || \"Authorize Gemini to manage connected folders and task settings.\") + \" \"; m.appendChild(txt); let authBtn = document.createElement(\"button\"); authBtn.type = \"button\"; authBtn.className = \"inline-warning-link\"; authBtn.id = \"btn-authorize-tasks\"; authBtn.textContent = \"Authorize Tasks\"; authBtn.addEventListener(\"click\", async () => { authBtn.disabled = !0; try { await V()?.authorizeTasks?.(); } finally { authBtn.disabled = !1; } }); m.appendChild(authBtn); m.style.display = \"block\"; } else { m.style.display = \"none\"; } } if (!_) return;"
+    "fix": "let wu = document.getElementById(\"btn-open-windows-update\"); if (wu) wu.style.display = \"none\"; let listEl = document.querySelector(\"#pane-tasks .settings-list\"); let authRow = document.getElementById(\"tasks-auth-setting-item\"); if (listEl && !authRow) { authRow = document.createElement(\"div\"); authRow.className = \"setting-item\"; authRow.id = \"tasks-auth-setting-item\"; let left = document.createElement(\"div\"); left.className = \"setting-item-left\"; let txtBox = document.createElement(\"div\"); txtBox.className = \"setting-text\"; let lbl = document.createElement(\"div\"); lbl.className = \"setting-label\"; lbl.id = \"label-tasks-auth\"; let sub = document.createElement(\"div\"); sub.className = \"setting-sublabel\"; sub.id = \"desc-tasks-auth\"; txtBox.appendChild(lbl); txtBox.appendChild(sub); left.appendChild(txtBox); let btn = document.createElement(\"button\"); btn.type = \"button\"; btn.id = \"btn-authorize-tasks\"; btn.addEventListener(\"click\", async () => { btn.disabled = !0; try { let api = V(); let res = btn.dataset.authorized === \"1\" ? await api?.disconnectTasks?.() : await api?.authorizeTasks?.(); if (res && res.ok === !1 && res.error) ct(\"Tasks authorization failed: \" + res.error); else if (res && res.ok === !0) ct(null); } finally { btn.disabled = !1; } }); authRow.appendChild(left); authRow.appendChild(btn); let searchRow = document.getElementById(\"allow-folder-search-setting-item\"); if (searchRow && searchRow.parentNode === listEl) listEl.insertBefore(authRow, searchRow); else listEl.appendChild(authRow); } if (authRow) { let isAuth = t.tasksAuthorized === !0; let lbl = document.getElementById(\"label-tasks-auth\"); let sub = document.getElementById(\"desc-tasks-auth\"); let btn = document.getElementById(\"btn-authorize-tasks\"); if (lbl) lbl.textContent = \"Google Tasks authorization\"; if (sub) sub.textContent = isAuth ? (t.tasksAccountEmail ? \"Authorized as \" + t.tasksAccountEmail : \"Authorized for cloud tasks and per-chat folder attachment.\") : \"Authorize Google OAuth to enable cloud tasks and per-chat folder attachment.\"; if (btn) { btn.dataset.authorized = isAuth ? \"1\" : \"0\"; btn.className = isAuth ? \"btn-action btn-danger\" : \"btn-action btn-primary\"; btn.textContent = isAuth ? \"Sign out Tasks\" : \"Authorize Tasks\"; } } if (m) { if (e) { m.textContent = R.settings_connected_folders_empty || \"No folders connected yet.\"; m.style.display = l.length === 0 ? \"block\" : \"none\"; } else if (U && n) { m.textContent = \"Local connector is starting or unavailable.\"; m.style.display = \"block\"; } else { m.style.display = \"none\"; } } if (!_) return;"
   },
   {
     "id": "linux-topbar-html-layout",

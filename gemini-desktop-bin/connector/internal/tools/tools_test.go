@@ -310,3 +310,49 @@ func TestFindFoldersConnectFoldersAndRetention(t *testing.T) {
 		t.Fatalf("SweepTasks got unused=%d backups=%d, want 1, 1", unused, backups)
 	}
 }
+
+func TestFolderStoreMigratesDefaultPreAuthSettings(t *testing.T) {
+	stateDir := t.TempDir()
+	preAuthDir := filepath.Join(t.TempDir(), "pre-auth-folder")
+	if err := os.MkdirAll(preAuthDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := NewFolderStore(stateDir, nil, nil, func() bool { return true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status, _, err := store.MountFolder(preAuthDir); err != nil || status != StatusNewlyConnected {
+		t.Fatalf("pre-auth MountFolder failed: status=%s err=%v", status, err)
+	}
+	if err := store.SetAllowFolderSearch(true); err != nil {
+		t.Fatal(err)
+	}
+
+	store.SetActiveAccount("acct-migrated", "")
+	mounted, _, allowSearch, _, err := store.ListFolders("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !allowSearch {
+		t.Fatalf("expected allowFolderSearch=true migrated from default")
+	}
+	canonPreAuth, _ := ResolveCanonical(preAuthDir)
+	if len(mounted) != 1 || mounted[0].Path != canonPreAuth {
+		t.Fatalf("expected migrated mounted folder %q, got %#v", canonPreAuth, mounted)
+	}
+
+	// Ensure existing account settings are not overwritten by default.
+	if err := store.SetAllowFolderSearch(false); err != nil {
+		t.Fatal(err)
+	}
+	store.SetActiveAccount("default", "")
+	store.SetActiveAccount("acct-migrated", "")
+	_, _, allowSearchAfter, _, err := store.ListFolders("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if allowSearchAfter {
+		t.Fatalf("expected existing account allowFolderSearch=false not overwritten")
+	}
+}

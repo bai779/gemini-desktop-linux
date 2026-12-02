@@ -2,7 +2,7 @@
 # Gemini uses the system Electron runtime. The upstream application stays proprietary.
 pkgname=gemini-desktop-bin
 pkgver=1.24.6
-pkgrel=1
+pkgrel=2
 pkgdesc='Google Gemini desktop client with system Electron, Rust native integration, and Linux connector'
 arch=('x86_64')
 url='https://gemini.google.com/'
@@ -70,8 +70,8 @@ sha256sums=('4c98bb35aa3514d93b97f2fd32f8a5b19d9e60de95afe676d40016919076034b'
             '3127acea99660fc6b427b2167f03352735a828633b333c9078a9690a4b0a897d'
             'fcd3b2497016656548768f832d7dd5fcd62e5343eaa00b9a344eb434f8f67877'
             'c1007f99362521bd8b3126b039df6a440a7d182ab42fc230b3fe1996f8541cfc'
-            '4313cf81fef80aef024ead3adc93eddd0c3efe65f8ea791f0b8bd3dc38fd2769'
-            '46674f90d00f23d1307492cc0586a1848bfb7e066e03f4d9756ec84631da26d7'
+            '6fa950e7cda4c24115b16d23cc9066d2f0e6bf08051b6a8ee5db03b5425cd641'
+            'd3e3d44fe578e5bb9f604ee8b3ba42b6ac40ac7e613b31f70be400bc7774f697'
             '894d2d741607a2b38fb23cdb82acf8459c078cac92c851d8581de890cf7bccfe'
             '952f3ae8fb865b676a6dba397446e577ca90a8aedf7613fdbf4ffd314182f7a2'
             'f43443cfa3fe90ca22f72c2dab828008d79f7ab5bdbaddf5a59342dc73775d32'
@@ -97,11 +97,11 @@ sha256sums=('4c98bb35aa3514d93b97f2fd32f8a5b19d9e60de95afe676d40016919076034b'
             'd70a9c5e17811ef5f3ade6db01cd177100881c3c7bce239e0efd517da8b11795'
             '5e1d58cb5f42c2d010320850eedf5cf447ccc871cbaec581110f236187f27964'
             '8498f9198d43fedd52b8b899c70367868e90798a01003f930ae17d5ce5ea67f5'
-            '99f23243334815f84bcc0985d38f9b988161b22541e5817e7ae4d80f58270b42'
+            'bf32d276d6a93dea8ca16f39c3e78231ca33a91940dedf86f1803a45efcc80df'
             'c81c8f1d8d0f83db6f96032a668a96b4fb1676f1513a9cbb9d5e4b73323a7233'
             'a674f86d76d4a254255426fe778879d78d0c7c1d912ee68a400c4c8790b171ca'
             'ef0eb6626a9ba28bace3d3ac257d4f0df965ca405870229a300178946c96329d'
-            '8f25f224cd1932b165db02b27d1227acd04dc7074c1be422a850af8b39a38b4d'
+            '19b33d4768571198d8c8005387b234d33df34a1ebb3905d1b63678480578e675'
             'e148dcd499b3872c40b6db65738cb59f5772a39147e10d702edc3772cc693f6f')
 
 prepare() {

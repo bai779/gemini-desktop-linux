@@ -58,6 +58,7 @@ let native;
 let mainShortcut;
 let stcShortcut;
 let minichatShortcut;
+let shortcutState = {main: null, stc: null, minichat: null};
 let quitting = false;
 
 app.on('before-quit', () => {quitting = true;});
@@ -142,9 +143,14 @@ function suppressShortcut() {
 }
 
 function registerMainShortcut() {
-  if (mainShortcut) globalShortcut.unregister(mainShortcut);
   const shortcut = setting('shortcut', 'Alt+G');
-  mainShortcut = accelerator(shortcut);
+  const nextAccel = accelerator(shortcut);
+  const prev = shortcutState.main;
+  if (prev && prev.accel === nextAccel && prev.registered && (!nextAccel || globalShortcut.isRegistered(nextAccel))) {
+    return;
+  }
+  if (mainShortcut) globalShortcut.unregister(mainShortcut);
+  mainShortcut = nextAccel;
   let registered = !mainShortcut;
   try {
     if (mainShortcut) registered = globalShortcut.register(mainShortcut, () => {
@@ -155,15 +161,25 @@ function registerMainShortcut() {
   } catch (error) {
     console.error('[linux] Cannot register shortcut:', error.message);
   }
+  shortcutState.main = {accel: mainShortcut, registered};
   emit({cmd: 'HOTKEY_STATUS', slot: 'main', shortcut, registered, error: registered ? null : 'REGISTRATION_FAILED'});
 }
 
 function registerStcShortcut() {
-  if (stcShortcut) globalShortcut.unregister(stcShortcut);
-  stcShortcut = null;
-  if (process.env.GEMINI_ENABLE_SPEAK_TO_WINDOW !== 'true') return;
+  if (process.env.GEMINI_ENABLE_SPEAK_TO_WINDOW !== 'true') {
+    if (stcShortcut) globalShortcut.unregister(stcShortcut);
+    stcShortcut = null;
+    shortcutState.stc = null;
+    return;
+  }
   const shortcut = setting('stcShortcut', 'Alt+Shift+D');
-  stcShortcut = accelerator(shortcut);
+  const nextAccel = accelerator(shortcut);
+  const prev = shortcutState.stc;
+  if (prev && prev.accel === nextAccel && prev.registered && (!nextAccel || globalShortcut.isRegistered(nextAccel))) {
+    return;
+  }
+  if (stcShortcut) globalShortcut.unregister(stcShortcut);
+  stcShortcut = nextAccel;
   let registered = !stcShortcut;
   if (stcShortcut) {
     try {
@@ -175,15 +191,26 @@ function registerStcShortcut() {
       console.error('[linux] Cannot register Speak to Window shortcut:', error.message);
     }
   }
+  shortcutState.stc = {accel: stcShortcut, registered};
   emit({cmd: 'HOTKEY_STATUS', slot: 'stc', shortcut, registered, error: registered ? null : 'REGISTRATION_FAILED'});
 }
 
 function registerMinichatShortcut() {
-  if (minichatShortcut) globalShortcut.unregister(minichatShortcut);
-  minichatShortcut = null;
-  if (!setting('minichatEnabled', false)) return;
+  const enabled = !!setting('minichatEnabled', false);
+  if (!enabled) {
+    if (minichatShortcut) globalShortcut.unregister(minichatShortcut);
+    minichatShortcut = null;
+    shortcutState.minichat = null;
+    return;
+  }
   const shortcut = setting('minichatShortcut', 'None');
-  minichatShortcut = accelerator(shortcut);
+  const nextAccel = accelerator(shortcut);
+  const prev = shortcutState.minichat;
+  if (prev && prev.enabled === enabled && prev.accel === nextAccel && prev.registered && (!nextAccel || globalShortcut.isRegistered(nextAccel))) {
+    return;
+  }
+  if (minichatShortcut) globalShortcut.unregister(minichatShortcut);
+  minichatShortcut = nextAccel;
   let registered = !minichatShortcut;
   if (minichatShortcut) {
     try {
@@ -195,6 +222,7 @@ function registerMinichatShortcut() {
       console.error('[linux] Cannot register Mini chat shortcut:', error.message);
     }
   }
+  shortcutState.minichat = {enabled, accel: minichatShortcut, registered};
   emit({cmd: 'HOTKEY_STATUS', slot: 'minichat', shortcut, registered, error: registered ? null : 'REGISTRATION_FAILED'});
 }
 
@@ -252,6 +280,10 @@ function send(message) {
 
 function stop() {
   globalShortcut.unregisterAll();
+  mainShortcut = null;
+  stcShortcut = null;
+  minichatShortcut = null;
+  shortcutState = {main: null, stc: null, minichat: null};
   tray?.destroy();
   tray = null;
   emit = null;
@@ -359,6 +391,10 @@ function pushTokenToConnector(auth) {
   } else {
     authHooks.setToken('', 0, '');
   }
+  try {
+    const res = authHooks.onAuthChanged?.();
+    if (res && typeof res.catch === 'function') res.catch(() => {});
+  } catch {}
 }
 
 function decodeJwtPayload(jwt) {
@@ -628,6 +664,21 @@ function hasConnectorAuth() {
   return Boolean(authHooks?.isAuthenticated?.());
 }
 
+function connectorAuthStatus() {
+  const saved = cachedAuth || loadSavedAuth();
+  const authorized = hasConnectorAuth() || Boolean(process.env.GEMINI_ACCESS_TOKEN);
+  const email = String(cachedAuth?.email || saved?.email || '').trim();
+  return {authorized, email};
+}
+
+function connectorAuthFields() {
+  const status = connectorAuthStatus();
+  return {
+    tasksAuthorized: status.authorized,
+    tasksAccountEmail: status.email,
+  };
+}
+
 function initConnectorAuth(hooks) {
   authHooks = hooks;
   hooks?.onTokenRequest?.(() => {
@@ -666,4 +717,6 @@ module.exports = {
   refreshConnectorToken,
   clearConnectorAuth,
   hasConnectorAuth,
+  connectorAuthStatus,
+  connectorAuthFields,
 };
