@@ -607,6 +607,47 @@
     "fix": "...($E.allow_folder_search !== void 0 ? {allow_folder_search: $E.allow_folder_search} : {}), ...($E.command_sandbox !== void 0 ? {command_sandbox: $E.command_sandbox} : {}), ...($E.restrict_file_tools !== void 0 ? {restrict_file_tools: $E.restrict_file_tools} : {}), ...($E.browser_tools !== void 0 ? {browser_tools: $E.browser_tools} : {}), ...($E.browser_script_tools !== void 0 ? {browser_script_tools: $E.browser_script_tools} : {}), ...($E.use_antigravity_mcp !== void 0 ? {use_antigravity_mcp: $E.use_antigravity_mcp} : {})"
   },
   {
+    "id": "linux-connector-default-env-prod",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {
+      "kind": "function_declaration",
+      "pattern": "function $FN($$$ARGS) { return $E !== null ? $E : $T === \"prod\" ? \"prod\" : \"preprod\" }"
+    },
+    "fix": "function $FN($$$ARGS) { return $E !== null ? $E : \"prod\" }"
+  },
+  {
+    "id": "linux-connector-ipc-notify-on-connect",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {
+      "pattern": "let $I = $OF || $SI > 0;",
+      "inside": {
+        "kind": "function_declaration",
+        "has": {"pattern": "\"Connected to connector pipe.\"", "stopBy": "end"},
+        "stopBy": "end"
+      }
+    },
+    "fix": "let $I = !0;"
+  },
+  {
+    "id": "linux-connector-shutdown-kill-unconnected",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {
+      "pattern": "$QW(), $CE = null, $TE = !1, $OF = !1, $OO = !1, $PN = \"\"",
+      "inside": {
+        "kind": "function_declaration",
+        "has": {"pattern": "{cmd: \"BYE\"}", "stopBy": "end"},
+        "stopBy": "end"
+      }
+    },
+    "fix": "$QW(!$TE), $CE = null, $TE = !1, $OF = !1, $OO = !1, $PN = \"\""
+  },
+  {
     "id": "linux-native-addon-argolib",
     "language": "JavaScript",
     "files": ["src/main.js"],

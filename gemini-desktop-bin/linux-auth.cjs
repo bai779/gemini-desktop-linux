@@ -591,8 +591,8 @@ function scheduleRetryRefresh() {
   }
   const active = findAccount(activeUserAlias);
   if (!active || !active.refreshToken) return;
-  const delay = Math.min(300_000, 15_000 * (2 ** Math.min(retryAttempt, 4)));
-  retryAttempt = Math.min(retryAttempt + 1, 5);
+  const delay = Math.min(300_000, 3_000 * (2 ** Math.min(retryAttempt, 6)));
+  retryAttempt = Math.min(retryAttempt + 1, 7);
   const scheduledAlias = active.userAlias;
   retryRefreshTimer = setTimeout(() => {
     retryRefreshTimer = null;

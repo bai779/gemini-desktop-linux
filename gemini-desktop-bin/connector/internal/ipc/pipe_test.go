@@ -376,3 +376,108 @@ func TestWatchParent(t *testing.T) {
 		t.Fatal("WatchParent did not detect killed process")
 	}
 }
+
+func TestServeCancelClosesActiveConn(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "cancel.sock")
+	srv, err := Listen(sock, Hooks{})
+	if err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+	defer srv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	srvDone := make(chan error, 1)
+	go func() { srvDone <- srv.Serve(ctx) }()
+
+	conn, err := net.Dial("unix", sock)
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	defer conn.Close()
+
+	// Ensure server accepted the connection by sending HELLO and reading REPLY.
+	if _, err := conn.Write([]byte(`{"id":"1","cmd":"HELLO"}` + "\n")); err != nil {
+		t.Fatalf("write HELLO: %v", err)
+	}
+	r := bufio.NewReader(conn)
+	if _, err := r.ReadBytes('\n'); err != nil {
+		t.Fatalf("read HELLO reply: %v", err)
+	}
+
+	cancel()
+
+	select {
+	case err := <-srvDone:
+		if err != nil {
+			t.Fatalf("Serve error: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Serve did not exit promptly after context cancellation while client connected")
+	}
+
+	eofCh := make(chan error, 1)
+	go func() {
+		_, err := r.ReadByte()
+		eofCh <- err
+	}()
+	select {
+	case err := <-eofCh:
+		if err == nil {
+			t.Fatal("expected EOF on client conn after server cancellation")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("client conn did not close promptly after server cancellation")
+	}
+}
+
+func TestCloseDoesNotUnlinkReplacedSocket(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "replace.sock")
+
+	srv1, err := Listen(sock, Hooks{})
+	if err != nil {
+		t.Fatalf("Listen srv1: %v", err)
+	}
+	defer srv1.Close()
+
+	srv2, err := Listen(sock, Hooks{})
+	if err != nil {
+		t.Fatalf("Listen srv2: %v", err)
+	}
+	defer srv2.Close()
+
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	defer cancel2()
+	go func() { _ = srv2.Serve(ctx2) }()
+
+	// Closing srv1 must not remove srv2's socket file.
+	if err := srv1.Close(); err != nil {
+		t.Fatalf("srv1.Close: %v", err)
+	}
+	if _, err := os.Lstat(sock); err != nil {
+		t.Fatalf("srv2 socket missing after srv1.Close: %v", err)
+	}
+
+	conn, err := net.Dial("unix", sock)
+	if err != nil {
+		t.Fatalf("Dial srv2 after srv1.Close: %v", err)
+	}
+	defer conn.Close()
+	if _, err := conn.Write([]byte(`{"id":"1","cmd":"HELLO"}` + "\n")); err != nil {
+		t.Fatalf("write HELLO to srv2: %v", err)
+	}
+	r := bufio.NewReader(conn)
+	line, err := r.ReadBytes('\n')
+	if err != nil {
+		t.Fatalf("read HELLO reply from srv2: %v", err)
+	}
+	var rep Reply
+	if err := json.Unmarshal(line, &rep); err != nil || !rep.OK {
+		t.Fatalf("unexpected HELLO reply from srv2: %q err=%v", string(line), err)
+	}
+
+	cancel2()
+	_ = srv2.Close()
+	if _, err := os.Lstat(sock); !os.IsNotExist(err) {
+		t.Fatalf("expected srv2.Close to remove its own socket, stat err=%v", err)
+	}
+}

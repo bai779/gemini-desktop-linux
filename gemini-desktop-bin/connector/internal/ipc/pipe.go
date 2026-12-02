@@ -141,6 +141,7 @@ func isWindowsNamedPipe(s string) bool {
 // Server serves NDJSON commands and push events over a Unix domain socket.
 type Server struct {
 	sockPath string
+	sockInfo os.FileInfo
 	hooks    Hooks
 	ln       net.Listener
 	log      *log.Logger
@@ -176,17 +177,22 @@ func Listen(rawPipe string, hooks Hooks) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("ipc: listen unix %q: %w", sockPath, err)
 	}
+	if ul, ok := ln.(*net.UnixListener); ok {
+		ul.SetUnlinkOnClose(false)
+	}
 	if err := os.Chmod(sockPath, 0o600); err != nil {
 		_ = ln.Close()
 		_ = os.Remove(sockPath)
 		return nil, fmt.Errorf("ipc: chmod 0600 %q: %w", sockPath, err)
 	}
+	sockInfo, _ := os.Lstat(sockPath)
 	logger := hooks.Logger
 	if logger == nil {
 		logger = log.Default()
 	}
 	return &Server{
 		sockPath: sockPath,
+		sockInfo: sockInfo,
 		hooks:    hooks,
 		ln:       ln,
 		log:      logger,
@@ -206,7 +212,7 @@ func (s *Server) Serve(ctx context.Context) error {
 
 	go func() {
 		<-ctx.Done()
-		_ = s.ln.Close()
+		_ = s.Close()
 	}()
 	go s.pushLoop(ctx)
 
@@ -229,7 +235,7 @@ func (s *Server) Serve(ctx context.Context) error {
 	}
 }
 
-// Close shuts down the UDS listener, active connection, and removes the socket file.
+// Close shuts down the UDS listener, active connection, and removes the socket file if still owned.
 func (s *Server) Close() error {
 	var err error
 	s.once.Do(func() {
@@ -241,7 +247,11 @@ func (s *Server) Close() error {
 			s.conn = nil
 		}
 		s.wmu.Unlock()
-		_ = os.Remove(s.sockPath)
+		if s.sockInfo == nil {
+			_ = os.Remove(s.sockPath)
+		} else if curInfo, serr := os.Lstat(s.sockPath); serr == nil && os.SameFile(s.sockInfo, curInfo) {
+			_ = os.Remove(s.sockPath)
+		}
 	})
 	return err
 }
@@ -299,6 +309,13 @@ func (s *Server) pushLoop(ctx context.Context) {
 
 func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 	s.wmu.Lock()
+	select {
+	case <-s.done:
+		s.wmu.Unlock()
+		_ = conn.Close()
+		return
+	default:
+	}
 	if s.conn != nil {
 		_ = s.conn.Close()
 	}
