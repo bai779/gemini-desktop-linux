@@ -8,3 +8,4 @@ linux-desktop/native/gemini_native.node
 packaging/arch/dist/
 packaging/arch/pkg/
 packaging/arch/src/
+/dist/

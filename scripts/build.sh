@@ -1,0 +1,809 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+SRC_DIR="${REPO_ROOT}/gemini-desktop-bin"
+PKGBUILD_PATH="${SRC_DIR}/PKGBUILD"
+CACHE_DIR="${REPO_ROOT}/.tmp/cache"
+DIST_DIR="${REPO_ROOT}/dist"
+
+ELECTRON_VERSION="${ELECTRON_VERSION:-44.11.2}"
+TYPE2_RUNTIME_URL="${APPIMAGE_RUNTIME_URL:-https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64}"
+
+require_cmd() {
+  local cmd
+  for cmd in "$@"; do
+    if ! command -v "$cmd" >/dev/null 2>&1; then
+      echo "Error: required command '$cmd' not found in PATH." >&2
+      exit 1
+    fi
+  done
+}
+
+load_pkgbuild_meta() {
+  local meta
+  meta="$(
+    CARCH=x86_64
+    # shellcheck disable=SC1090
+    source "$PKGBUILD_PATH"
+    crx_spec="${source[0]}"
+    printf 'PKGNAME=%q\n' "$pkgname"
+    printf 'PKGVER=%q\n' "$pkgver"
+    printf 'PKGREL=%q\n' "$pkgrel"
+    printf 'PKGDESC=%q\n' "$pkgdesc"
+    printf 'PKGURL=%q\n' "$url"
+    printf 'CRX_FILE=%q\n' "${crx_spec%%::*}"
+    printf 'CRX_URL=%q\n' "${crx_spec#*::}"
+    printf 'CRX_SHA256=%q\n' "${sha256sums[0]}"
+  )"
+  eval "$meta"
+}
+
+sha256_file() {
+  sha256sum "$1" | awk '{print $1}'
+}
+
+ensure_crx() {
+  local srcdest="${CACHE_DIR}/srcdest"
+  local target="${srcdest}/${CRX_FILE}"
+  mkdir -p "$srcdest"
+
+  if [[ -s "$target" ]] && [[ "$(sha256_file "$target")" == "$CRX_SHA256" ]]; then
+    return 0
+  fi
+  rm -f "$target"
+
+  local candidate resolved
+  for candidate in \
+    "${REPO_ROOT}/.tmp/aur-publish/srcdest/${CRX_FILE}" \
+    "${REPO_ROOT}/.tmp/pkg-dev/srcdest/${CRX_FILE}" \
+    "${SRC_DIR}/${CRX_FILE}"; do
+    if [[ -e "$candidate" ]]; then
+      resolved="$(readlink -f "$candidate" 2>/dev/null || printf '%s' "$candidate")"
+      if [[ -s "$resolved" ]] && [[ "$(sha256_file "$resolved")" == "$CRX_SHA256" ]]; then
+        ln -sf "$resolved" "$target"
+        echo "Reusing cached ${CRX_FILE} from ${resolved}"
+        return 0
+      fi
+    fi
+  done
+
+  require_cmd curl
+  echo "Downloading ${CRX_FILE}..."
+  curl -fL --retry 3 -o "${target}.part" "$CRX_URL"
+  local actual
+  actual="$(sha256_file "${target}.part")"
+  if [[ "$actual" != "$CRX_SHA256" ]]; then
+    rm -f "${target}.part"
+    echo "Error: SHA-256 mismatch for ${CRX_FILE} (expected ${CRX_SHA256}, got ${actual})." >&2
+    exit 1
+  fi
+  mv "${target}.part" "$target"
+}
+
+ensure_unpacked_asar() {
+  ensure_crx
+  local unpacked="${CACHE_DIR}/unpacked-${PKGVER}"
+  local stamp="${unpacked}/.sha256"
+  if [[ -f "$stamp" ]] && [[ "$(cat "$stamp")" == "$CRX_SHA256" ]] && [[ -f "${unpacked}/app/src/main.js" ]]; then
+    return 0
+  fi
+
+  require_cmd 7z asar
+  local crx_path="${CACHE_DIR}/srcdest/${CRX_FILE}"
+  local work="${CACHE_DIR}/unpack-work-${PKGVER}"
+  rm -rf "$work" "$unpacked"
+  mkdir -p "$work/installer" "$work/payload" "$unpacked"
+
+  echo "Extracting upstream app.asar (${PKGVER})..."
+  7z x -y "$crx_path" "-o${work}/installer" \
+    "GeminiSetup-teamfood-${PKGVER}_uncompressed.exe" >/dev/null
+  7z x -y "${work}/installer/GeminiSetup-teamfood-${PKGVER}_uncompressed.exe" "-o${work}/payload" \
+    "app-${PKGVER}/resources/*" "app-${PKGVER}/GEMINI_BUILD_INFO.txt" >/dev/null
+  asar extract "${work}/payload/app-${PKGVER}/resources/app.asar" "${unpacked}/app"
+  if [[ -f "${work}/payload/app-${PKGVER}/GEMINI_BUILD_INFO.txt" ]]; then
+    cp "${work}/payload/app-${PKGVER}/GEMINI_BUILD_INFO.txt" "${unpacked}/GEMINI_BUILD_INFO.txt"
+  fi
+  rm -rf "$work"
+  printf '%s\n' "$CRX_SHA256" > "$stamp"
+}
+
+stage_app() {
+  local dest_dir="$1"
+  local profile="$2" # debug | release
+  require_cmd node ast-grep cargo go
+
+  ensure_unpacked_asar
+  local unpacked="${CACHE_DIR}/unpacked-${PKGVER}"
+  local app_dir="${dest_dir}/app"
+  rm -rf "$app_dir"
+  mkdir -p "$dest_dir"
+  cp -a "${unpacked}/app" "$app_dir"
+  rm -f "${app_dir}/src/gemini_native.node" "${app_dir}/assets/icon.ico"
+
+  GEMINI_PKGVER="${PKGVER}" node "${SRC_DIR}/prepare.cjs" "$app_dir" "${SRC_DIR}/linux-patches.json"
+  install -Dm644 "${SRC_DIR}/linux.cjs" "${app_dir}/src/linux.cjs"
+
+  local cargo_target="${CACHE_DIR}/cargo-target"
+  local go_cache="${CACHE_DIR}/go-cache"
+  mkdir -p "$cargo_target" "$go_cache"
+
+  local cargo_args=(build --locked --manifest-path "${SRC_DIR}/Cargo.toml" --target-dir "$cargo_target")
+  local native_profile_dir="debug"
+  local go_ldflags=()
+  if [[ "$profile" == "release" ]]; then
+    cargo_args+=(--release)
+    native_profile_dir="release"
+    go_ldflags+=(-ldflags=-s\ -w)
+  fi
+
+  echo "Building Rust N-API module (${profile})..."
+  cargo "${cargo_args[@]}"
+  install -Dm755 "${cargo_target}/${native_profile_dir}/libgemini_native.so" "${app_dir}/src/gemini_native.node"
+
+  echo "Building Go connector (${profile})..."
+  (
+    cd "${SRC_DIR}/connector"
+    CGO_ENABLED=0 GOPROXY=off GOCACHE="$go_cache" \
+      go build -trimpath "${go_ldflags[@]}" -o "${app_dir}/gemini-connector" ./cmd/gemini-connector
+  )
+
+  node --check "${app_dir}/src/main.js"
+  node --check "${app_dir}/src/linux.cjs"
+}
+
+ensure_electron() {
+  local elec_cache="${CACHE_DIR}/electron"
+  local elec_zip="${elec_cache}/electron-v${ELECTRON_VERSION}-linux-x64.zip"
+  local sha_file="${elec_cache}/electron-v${ELECTRON_VERSION}-SHASUMS256.txt"
+  local base_url="https://github.com/electron/electron/releases/download/v${ELECTRON_VERSION}"
+  mkdir -p "$elec_cache"
+
+  if [[ ! -s "$sha_file" ]]; then
+    require_cmd curl
+    echo "Downloading Electron v${ELECTRON_VERSION} SHASUMS256.txt..."
+    curl -fsSL --retry 3 -o "${sha_file}.part" "${base_url}/SHASUMS256.txt"
+    mv "${sha_file}.part" "$sha_file"
+  fi
+
+  local expected
+  expected="$(awk -v f="electron-v${ELECTRON_VERSION}-linux-x64.zip" '$2 == f || $2 == "*" f {print $1; exit}' "$sha_file")"
+  if [[ -z "$expected" ]]; then
+    echo "Error: SHA-256 for electron-v${ELECTRON_VERSION}-linux-x64.zip not found in ${sha_file}." >&2
+    exit 1
+  fi
+
+  if [[ -s "$elec_zip" ]] && [[ "$(sha256_file "$elec_zip")" != "$expected" ]]; then
+    echo "Cached Electron zip SHA-256 mismatch; re-downloading..." >&2
+    rm -f "$elec_zip"
+  fi
+
+  if [[ ! -s "$elec_zip" ]]; then
+    require_cmd curl
+    echo "Downloading electron-v${ELECTRON_VERSION}-linux-x64.zip..."
+    curl -fL --retry 3 -o "${elec_zip}.part" "${base_url}/electron-v${ELECTRON_VERSION}-linux-x64.zip"
+    local actual
+    actual="$(sha256_file "${elec_zip}.part")"
+    if [[ "$actual" != "$expected" ]]; then
+      rm -f "${elec_zip}.part"
+      echo "Error: Electron zip SHA-256 mismatch (expected ${expected}, got ${actual})." >&2
+      exit 1
+    fi
+    mv "${elec_zip}.part" "$elec_zip"
+  fi
+}
+
+unpack_electron_into() {
+  local target_dir="$1"
+  require_cmd unzip
+  ensure_electron
+  rm -rf "$target_dir"
+  mkdir -p "$target_dir"
+  unzip -q "${CACHE_DIR}/electron/electron-v${ELECTRON_VERSION}-linux-x64.zip" -d "$target_dir"
+  chmod 755 "${target_dir}/electron"
+  if [[ -f "${target_dir}/chrome_crashpad_handler" ]]; then
+    chmod 755 "${target_dir}/chrome_crashpad_handler"
+  fi
+  if [[ -f "${target_dir}/chrome-sandbox" ]]; then
+    chmod 755 "${target_dir}/chrome-sandbox"
+  fi
+}
+
+ensure_appimage_runtime() {
+  local rt_cache="${CACHE_DIR}/appimage"
+  local rt_bin="${rt_cache}/runtime-x86_64"
+  mkdir -p "$rt_cache"
+
+  if [[ ! -s "$rt_bin" ]] && [[ -s "${REPO_ROOT}/.tmp/appimage-cache/runtime-x86_64" ]]; then
+    cp "${REPO_ROOT}/.tmp/appimage-cache/runtime-x86_64" "$rt_bin"
+  fi
+
+  if [[ ! -s "$rt_bin" ]]; then
+    require_cmd curl
+    echo "Downloading AppImage type2-runtime..."
+    curl -fsSL --retry 3 -o "${rt_bin}.part" "$TYPE2_RUNTIME_URL"
+    mv "${rt_bin}.part" "$rt_bin"
+  fi
+  chmod +x "$rt_bin"
+  if ! head -c 4 "$rt_bin" | grep -q $'\x7fELF'; then
+    rm -f "$rt_bin"
+    echo "Error: ${rt_bin} is not a valid ELF binary." >&2
+    exit 1
+  fi
+}
+
+write_bundled_launcher() {
+  local dest_path="$1"
+  local mode="$2" # system | appdir
+
+  if [[ "$mode" == "appdir" ]]; then
+    cat > "$dest_path" <<'EOF'
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+
+SELF="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")"
+APPDIR="${APPDIR:-$(dirname "$SELF")}"
+ELECTRON_BIN="${GEMINI_ELECTRON:-${APPDIR}/usr/lib/electron/electron}"
+APP_DIR="${APPDIR}/usr/lib/gemini-desktop"
+EOF
+  else
+    cat > "$dest_path" <<'EOF'
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+
+ELECTRON_BIN="${GEMINI_ELECTRON:-/opt/gemini-desktop/electron/electron}"
+APP_DIR="/opt/gemini-desktop/app"
+EOF
+  fi
+
+  cat >> "$dest_path" <<'EOF'
+
+flags_file="${XDG_CONFIG_HOME:-$HOME/.config}/gemini-desktop-flags.conf"
+flags=()
+if [[ -r "$flags_file" ]]; then
+  while IFS= read -r flag || [[ -n "$flag" ]]; do
+    if [[ "$flag" =~ ^[[:space:]]*$ || "$flag" =~ ^[[:space:]]*\# ]]; then
+      continue
+    fi
+    flags+=("$flag")
+  done < "$flags_file"
+fi
+
+needs_no_sandbox() {
+  if [[ "${GEMINI_NO_SANDBOX:-0}" == "1" ]]; then
+    return 0
+  fi
+  if [[ "${GEMINI_ENABLE_SANDBOX:-0}" == "1" ]]; then
+    return 1
+  fi
+  local arg
+  for arg in "${flags[@]}" "$@"; do
+    if [[ "$arg" == "--no-sandbox" ]]; then
+      return 1
+    fi
+  done
+  local sandbox_bin
+  sandbox_bin="$(dirname "$ELECTRON_BIN")/chrome-sandbox"
+  if [[ -u "$sandbox_bin" && "$(stat -c '%u' "$sandbox_bin" 2>/dev/null || echo 1)" == "0" ]]; then
+    return 1
+  fi
+  if [[ -r /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]] && \
+     [[ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null)" == "1" ]]; then
+    return 0
+  fi
+  if [[ -r /proc/sys/kernel/unprivileged_userns_clone ]] && \
+     [[ "$(cat /proc/sys/kernel/unprivileged_userns_clone 2>/dev/null)" == "0" ]]; then
+    return 0
+  fi
+  if [[ -r /proc/sys/user/max_user_namespaces ]] && \
+     [[ "$(cat /proc/sys/user/max_user_namespaces 2>/dev/null)" == "0" ]]; then
+    return 0
+  fi
+  if command -v unshare >/dev/null 2>&1; then
+    if ! unshare -Ur true 2>/dev/null; then
+      return 0
+    fi
+  fi
+  return 1
+}
+
+sandbox_args=()
+if needs_no_sandbox "$@"; then
+  sandbox_args+=(--no-sandbox)
+fi
+
+export ELECTRON_FORCE_IS_PACKAGED=true
+exec "$ELECTRON_BIN" "$APP_DIR" "${sandbox_args[@]}" "${flags[@]}" "$@"
+EOF
+  chmod 755 "$dest_path"
+}
+
+RELEASE_STAGED=0
+stage_release_once() {
+  if [[ "$RELEASE_STAGED" -eq 1 ]]; then
+    return 0
+  fi
+  local stage_dir="${REPO_ROOT}/.tmp/build/stage"
+  local elec_dir="${stage_dir}/electron"
+
+  echo "Running Go connector tests..."
+  (
+    cd "${SRC_DIR}/connector"
+    CGO_ENABLED=0 GOPROXY=off GOCACHE="${CACHE_DIR}/go-cache" go test ./...
+  )
+
+  stage_app "$stage_dir" release
+  unpack_electron_into "$elec_dir"
+
+  echo "Verifying native addon under bundled Electron v${ELECTRON_VERSION}..."
+  ELECTRON_RUN_AS_NODE=1 "${elec_dir}/electron" -e '
+const addon = require(process.argv[1]);
+const ping = addon.ping();
+if (ping !== "gemini-native-linux") {
+  throw new Error("Unexpected gemini_native.node ping: " + ping);
+}
+console.log("N-API check OK:", ping, "electron=" + process.versions.electron);
+' "${stage_dir}/app/src/gemini_native.node"
+
+  RELEASE_STAGED=1
+}
+
+cmd_test() {
+  require_cmd node cargo go
+  mkdir -p "${CACHE_DIR}/cargo-target" "${CACHE_DIR}/go-cache"
+  echo "Checking JS syntax..."
+  node --check "${SRC_DIR}/prepare.cjs"
+  node --check "${SRC_DIR}/linux.cjs"
+  echo "Running Go connector tests..."
+  (
+    cd "${SRC_DIR}/connector"
+    CGO_ENABLED=0 GOPROXY=off GOCACHE="${CACHE_DIR}/go-cache" go test ./...
+  )
+  echo "Checking Rust crate..."
+  cargo check --locked --manifest-path "${SRC_DIR}/Cargo.toml" --target-dir "${CACHE_DIR}/cargo-target"
+  echo "All tests passed."
+}
+
+cmd_dev() {
+  local electron_bin="${GEMINI_ELECTRON:-/usr/bin/electron44}"
+  require_cmd "$electron_bin"
+
+  local dev_dir="${REPO_ROOT}/.tmp/dev"
+  stage_app "$dev_dir" debug
+
+  if [[ "${DEV_PREPARE_ONLY:-0}" == "1" ]]; then
+    ELECTRON_RUN_AS_NODE=1 "$electron_bin" -e '
+const addon = require(process.argv[1]);
+const ping = addon.ping();
+if (ping !== "gemini-native-linux") {
+  throw new Error("Unexpected gemini_native.node ping: " + ping);
+}
+console.log("Dev N-API check OK:", ping, "electron=" + process.versions.electron);
+' "${dev_dir}/app/src/gemini_native.node"
+    return 0
+  fi
+
+  local flags_file="${XDG_CONFIG_HOME:-$HOME/.config}/gemini-desktop-flags.conf"
+  local flags=()
+  if [[ -r "$flags_file" ]]; then
+    while IFS= read -r flag || [[ -n "$flag" ]]; do
+      if [[ "$flag" =~ ^[[:space:]]*$ || "$flag" =~ ^[[:space:]]*\# ]]; then
+        continue
+      fi
+      flags+=("$flag")
+    done < "$flags_file"
+  fi
+
+  if [[ "${DEV_ISOLATED:-0}" == "1" ]]; then
+    export XDG_CONFIG_HOME="${dev_dir}/home/config"
+    export XDG_DATA_HOME="${dev_dir}/home/data"
+    export XDG_STATE_HOME="${dev_dir}/home/state"
+    mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME"
+    echo "Using isolated XDG directories under ${dev_dir}/home"
+  fi
+
+  local debug_port="${DEV_DEBUG_PORT:-9224}"
+  local dev_flags=(--enable-logging)
+  if [[ "$debug_port" != "0" ]]; then
+    dev_flags+=("--remote-debugging-port=${debug_port}")
+  fi
+  if [[ -n "${DEV_INSPECT_PORT:-}" ]]; then
+    dev_flags+=("--inspect=${DEV_INSPECT_PORT}")
+  fi
+
+  local extra_args=()
+  if [[ -n "${DEV_ARGS:-}" ]]; then
+    read -r -a extra_args <<< "$DEV_ARGS"
+  fi
+
+  export ELECTRON_FORCE_IS_PACKAGED=true
+  export ELECTRON_ENABLE_LOGGING=1
+  export ELECTRON_ENABLE_STACK_DUMPING=1
+
+  echo "Launching Electron dev window: ${electron_bin}"
+  echo "  App dir   : ${dev_dir}/app"
+  if [[ "$debug_port" != "0" ]]; then
+    echo "  CDP port  : ${debug_port}"
+  fi
+  if [[ -n "${DEV_INSPECT_PORT:-}" ]]; then
+    echo "  Inspect   : ${DEV_INSPECT_PORT}"
+  fi
+
+  exec "$electron_bin" "${dev_dir}/app" "${dev_flags[@]}" "${flags[@]}" "${extra_args[@]}" "$@"
+}
+
+cmd_arch() {
+  require_cmd makepkg node tar
+  ensure_crx
+  mkdir -p "$DIST_DIR"
+
+  local arch_dir="${REPO_ROOT}/.tmp/build/arch"
+  local build_dir="${arch_dir}/build"
+  rm -rf "$arch_dir"
+  mkdir -p "$build_dir"
+
+  if [[ "${FROM_TAG:-0}" == "1" ]]; then
+    (
+      cd "$SRC_DIR"
+      SRCDEST="${CACHE_DIR}/srcdest" \
+      BUILDDIR="$build_dir" \
+      PKGDEST="$DIST_DIR" \
+      makepkg -f --clean --noconfirm
+    )
+  else
+    local work_dir="${arch_dir}/work"
+    local local_src="${work_dir}/local-src"
+    mkdir -p "$work_dir" "$local_src"
+
+    tar -C "$REPO_ROOT" \
+      --exclude='gemini-desktop-bin/pkg' \
+      --exclude='gemini-desktop-bin/src' \
+      --exclude='gemini-desktop-bin/target' \
+      --exclude='gemini-desktop-bin/cargo-home' \
+      --exclude='gemini-desktop-bin/go-cache' \
+      --exclude='gemini-desktop-bin/*.crx3' \
+      --exclude='gemini-desktop-bin/*.tar.gz' \
+      --exclude='gemini-desktop-bin/*.pkg.tar.*' \
+      -cf - README.md gemini-desktop-bin | tar -C "$local_src" -xf -
+
+    node -e '
+const fs = require("node:fs");
+const [srcPkgbuild, dstPkgbuild, localSrc] = process.argv.slice(1);
+let text = fs.readFileSync(srcPkgbuild, "utf8");
+text = text.replace(/\n\s*"\$\{pkgname\}::git\+[^\n]+"/, "");
+text = text.replace(/\n\s*'\''SKIP'\''\)/, ")");
+text = text.replace(
+  /prepare\(\)\s*\{/,
+  `prepare() {\n  rm -rf "\${srcdir}/\${pkgname}"\n  mkdir -p "\${srcdir}/\${pkgname}"\n  cp -a ${JSON.stringify(localSrc)}/. "\${srcdir}/\${pkgname}/"`
+);
+fs.writeFileSync(dstPkgbuild, text, "utf8");
+' "$PKGBUILD_PATH" "${work_dir}/PKGBUILD" "$local_src"
+
+    (
+      cd "$work_dir"
+      SRCDEST="${CACHE_DIR}/srcdest" \
+      BUILDDIR="$build_dir" \
+      PKGDEST="$DIST_DIR" \
+      makepkg -f --clean --noconfirm
+    )
+  fi
+
+  local pkg_file="${DIST_DIR}/${PKGNAME}-${PKGVER}-${PKGREL}-x86_64.pkg.tar.zst"
+  if [[ ! -f "$pkg_file" ]]; then
+    echo "Error: expected Arch package not found at ${pkg_file}." >&2
+    exit 1
+  fi
+
+  if command -v namcap >/dev/null 2>&1; then
+    echo "Running namcap on ${pkg_file}..."
+    local namcap_out
+    namcap_out="$(namcap "$PKGBUILD_PATH" "$pkg_file" 2>&1 || true)"
+    if [[ -n "$namcap_out" ]]; then
+      printf '%s\n' "$namcap_out"
+    fi
+    if printf '%s\n' "$namcap_out" | grep -qE '^[^ ]+( \([^)]+\))? E:'; then
+      echo "Error: namcap reported errors." >&2
+      exit 1
+    fi
+  fi
+
+  echo "Built Arch package: ${pkg_file}"
+}
+
+cmd_deb() {
+  require_cmd dpkg-deb
+  stage_release_once
+  mkdir -p "$DIST_DIR"
+
+  local stage_dir="${REPO_ROOT}/.tmp/build/stage"
+  local deb_dir="${REPO_ROOT}/.tmp/build/deb"
+  local root_dir="${deb_dir}/root"
+  rm -rf "$deb_dir"
+  mkdir -p \
+    "${root_dir}/DEBIAN" \
+    "${root_dir}/opt/gemini-desktop" \
+    "${root_dir}/usr/bin" \
+    "${root_dir}/usr/share/applications" \
+    "${root_dir}/usr/share/icons/hicolor/256x256/apps" \
+    "${root_dir}/usr/share/doc/${PKGNAME}"
+
+  cp -a "${stage_dir}/electron" "${root_dir}/opt/gemini-desktop/electron"
+  cp -a "${stage_dir}/app" "${root_dir}/opt/gemini-desktop/app"
+  if [[ -f "${root_dir}/opt/gemini-desktop/electron/chrome-sandbox" ]]; then
+    chmod 4755 "${root_dir}/opt/gemini-desktop/electron/chrome-sandbox"
+  fi
+
+  write_bundled_launcher "${root_dir}/usr/bin/gemini-desktop" system
+  install -Dm644 "${SRC_DIR}/com.google.Gemini.desktop" "${root_dir}/usr/share/applications/com.google.Gemini.desktop"
+  install -Dm644 "${stage_dir}/app/assets/icon.png" "${root_dir}/usr/share/icons/hicolor/256x256/apps/gemini-desktop.png"
+  install -Dm644 "${REPO_ROOT}/README.md" "${root_dir}/usr/share/doc/${PKGNAME}/README.md"
+  install -Dm644 "${SRC_DIR}/LICENSE" "${root_dir}/usr/share/doc/${PKGNAME}/LICENSE"
+  install -Dm644 "${SRC_DIR}/UPSTREAM-NOTICE" "${root_dir}/usr/share/doc/${PKGNAME}/UPSTREAM-NOTICE"
+
+  local installed_size
+  installed_size="$(du -sk "${root_dir}/opt" "${root_dir}/usr" | awk '{s+=$1} END {print s}')"
+
+  cat > "${root_dir}/DEBIAN/control" <<EOF
+Package: ${PKGNAME}
+Version: ${PKGVER}-${PKGREL}
+Section: net
+Priority: optional
+Architecture: amd64
+Maintainer: xxnuo <alexcheery5@gmail.com>
+Homepage: ${PKGURL}
+Installed-Size: ${installed_size}
+Depends: libatspi2.0-0t64 | libatspi2.0-0, libglib2.0-0t64 | libglib2.0-0, libgtk-3-0t64 | libgtk-3-0, libnss3, libasound2t64 | libasound2, libxss1, libxtst6, libgbm1, libdrm2, libnotify4, libsecret-1-0, xdg-utils, hicolor-icon-theme
+Recommends: bubblewrap, xdg-desktop-portal, pipewire
+Provides: gemini-desktop
+Conflicts: gemini-desktop, gemini-desktop-bin
+Description: ${PKGDESC}
+EOF
+
+  cat > "${root_dir}/DEBIAN/postinst" <<'EOF'
+#!/bin/sh
+set -e
+if [ -f /opt/gemini-desktop/electron/chrome-sandbox ]; then
+  chown root:root /opt/gemini-desktop/electron/chrome-sandbox || true
+  chmod 4755 /opt/gemini-desktop/electron/chrome-sandbox || true
+fi
+if command -v update-desktop-database >/dev/null 2>&1; then
+  update-desktop-database -q /usr/share/applications || true
+fi
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+  gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
+fi
+EOF
+  chmod 755 "${root_dir}/DEBIAN/postinst"
+
+  cat > "${root_dir}/DEBIAN/postrm" <<'EOF'
+#!/bin/sh
+set -e
+if command -v update-desktop-database >/dev/null 2>&1; then
+  update-desktop-database -q /usr/share/applications || true
+fi
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+  gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
+fi
+EOF
+  chmod 755 "${root_dir}/DEBIAN/postrm"
+
+  local out_deb="${DIST_DIR}/${PKGNAME}_${PKGVER}-${PKGREL}_amd64.deb"
+  rm -f "$out_deb"
+  dpkg-deb --root-owner-group -Zxz --build "$root_dir" "$out_deb"
+  echo "Built Debian package: ${out_deb}"
+}
+
+cmd_rpm() {
+  require_cmd rpmbuild
+  stage_release_once
+  mkdir -p "$DIST_DIR"
+
+  local stage_dir="${REPO_ROOT}/.tmp/build/stage"
+  local rpm_top="${REPO_ROOT}/.tmp/build/rpm"
+  local payload="${rpm_top}/SOURCES/payload"
+  rm -rf "$rpm_top"
+  mkdir -p \
+    "${rpm_top}/BUILD" \
+    "${rpm_top}/BUILDROOT" \
+    "${rpm_top}/RPMS" \
+    "${rpm_top}/SOURCES" \
+    "${rpm_top}/SPECS" \
+    "${rpm_top}/SRPMS" \
+    "${payload}/opt/gemini-desktop" \
+    "${payload}/usr/bin" \
+    "${payload}/usr/share/applications" \
+    "${payload}/usr/share/icons/hicolor/256x256/apps" \
+    "${payload}/usr/share/doc/${PKGNAME}" \
+    "${payload}/usr/share/licenses/${PKGNAME}"
+
+  cp -a "${stage_dir}/electron" "${payload}/opt/gemini-desktop/electron"
+  cp -a "${stage_dir}/app" "${payload}/opt/gemini-desktop/app"
+  write_bundled_launcher "${payload}/usr/bin/gemini-desktop" system
+  install -Dm644 "${SRC_DIR}/com.google.Gemini.desktop" "${payload}/usr/share/applications/com.google.Gemini.desktop"
+  install -Dm644 "${stage_dir}/app/assets/icon.png" "${payload}/usr/share/icons/hicolor/256x256/apps/gemini-desktop.png"
+  install -Dm644 "${REPO_ROOT}/README.md" "${payload}/usr/share/doc/${PKGNAME}/README.md"
+  install -Dm644 "${SRC_DIR}/LICENSE" "${payload}/usr/share/licenses/${PKGNAME}/LICENSE"
+  install -Dm644 "${SRC_DIR}/UPSTREAM-NOTICE" "${payload}/usr/share/licenses/${PKGNAME}/UPSTREAM-NOTICE"
+
+  local files_list="${rpm_top}/SOURCES/files.list"
+  : > "$files_list"
+  while IFS= read -r d; do
+    case "$d" in
+      /opt/gemini-desktop|/opt/gemini-desktop/*|/usr/share/doc/"${PKGNAME}"|/usr/share/licenses/"${PKGNAME}")
+        printf '%%dir "%s"\n' "$d" >> "$files_list"
+        ;;
+    esac
+  done < <(find "$payload" -type d | sed "s|^${payload}||")
+
+  while IFS= read -r f; do
+    if [[ "$f" == "/opt/gemini-desktop/electron/chrome-sandbox" ]]; then
+      printf '%%attr(4755, root, root) "%s"\n' "$f" >> "$files_list"
+    else
+      printf '"%s"\n' "$f" >> "$files_list"
+    fi
+  done < <(find "$payload" \( -type f -o -type l \) | sed "s|^${payload}||")
+
+  local spec_path="${rpm_top}/SPECS/${PKGNAME}.spec"
+  cat > "$spec_path" <<EOF
+%global debug_package %{nil}
+%global _build_id_links none
+%global __strip /bin/true
+%global _binary_payload w6.xzdio
+
+Name:           ${PKGNAME}
+Version:        ${PKGVER}
+Release:        ${PKGREL}
+Summary:        ${PKGDESC}
+License:        Proprietary and MIT
+URL:            ${PKGURL}
+ExclusiveArch:  x86_64
+AutoReqProv:    no
+
+Requires:       at-spi2-core
+Requires:       glib2
+Requires:       gtk3
+Requires:       nss
+Requires:       alsa-lib
+Requires:       libXScrnSaver
+Requires:       libXtst
+Requires:       mesa-libgbm
+Requires:       libdrm
+Requires:       libnotify
+Requires:       libsecret
+Requires:       xdg-utils
+Requires:       hicolor-icon-theme
+Recommends:     bubblewrap
+Recommends:     xdg-desktop-portal
+Recommends:     pipewire
+Provides:       gemini-desktop
+Conflicts:      gemini-desktop
+Conflicts:      gemini-desktop-bin
+
+%description
+${PKGDESC}
+
+%install
+mkdir -p %{buildroot}
+cp -a %{_sourcedir}/payload/. %{buildroot}/
+
+%post
+if command -v update-desktop-database >/dev/null 2>&1; then
+  update-desktop-database -q /usr/share/applications || :
+fi
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+  gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || :
+fi
+
+%postun
+if command -v update-desktop-database >/dev/null 2>&1; then
+  update-desktop-database -q /usr/share/applications || :
+fi
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+  gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || :
+fi
+
+%files -f %{_sourcedir}/files.list
+%defattr(-,root,root,-)
+EOF
+
+  rpmbuild -bb --nodeps --define "_topdir ${rpm_top}" --target x86_64 "$spec_path"
+
+  local built_rpm="${rpm_top}/RPMS/x86_64/${PKGNAME}-${PKGVER}-${PKGREL}.x86_64.rpm"
+  local out_rpm="${DIST_DIR}/${PKGNAME}-${PKGVER}-${PKGREL}.x86_64.rpm"
+  cp -f "$built_rpm" "$out_rpm"
+  echo "Built RPM package: ${out_rpm}"
+}
+
+cmd_appimage() {
+  require_cmd mksquashfs
+  stage_release_once
+  ensure_appimage_runtime
+  mkdir -p "$DIST_DIR"
+
+  local stage_dir="${REPO_ROOT}/.tmp/build/stage"
+  local work_dir="${REPO_ROOT}/.tmp/build/appimage"
+  local appdir="${work_dir}/AppDir"
+  rm -rf "$work_dir"
+  mkdir -p \
+    "${appdir}/usr/lib" \
+    "${appdir}/usr/share/applications" \
+    "${appdir}/usr/share/icons/hicolor/256x256/apps" \
+    "${appdir}/usr/share/doc/${PKGNAME}" \
+    "${appdir}/usr/share/licenses/${PKGNAME}"
+
+  cp -a "${stage_dir}/electron" "${appdir}/usr/lib/electron"
+  cp -a "${stage_dir}/app" "${appdir}/usr/lib/gemini-desktop"
+  if [[ -f "${appdir}/usr/lib/electron/chrome-sandbox" ]]; then
+    chmod 755 "${appdir}/usr/lib/electron/chrome-sandbox"
+  fi
+
+  write_bundled_launcher "${appdir}/AppRun" appdir
+
+  sed -e 's|^Exec=gemini-desktop|Exec=AppRun|g' \
+    "${SRC_DIR}/com.google.Gemini.desktop" > "${appdir}/com.google.Gemini.desktop"
+  chmod 644 "${appdir}/com.google.Gemini.desktop"
+  cp "${appdir}/com.google.Gemini.desktop" "${appdir}/usr/share/applications/com.google.Gemini.desktop"
+
+  install -Dm644 "${stage_dir}/app/assets/icon.png" "${appdir}/gemini-desktop.png"
+  ln -sf gemini-desktop.png "${appdir}/.DirIcon"
+  install -Dm644 "${stage_dir}/app/assets/icon.png" "${appdir}/usr/share/icons/hicolor/256x256/apps/gemini-desktop.png"
+  install -Dm644 "${REPO_ROOT}/README.md" "${appdir}/usr/share/doc/${PKGNAME}/README.md"
+  install -Dm644 "${SRC_DIR}/LICENSE" "${appdir}/usr/share/licenses/${PKGNAME}/LICENSE"
+  install -Dm644 "${SRC_DIR}/UPSTREAM-NOTICE" "${appdir}/usr/share/licenses/${PKGNAME}/UPSTREAM-NOTICE"
+
+  local squashfs="${work_dir}/appdir.squashfs"
+  local out_appimage="${DIST_DIR}/Gemini-Desktop-${PKGVER}-${PKGREL}-x86_64.AppImage"
+  echo "Packing AppImage..."
+  mksquashfs "$appdir" "$squashfs" -root-owned -noappend -b 262144 -comp zstd -Xcompression-level 15 -no-progress >/dev/null
+  cat "${CACHE_DIR}/appimage/runtime-x86_64" "$squashfs" > "$out_appimage"
+  chmod 755 "$out_appimage"
+  echo "Built AppImage: ${out_appimage}"
+}
+
+main() {
+  if [[ $# -eq 0 ]]; then
+    echo "Usage: $0 {test|dev|arch|deb|rpm|appimage|all} ..." >&2
+    exit 1
+  fi
+
+  load_pkgbuild_meta
+
+  case "$1" in
+    dev)
+      shift
+      cmd_dev "$@"
+      ;;
+    test)
+      shift
+      cmd_test "$@"
+      ;;
+    all)
+      cmd_arch
+      cmd_deb
+      cmd_rpm
+      cmd_appimage
+      ;;
+    *)
+      local target
+      for target in "$@"; do
+        case "$target" in
+          arch) cmd_arch ;;
+          deb) cmd_deb ;;
+          rpm) cmd_rpm ;;
+          appimage) cmd_appimage ;;
+          test) cmd_test ;;
+          *)
+            echo "Error: unknown target '${target}'. Expected one of: test, dev, arch, deb, rpm, appimage, all." >&2
+            exit 1
+            ;;
+        esac
+      done
+      ;;
+  esac
+}
+
+main "$@"
