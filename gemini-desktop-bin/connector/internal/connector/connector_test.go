@@ -2,16 +2,26 @@ package connector
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"image"
+	"image/color"
+	"image/png"
+	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"gemini-connector/internal/ipc"
 	"gemini-connector/internal/proto"
@@ -319,6 +329,254 @@ func TestEndToEndAppUDSAndToolStream(t *testing.T) {
 	outStr, _ := toolResp.Response.AsMap()["output"].(string)
 	if outStr == "" {
 		t.Fatalf("expected non-empty ListDir output, got %#v", toolResp.Response.AsMap())
+	}
+
+	if rep := send(map[string]any{"id": "5", "cmd": "BYE"}); !rep.OK {
+		t.Fatalf("BYE failed: %#v", rep)
+	}
+	select {
+	case err := <-appDone:
+		if err != nil {
+			t.Fatalf("App.Run exited with error: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("App.Run did not exit on BYE")
+	}
+}
+
+func TestEndToEndToolAttachmentsStream(t *testing.T) {
+	stateDir := t.TempDir()
+	workDir := t.TempDir()
+	shotPath := filepath.Join(workDir, "shot.png")
+
+	var pngBuf bytes.Buffer
+	img := image.NewRGBA(image.Rect(0, 0, 8, 8))
+	img.Set(0, 0, color.RGBA{G: 200, A: 255})
+	if err := png.Encode(&pngBuf, img); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(shotPath, pngBuf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Local MCP Streamable HTTP server returning an ImageContent block.
+	sdkSrv := mcp.NewServer(&mcp.Implementation{Name: "e2e-mcp", Version: "1.0"}, nil)
+	type emptyArgs struct{}
+	mcp.AddTool(sdkSrv, &mcp.Tool{
+		Name:        "snap",
+		Description: "Return PNG",
+	}, func(ctx context.Context, req *mcp.CallToolRequest, _ emptyArgs) (*mcp.CallToolResult, any, error) {
+		return &mcp.CallToolResult{
+			Content: []mcp.Content{
+				&mcp.TextContent{Text: "mcp-shot"},
+				&mcp.ImageContent{Data: pngBuf.Bytes(), MIMEType: "image/png"},
+			},
+		}, nil, nil
+	})
+	mcpSrv := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
+		return sdkSrv
+	}, nil))
+	t.Cleanup(mcpSrv.Close)
+
+	mcpCfgPath := filepath.Join(t.TempDir(), "mcp_config.json")
+	mcpCfgRaw, _ := json.Marshal(map[string]any{
+		"mcpServers": map[string]any{
+			"demo": map[string]any{
+				"serverUrl": mcpSrv.URL,
+			},
+		},
+	})
+	if err := os.WriteFile(mcpCfgPath, mcpCfgRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Mock Scotty upload endpoint returning deterministic blob IDs.
+	var blobSeq atomic.Int32
+	scottySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/upload/" {
+			if r.Header.Get("Push-ID") != "feeds/mcudyrk2a4khkz" || r.Header.Get("X-Tenant-Id") != "bard-storage" {
+				http.Error(w, "bad scotty headers", http.StatusBadRequest)
+				return
+			}
+			_, _ = io.ReadAll(r.Body)
+			w.Header().Set("X-Goog-Upload-Status", "final")
+			_, _ = fmt.Fprintf(w, "e2e-blob-%d", blobSeq.Add(1))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(scottySrv.Close)
+
+	var mu sync.Mutex
+	var gotResponses []*proto.FunctionResponse
+
+	p := new(http.Protocols)
+	p.SetUnencryptedHTTP2(true)
+	h2cSrv := &http.Server{
+		Protocols: p,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case rpc.MethodRegister:
+				frame, err := rpc.ReadFrame(r.Body)
+				if err != nil {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				var req proto.RegisterDeviceRequest
+				_ = proto.Unmarshal(frame, &req)
+				rb, _ := proto.Marshal(&proto.RegisterDeviceResponse{FCMToken: req.FCMToken})
+				w.Header().Set("Content-Type", "application/grpc")
+				w.Header().Set("Trailer", "Grpc-Status")
+				w.WriteHeader(http.StatusOK)
+				_ = rpc.WriteFrame(w, rb)
+				w.Header().Set("Grpc-Status", "0")
+			case rpc.MethodExecuteRemote:
+				f1, err := rpc.ReadFrame(r.Body)
+				if err != nil {
+					return
+				}
+				var cReq proto.ExecuteRemoteToolsRequest
+				_ = proto.Unmarshal(f1, &cReq)
+
+				w.Header().Set("Content-Type", "application/grpc")
+				w.Header().Set("Trailer", "Grpc-Status")
+				w.WriteHeader(http.StatusOK)
+
+				ack, _ := proto.Marshal(&proto.ExecuteRemoteToolsResponse{
+					ConnectAck: &proto.RemoteToolConnectResponse{Connected: true, SessionID: "s-att"},
+				})
+				_ = rpc.WriteFrame(w, ack)
+
+				vfArgs, _ := proto.StructFromMap(map[string]any{"AbsolutePath": shotPath})
+				mcpArgs, _ := proto.StructFromMap(map[string]any{"ServerName": "demo", "ToolName": "snap"})
+				call, _ := proto.Marshal(&proto.ExecuteRemoteToolsResponse{
+					ConversationID: "chat-att",
+					ToolCall: &proto.ClientFunctionCallArgs{
+						FunctionCalls: []*proto.FunctionCall{
+							{Name: "view_file", ID: "call-vf", Args: vfArgs},
+							{Name: "execute_mcp", ID: "call-mcp", Args: mcpArgs},
+						},
+					},
+				})
+				_ = rpc.WriteFrame(w, call)
+				if fl, ok := w.(http.Flusher); ok {
+					fl.Flush()
+				}
+
+				f2, err := rpc.ReadFrame(r.Body)
+				if err == nil {
+					var resReq proto.ExecuteRemoteToolsRequest
+					if proto.Unmarshal(f2, &resReq) == nil && resReq.ToolResult != nil {
+						mu.Lock()
+						gotResponses = append(gotResponses, resReq.ToolResult.FunctionResponses...)
+						mu.Unlock()
+					}
+				}
+				done, _ := proto.Marshal(&proto.ExecuteRemoteToolsResponse{
+					SessionComplete: &proto.RemoteToolSessionComplete{},
+				})
+				_ = rpc.WriteFrame(w, done)
+				w.Header().Set("Grpc-Status", "0")
+			}
+		}),
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = h2cSrv.Serve(ln) }()
+	t.Cleanup(func() { _ = h2cSrv.Close() })
+
+	sockPath := filepath.Join(t.TempDir(), "conn.sock")
+	app, err := NewApp(Options{
+		SessionPipe:    sockPath,
+		ServerOverride: ln.Addr().String(),
+		Insecure:       true,
+		StateDir:       stateDir,
+		McpConfigPath:  mcpCfgPath,
+		NetworkPolicy:  proto.NetworkAccessAsk,
+	})
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	app.registrar.debounce = 50 * time.Millisecond
+	app.attachments.SetUploadURLForTest(scottySrv.URL + "/upload/")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	appDone := make(chan error, 1)
+	go func() { appDone <- app.Run(ctx) }()
+
+	conn, err := net.Dial("unix", sockPath)
+	if err != nil {
+		t.Fatalf("dial unix: %v", err)
+	}
+	defer conn.Close()
+	r := bufio.NewReader(conn)
+	send := func(m any) ipc.Reply {
+		b, _ := json.Marshal(m)
+		_, _ = conn.Write(append(b, '\n'))
+		for {
+			line, err := r.ReadBytes('\n')
+			if err != nil {
+				t.Fatalf("read line: %v", err)
+			}
+			var probe map[string]any
+			_ = json.Unmarshal(line, &probe)
+			if probe["cmd"] == "REPLY" {
+				var rep ipc.Reply
+				_ = json.Unmarshal(line, &rep)
+				return rep
+			}
+		}
+	}
+
+	if rep := send(map[string]any{"id": "1", "cmd": "HELLO", "device_id": "dev-att"}); !rep.OK {
+		t.Fatalf("HELLO failed: %#v", rep)
+	}
+	if rep := send(map[string]any{
+		"id":            "2",
+		"cmd":           "TOKEN",
+		"access_token":  "tok-att",
+		"expires_at_ms": time.Now().Add(time.Hour).UnixMilli(),
+		"account_key":   "acct-att",
+	}); !rep.OK {
+		t.Fatalf("TOKEN failed: %#v", rep)
+	}
+	if rep := send(map[string]any{"id": "3", "cmd": "ATTACH_FOLDER", "chat": "chat-att", "path": workDir}); !rep.OK {
+		t.Fatalf("ATTACH_FOLDER failed: %#v", rep)
+	}
+	if rep := send(map[string]any{"id": "4", "cmd": "SET_SESSIONS", "keys": []string{"chat-att"}}); !rep.OK {
+		t.Fatalf("SET_SESSIONS failed: %#v", rep)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := len(gotResponses)
+		mu.Unlock()
+		if n >= 2 {
+			break
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(gotResponses) != 2 {
+		t.Fatalf("expected 2 FunctionResponses, got %d", len(gotResponses))
+	}
+	for i, fr := range gotResponses {
+		if len(fr.Attachments) != 1 {
+			t.Fatalf("response[%d] (%s) expected 1 attachment, got %d (resp=%#v)", i, fr.Name, len(fr.Attachments), fr.Response.AsMap())
+		}
+		att := fr.Attachments[0]
+		if att.Blob == nil || att.Blob.BlobID == "" ||
+			att.Blob.FileType != proto.FileTypeImage ||
+			att.Blob.MimeType != "image/png" ||
+			att.Blob.FileSource != proto.FileSourceToolGenerated {
+			t.Fatalf("response[%d] (%s) unexpected attachment: %#v", i, fr.Name, att)
+		}
 	}
 
 	if rep := send(map[string]any{"id": "5", "cmd": "BYE"}); !rep.OK {

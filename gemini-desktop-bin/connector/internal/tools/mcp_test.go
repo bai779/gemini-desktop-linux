@@ -2,10 +2,15 @@ package tools
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/color"
+	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -17,7 +22,13 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"gemini-connector/internal/proto"
 )
+
+const testMcpProtocolVersion = "2025-11-25"
 
 // TestHelperMockMcpServer acts as a zero-dependency stdio JSON-RPC 2.0 MCP server subprocess.
 func TestHelperMockMcpServer(t *testing.T) {
@@ -68,6 +79,10 @@ func TestHelperMockMcpServer(t *testing.T) {
 
 		switch req.Method {
 		case "initialize":
+			protoVer, _ := req.Params["protocolVersion"].(string)
+			if protoVer == "" {
+				protoVer = testMcpProtocolVersion
+			}
 			// Emit a benign notification before response to verify reader ignores notifications.
 			writeResp(map[string]any{
 				"jsonrpc": "2.0",
@@ -78,7 +93,7 @@ func TestHelperMockMcpServer(t *testing.T) {
 				"jsonrpc": "2.0",
 				"id":      json.RawMessage(req.ID),
 				"result": map[string]any{
-					"protocolVersion": mcpProtocolVersion,
+					"protocolVersion": protoVer,
 					"capabilities":    map[string]any{"tools": map[string]any{}},
 					"serverInfo":      map[string]any{"name": "mock-mcp", "version": "1.0"},
 				},
@@ -181,6 +196,50 @@ func TestHelperMockMcpServer(t *testing.T) {
 				})
 			case "crash_tool":
 				os.Exit(2)
+			case "image_tool":
+				var buf bytes.Buffer
+				img := image.NewRGBA(image.Rect(0, 0, 4, 4))
+				img.Set(0, 0, color.RGBA{R: 255, A: 255})
+				_ = png.Encode(&buf, img)
+				writeResp(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      json.RawMessage(req.ID),
+					"result": map[string]any{
+						"content": []map[string]any{
+							{"type": "text", "text": "screenshot captured"},
+							{"type": "image", "data": base64.StdEncoding.EncodeToString(buf.Bytes()), "mimeType": "image/png"},
+						},
+					},
+				})
+			case "audio_tool":
+				wav := []byte("RIFF\x24\x00\x00\x00WAVEfmt ")
+				writeResp(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      json.RawMessage(req.ID),
+					"result": map[string]any{
+						"content": []map[string]any{
+							{"type": "audio", "data": base64.StdEncoding.EncodeToString(wav), "mimeType": "audio/wav"},
+						},
+					},
+				})
+			case "resource_tool":
+				pdf := []byte("%PDF-1.4\n%mock\n")
+				writeResp(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      json.RawMessage(req.ID),
+					"result": map[string]any{
+						"content": []map[string]any{
+							{
+								"type": "resource",
+								"resource": map[string]any{
+									"uri":      "file:///tmp/report.pdf",
+									"mimeType": "application/pdf",
+									"blob":     base64.StdEncoding.EncodeToString(pdf),
+								},
+							},
+						},
+					},
+				})
 			default:
 				writeResp(map[string]any{
 					"jsonrpc": "2.0",
@@ -463,6 +522,8 @@ func TestMcpHTTPTransportJSONAndSSE(t *testing.T) {
 	var initializedSeen atomic.Bool
 	var deleteSeen atomic.Bool
 	var sseCount atomic.Int32
+	var jsonProto atomic.Value
+	var sseProto atomic.Value
 
 	jsonSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer secret-token-42" {
@@ -477,6 +538,7 @@ func TestMcpHTTPTransportJSONAndSSE(t *testing.T) {
 			return
 		}
 		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", "POST, DELETE")
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
@@ -490,26 +552,34 @@ func TestMcpHTTPTransportJSONAndSSE(t *testing.T) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		w.Header().Set("Mcp-Session-Id", "sess-json-1")
 		switch req.Method {
 		case "initialize":
+			pv, _ := req.Params["protocolVersion"].(string)
+			if pv == "" {
+				pv = testMcpProtocolVersion
+			}
+			jsonProto.Store(pv)
+			w.Header().Set("Mcp-Session-Id", "sess-json-1")
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"jsonrpc": "2.0",
 				"id":      json.RawMessage(req.ID),
 				"result": map[string]any{
-					"protocolVersion": mcpProtocolVersion,
+					"protocolVersion": pv,
 					"capabilities":    map[string]any{"tools": map[string]any{}},
+					"serverInfo":      map[string]any{"name": "json-mock", "version": "1.0"},
 				},
 			})
 		case "notifications/initialized":
 			initializedSeen.Store(true)
 			w.WriteHeader(http.StatusAccepted)
 		case "tools/list":
-			if r.Header.Get("Mcp-Session-Id") != "sess-json-1" || r.Header.Get("MCP-Protocol-Version") != mcpProtocolVersion {
+			wantPV, _ := jsonProto.Load().(string)
+			if r.Header.Get("Mcp-Session-Id") != "sess-json-1" || r.Header.Get("MCP-Protocol-Version") != wantPV {
 				http.Error(w, "missing session or protocol header", http.StatusBadRequest)
 				return
 			}
+			w.Header().Set("Mcp-Session-Id", "sess-json-1")
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"jsonrpc": "2.0",
@@ -526,6 +596,7 @@ func TestMcpHTTPTransportJSONAndSSE(t *testing.T) {
 			})
 		case "tools/call":
 			args, _ := req.Params["arguments"].(map[string]any)
+			w.Header().Set("Mcp-Session-Id", "sess-json-1")
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"jsonrpc": "2.0",
@@ -536,6 +607,13 @@ func TestMcpHTTPTransportJSONAndSSE(t *testing.T) {
 					},
 				},
 			})
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      json.RawMessage(req.ID),
+				"error":   map[string]any{"code": -32601, "message": "method not found"},
+			})
 		}
 	}))
 	defer jsonSrv.Close()
@@ -543,6 +621,11 @@ func TestMcpHTTPTransportJSONAndSSE(t *testing.T) {
 	sseSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodDelete {
 			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", "POST, DELETE")
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
 		body, _ := io.ReadAll(r.Body)
@@ -558,18 +641,38 @@ func TestMcpHTTPTransportJSONAndSSE(t *testing.T) {
 		}
 		sseCount.Add(1)
 		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
-		w.Header().Set("Mcp-Session-Id", "sess-sse-1")
+		if req.Method == "initialize" || sseProto.Load() != nil {
+			w.Header().Set("Mcp-Session-Id", "sess-sse-1")
+		}
 		notif, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "method": "notifications/progress", "params": map[string]any{"progress": 1}})
 		var result any
+		var rpcErr any
 		switch req.Method {
 		case "initialize":
-			result = map[string]any{"protocolVersion": mcpProtocolVersion, "capabilities": map[string]any{}}
+			pv, _ := req.Params["protocolVersion"].(string)
+			if pv == "" {
+				pv = testMcpProtocolVersion
+			}
+			sseProto.Store(pv)
+			result = map[string]any{
+				"protocolVersion": pv,
+				"capabilities":    map[string]any{"tools": map[string]any{}},
+				"serverInfo":      map[string]any{"name": "sse-mock", "version": "1.0"},
+			}
 		case "tools/list":
-			result = map[string]any{"tools": []map[string]any{{"name": "sse_echo", "description": "SSE echo"}}}
+			result = map[string]any{"tools": []map[string]any{{"name": "sse_echo", "description": "SSE echo", "inputSchema": map[string]any{"type": "object"}}}}
 		case "tools/call":
 			result = map[string]any{"content": []map[string]any{{"type": "text", "text": "sse-ok"}}}
+		default:
+			rpcErr = map[string]any{"code": -32601, "message": "method not found"}
 		}
-		resp, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": json.RawMessage(req.ID), "result": result})
+		payload := map[string]any{"jsonrpc": "2.0", "id": json.RawMessage(req.ID)}
+		if rpcErr != nil {
+			payload["error"] = rpcErr
+		} else {
+			payload["result"] = result
+		}
+		resp, _ := json.Marshal(payload)
 		_, _ = fmt.Fprintf(w, ": comment\r\nevent: message\r\ndata: %s\r\n\r\ndata: %s\r\n\r\n", notif, resp)
 	}))
 	defer sseSrv.Close()
@@ -671,5 +774,111 @@ func TestMcpSetConfigPathSwitchesAndClosesOldClients(t *testing.T) {
 	srvsB := resB.Data["servers"].([]any)
 	if len(srvsB) != 1 || srvsB[0].(map[string]any)["name"] != "srv-b" {
 		t.Fatalf("expected srv-b after switch, got %#v", resB.Data)
+	}
+}
+
+func TestMcpMultimodalAttachmentsAndLegacySSE(t *testing.T) {
+	// 1. Legacy SSE server via official go-sdk mcp.NewServer + mcp.NewSSEHandler.
+	sdkSrv := mcp.NewServer(&mcp.Implementation{Name: "sdk-sse", Version: "1.0"}, nil)
+	type emptyArgs struct{}
+	mcp.AddTool(sdkSrv, &mcp.Tool{
+		Name:        "sdk_image",
+		Description: "Returns PNG image via SDK server",
+	}, func(ctx context.Context, req *mcp.CallToolRequest, _ emptyArgs) (*mcp.CallToolResult, any, error) {
+		var buf bytes.Buffer
+		img := image.NewRGBA(image.Rect(0, 0, 2, 2))
+		_ = png.Encode(&buf, img)
+		return &mcp.CallToolResult{
+			Content: []mcp.Content{
+				&mcp.TextContent{Text: "sdk png"},
+				&mcp.ImageContent{Data: buf.Bytes(), MIMEType: "image/png"},
+			},
+		}, nil, nil
+	})
+	sseHTTP := httptest.NewServer(mcp.NewSSEHandler(func(*http.Request) *mcp.Server {
+		return sdkSrv
+	}, nil))
+	t.Cleanup(sseHTTP.Close)
+
+	// 2. Mock Scotty upload server verifying Push-ID and X-Tenant-Id for attachments.
+	var uploadSeq atomic.Int32
+	scottySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/upload/":
+			if r.Header.Get("Push-ID") != defaultAttachmentUploadPushID {
+				http.Error(w, "bad Push-ID", http.StatusBadRequest)
+				return
+			}
+			if r.Header.Get("X-Tenant-Id") != attachmentUploadTenantID {
+				http.Error(w, "bad X-Tenant-Id", http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("X-Goog-Upload-Status", "active")
+			w.Header().Set("X-Goog-Upload-URL", "http://"+r.Host+"/session/att")
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodPut && r.URL.Path == "/session/att":
+			_, _ = io.ReadAll(r.Body)
+			seq := uploadSeq.Add(1)
+			w.Header().Set("X-Goog-Upload-Status", "final")
+			_, _ = fmt.Fprintf(w, "mcp-blob-%d", seq)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(scottySrv.Close)
+
+	toks := &fakeSkillTokenProvider{tokens: []string{"tok-mcp-att"}}
+	attMgr := NewAttachmentManager(toks, nil)
+	attMgr.uploadURL = scottySrv.URL + "/upload/"
+	attMgr.allowTestHosts = true
+
+	cfgPath := filepath.Join(t.TempDir(), "mcp_config.json")
+	writeMcpConfigFile(t, cfgPath, map[string]McpServerConfig{
+		"mock":    mockMcpServerEntry(t, "", "", nil, 10),
+		"sdk-sse": {Type: "sse", URL: sseHTTP.URL},
+	})
+
+	mgr := NewMcpManager(cfgPath, nil)
+	mgr.SetAttachments(attMgr)
+	t.Cleanup(mgr.CloseAll)
+	disp := NewDispatcher(Config{MCP: mgr, Attachments: attMgr})
+	ctx := context.Background()
+	ec := ExecContext{ChatID: "chat-mm"}
+
+	// ImageContent via stdio mock
+	imgRes := disp.Dispatch(ctx, ec, "execute_mcp", map[string]any{"ServerName": "mock", "ToolName": "image_tool"})
+	if len(imgRes.Attachments) != 1 {
+		t.Fatalf("expected 1 image attachment, got %#v (data=%#v)", imgRes.Attachments, imgRes.Data)
+	}
+	if imgRes.Attachments[0].BlobID != "mcp-blob-1" ||
+		imgRes.Attachments[0].FileType != proto.FileTypeImage ||
+		imgRes.Attachments[0].MimeType != "image/png" ||
+		imgRes.Attachments[0].FileSource != proto.FileSourceToolGenerated {
+		t.Fatalf("unexpected image attachment: %#v", imgRes.Attachments[0])
+	}
+
+	// AudioContent via stdio mock
+	audRes := disp.Dispatch(ctx, ec, "execute_mcp", map[string]any{"ServerName": "mock", "ToolName": "audio_tool"})
+	if len(audRes.Attachments) != 1 || audRes.Attachments[0].FileType != proto.FileTypeAudio || audRes.Attachments[0].MimeType != "audio/wav" {
+		t.Fatalf("unexpected audio attachment: %#v", audRes.Attachments)
+	}
+
+	// EmbeddedResource PDF via stdio mock
+	pdfRes := disp.Dispatch(ctx, ec, "execute_mcp", map[string]any{"ServerName": "mock", "ToolName": "resource_tool"})
+	if len(pdfRes.Attachments) != 1 || pdfRes.Attachments[0].FileType != proto.FileTypePDF || pdfRes.Attachments[0].Name != "report.pdf" {
+		t.Fatalf("unexpected pdf attachment: %#v", pdfRes.Attachments)
+	}
+
+	// Legacy SSE + ImageContent via SDK server
+	sseRes := disp.Dispatch(ctx, ec, "execute_mcp", map[string]any{"ServerName": "sdk-sse", "ToolName": "sdk_image"})
+	if len(sseRes.Attachments) != 1 || sseRes.Attachments[0].FileType != proto.FileTypeImage || !strings.Contains(fmt.Sprint(sseRes.Data["output"]), "sdk png") {
+		t.Fatalf("unexpected sdk-sse result: data=%#v atts=%#v", sseRes.Data, sseRes.Attachments)
+	}
+
+	// Offline fallback (no token provider) -> inline FileRawContents bytes
+	mgr.SetAttachments(nil)
+	offRes := disp.Dispatch(ctx, ec, "execute_mcp", map[string]any{"ServerName": "mock", "ToolName": "image_tool"})
+	if len(offRes.Attachments) != 1 || offRes.Attachments[0].BlobID != "" || len(offRes.Attachments[0].RawBytes) == 0 {
+		t.Fatalf("expected inline fallback RawBytes, got %#v", offRes.Attachments)
 	}
 }

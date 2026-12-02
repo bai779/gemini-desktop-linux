@@ -41,6 +41,7 @@ type Dispatcher struct {
 	MCP                 *McpManager
 	Browser             *BrowserManager
 	Skills              *SkillManager
+	Attachments         *AttachmentManager
 	EnableRemoteCommand bool
 	EnablePythonTool    bool
 	RunPythonTimeout    time.Duration
@@ -56,6 +57,7 @@ type Config struct {
 	MCP                 *McpManager
 	Browser             *BrowserManager
 	Skills              *SkillManager
+	Attachments         *AttachmentManager
 	EnableRemoteCommand bool
 	EnablePythonTool    bool
 	RunPythonTimeout    time.Duration
@@ -80,6 +82,7 @@ func NewDispatcher(cfg Config) *Dispatcher {
 		MCP:                 cfg.MCP,
 		Browser:             cfg.Browser,
 		Skills:              cfg.Skills,
+		Attachments:         cfg.Attachments,
 		EnableRemoteCommand: cfg.EnableRemoteCommand,
 		EnablePythonTool:    cfg.EnablePythonTool,
 		RunPythonTimeout:    cfg.RunPythonTimeout,
@@ -97,9 +100,9 @@ func (d *Dispatcher) Dispatch(ctx context.Context, execCtx ExecContext, toolName
 	case "ListDir":
 		return d.handleListDir(execCtx, args)
 	case "ViewFile":
-		return d.handleViewFile(execCtx, args)
+		return d.handleViewFile(ctx, execCtx, args)
 	case "WriteToFile":
-		return d.handleWriteToFile(execCtx, args)
+		return d.handleWriteToFile(ctx, execCtx, args)
 	case "ReplaceFileContent":
 		return d.handleReplaceFileContent(execCtx, args)
 	case "MultiReplaceFileContent":
@@ -265,7 +268,7 @@ func canonicalToolName(name string) string {
 	switch strings.ToLower(strings.TrimSpace(name)) {
 	case "listdir", "list_dir":
 		return "ListDir"
-	case "viewfile", "view_file":
+	case "viewfile", "view_file", "readfile", "read_file":
 		return "ViewFile"
 	case "writetofile", "write_to_file":
 		return "WriteToFile"
@@ -417,8 +420,8 @@ func (d *Dispatcher) handleListDir(execCtx ExecContext, args map[string]any) Too
 	return ToolResult{Data: map[string]any{"output": strings.Join(lines, "\n")}}
 }
 
-func (d *Dispatcher) handleViewFile(execCtx ExecContext, args map[string]any) ToolResult {
-	rawPath, ok := ArgString(args, "AbsolutePath", "absolute_path")
+func (d *Dispatcher) handleViewFile(ctx context.Context, execCtx ExecContext, args map[string]any) ToolResult {
+	rawPath, ok := ArgString(args, "AbsolutePath", "absolute_path", "Path", "path")
 	if !ok || strings.TrimSpace(rawPath) == "" {
 		return SoftError("Missing required argument: AbsolutePath")
 	}
@@ -432,13 +435,51 @@ func (d *Dispatcher) handleViewFile(execCtx ExecContext, args map[string]any) To
 			return d.verifyReadOnlyPath(execCtx, realPath)
 		}
 	}
-	data, err := safeReadFile(target, verifyFn, maxViewFileBytes)
+	data, err := safeReadFile(target, verifyFn, maxAttachmentFileBytes)
 	if err != nil {
 		var tooLarge *fileTooLargeError
 		if errors.As(err, &tooLarge) {
 			return SoftError("File %s is too large to view (%d bytes; maximum is %d bytes). Use run_command (e.g. head, tail, or sed) to inspect specific sections.", target, tooLarge.size, tooLarge.limit)
 		}
 		return SoftError("Failed to open file %s: %v", target, err)
+	}
+
+	if mimeType, isMultimodal := DetectMultimodalMime(target, data); isMultimodal {
+		attMgr := d.Attachments
+		if attMgr == nil {
+			attMgr = &AttachmentManager{logger: d.Logger}
+		}
+		att, meta, attErr := attMgr.BuildAttachment(ctx, data, mimeType, filepath.Base(target), proto.FileSourceToolGenerated)
+		if attErr != nil {
+			return SoftError("Failed to upload the file to the server: %v", attErr)
+		}
+		resData := map[string]any{
+			"file_name":  att.Name,
+			"mime_type":  att.MimeType,
+			"size_bytes": len(data),
+		}
+		if att.BlobID != "" {
+			resData["blob_id"] = att.BlobID
+		}
+		if meta.Resized {
+			resData["resized"] = true
+			resData["original_width"] = meta.OriginalWidth
+			resData["original_height"] = meta.OriginalHeight
+			resData["width"] = meta.Width
+			resData["height"] = meta.Height
+			resData["note"] = fmt.Sprintf(
+				"The attached image is a downscaled copy: %dx%d (%d bytes). The original file is %dx%d (%d bytes), and is unchanged on disk.",
+				meta.Width, meta.Height, meta.FinalBytes, meta.OriginalWidth, meta.OriginalHeight, meta.OriginalBytes,
+			)
+		}
+		return ToolResult{
+			Data:        resData,
+			Attachments: []ToolAttachment{att},
+		}
+	}
+
+	if len(data) > maxViewFileBytes {
+		return SoftError("File %s is too large to view (%d bytes; maximum is %d bytes). Use run_command (e.g. head, tail, or sed) to inspect specific sections.", target, len(data), maxViewFileBytes)
 	}
 	if decoded, isUTF16 := decodeUTF16(data); isUTF16 {
 		data = decoded
@@ -491,7 +532,7 @@ func (d *Dispatcher) handleViewFile(execCtx ExecContext, args map[string]any) To
 	return ToolResult{Data: map[string]any{"content": out.String()}}
 }
 
-func (d *Dispatcher) handleWriteToFile(execCtx ExecContext, args map[string]any) ToolResult {
+func (d *Dispatcher) handleWriteToFile(ctx context.Context, execCtx ExecContext, args map[string]any) ToolResult {
 	rawPath, ok := ArgString(args, "TargetFile", "target_file")
 	if !ok || strings.TrimSpace(rawPath) == "" {
 		return SoftError("Missing required argument: TargetFile")
@@ -502,7 +543,20 @@ func (d *Dispatcher) handleWriteToFile(execCtx ExecContext, args map[string]any)
 	}
 
 	var data []byte
-	if b64, hasB64 := ArgString(args, "Base64Content", "base64_content"); hasB64 && b64 != "" {
+	if dlURI, hasDL := ArgString(args, "DownloadUri", "download_uri"); hasDL && strings.TrimSpace(dlURI) != "" {
+		attMgr := d.Attachments
+		if attMgr == nil {
+			attMgr = NewAttachmentManager(nil, d.Logger)
+		}
+		downloaded, dlErr := attMgr.DownloadChatAttachment(ctx, dlURI)
+		if dlErr != nil {
+			if strings.HasPrefix(dlErr.Error(), "Invalid DownloadUri:") {
+				return SoftError("%s", dlErr.Error())
+			}
+			return SoftError("[WriteFileTool] Failed to download file content: %v", dlErr)
+		}
+		data = downloaded
+	} else if b64, hasB64 := ArgString(args, "Base64Content", "base64_content"); hasB64 && b64 != "" {
 		decoded, decErr := base64.StdEncoding.DecodeString(b64)
 		if decErr != nil {
 			return SoftError("Invalid Base64Content: failed to decode Base64 data.")

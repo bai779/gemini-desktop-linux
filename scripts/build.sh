@@ -110,12 +110,33 @@ ensure_unpacked_asar() {
   printf '%s\n' "$CRX_SHA256" > "$stamp"
 }
 
+ensure_go_deps() {
+  require_cmd go sha256sum awk
+  local go_mod_cache="${CACHE_DIR}/go-mod"
+  local stamp="${go_mod_cache}/.connector-gomod.sha256"
+  local desired
+  desired="$(sha256sum "${SRC_DIR}/connector/go.mod" "${SRC_DIR}/connector/go.sum" | sha256sum | awk '{print $1}')"
+  mkdir -p "$go_mod_cache"
+  if [[ -f "$stamp" ]] && [[ "$(cat "$stamp")" == "$desired" ]]; then
+    if (cd "${SRC_DIR}/connector" && GOPROXY=off GOMODCACHE="$go_mod_cache" go list -m all >/dev/null 2>&1); then
+      return 0
+    fi
+  fi
+  echo "Downloading Go connector module dependencies..."
+  (
+    cd "${SRC_DIR}/connector"
+    GOMODCACHE="$go_mod_cache" go mod download
+  )
+  printf '%s\n' "$desired" > "$stamp"
+}
+
 stage_app() {
   local dest_dir="$1"
   local profile="$2" # debug | release
   require_cmd node ast-grep cargo go
 
   ensure_unpacked_asar
+  ensure_go_deps
   local unpacked="${CACHE_DIR}/unpacked-${PKGVER}"
   local app_dir="${dest_dir}/app"
   rm -rf "$app_dir"
@@ -147,7 +168,7 @@ stage_app() {
   echo "Building Go connector (${profile})..."
   (
     cd "${SRC_DIR}/connector"
-    CGO_ENABLED=0 GOPROXY=off GOCACHE="$go_cache" \
+    CGO_ENABLED=0 GOPROXY=off GOCACHE="$go_cache" GOMODCACHE="${CACHE_DIR}/go-mod" \
       go build -trimpath "${go_ldflags[@]}" -o "${app_dir}/gemini-connector" ./cmd/gemini-connector
   )
 
@@ -345,10 +366,11 @@ stage_release_once() {
   local stage_dir="${REPO_ROOT}/.tmp/build/stage"
   local elec_dir="${stage_dir}/electron"
 
+  ensure_go_deps
   echo "Running Go connector tests..."
   (
     cd "${SRC_DIR}/connector"
-    CGO_ENABLED=0 GOPROXY=off GOCACHE="${CACHE_DIR}/go-cache" go test ./...
+    CGO_ENABLED=0 GOPROXY=off GOCACHE="${CACHE_DIR}/go-cache" GOMODCACHE="${CACHE_DIR}/go-mod" go test ./...
   )
 
   stage_app "$stage_dir" release
@@ -374,10 +396,11 @@ cmd_test() {
   node --check "${SRC_DIR}/prepare.cjs"
   node --check "${SRC_DIR}/linux.cjs"
   node --check "${SRC_DIR}/linux-auth.cjs"
+  ensure_go_deps
   echo "Running Go connector tests..."
   (
     cd "${SRC_DIR}/connector"
-    CGO_ENABLED=0 GOPROXY=off GOCACHE="${CACHE_DIR}/go-cache" go test ./...
+    CGO_ENABLED=0 GOPROXY=off GOCACHE="${CACHE_DIR}/go-cache" GOMODCACHE="${CACHE_DIR}/go-mod" go test ./...
   )
   echo "Checking Rust crate..."
   cargo check --locked --manifest-path "${SRC_DIR}/Cargo.toml" --target-dir "${CACHE_DIR}/cargo-target"
@@ -505,6 +528,7 @@ cmd_arch() {
       --exclude='gemini-desktop-bin/target' \
       --exclude='gemini-desktop-bin/cargo-home' \
       --exclude='gemini-desktop-bin/go-cache' \
+      --exclude='gemini-desktop-bin/go-mod' \
       --exclude='gemini-desktop-bin/*.crx3' \
       --exclude='gemini-desktop-bin/*.tar.gz' \
       --exclude='gemini-desktop-bin/*.pkg.tar.*' \

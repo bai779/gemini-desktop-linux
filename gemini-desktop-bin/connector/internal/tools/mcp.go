@@ -1,38 +1,38 @@
 package tools
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
-	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode/utf8"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"gemini-connector/internal/proto"
 )
 
 const (
-	mcpProtocolVersion    = "2025-03-26"
 	defaultMcpListTimeout = 30 * time.Second
 	defaultMcpCallTimeout = 60 * time.Second
-	maxMcpMessageBytes    = 4 << 20
+	maxMcpMessageBytes    = 32 << 20
 	maxMcpStderrBytes     = 8 << 10
 	maxListMcpBytes       = 64 * 1024
 	maxMcpOutputBytes     = 256 * 1024
 	maxMcpListPages       = 20
-	mcpStopGrace          = 500 * time.Millisecond
+	mcpStopGrace          = 250 * time.Millisecond
 )
 
 // McpConfig mirrors the standard desktop/Antigravity MCP JSON structure.
@@ -40,8 +40,9 @@ type McpConfig struct {
 	Servers map[string]McpServerConfig `json:"mcpServers"`
 }
 
-// McpServerConfig describes a local stdio or remote Streamable HTTP MCP server.
+// McpServerConfig describes a local stdio or remote Streamable HTTP / SSE MCP server.
 type McpServerConfig struct {
+	Type           string            `json:"type,omitempty"`
 	Command        string            `json:"command,omitempty"`
 	Args           []string          `json:"args,omitempty"`
 	Env            map[string]string `json:"env,omitempty"`
@@ -102,18 +103,19 @@ type mcpClientEntry struct {
 	cfgSig string
 }
 
-// McpManager manages stdio JSON-RPC 2.0 MCP server connections cached per chat.
+// McpManager manages MCP server connections cached per chat via the official MCP Go SDK.
 type McpManager struct {
 	configPath string
 	log        *log.Logger
 
-	mu         sync.Mutex
-	hasLoaded  bool
-	lastExists bool
-	lastMod    time.Time
-	lastSize   int64
-	servers    map[string]McpServerConfig
-	clients    map[mcpClientKey]*mcpClientEntry
+	mu          sync.Mutex
+	attachments *AttachmentManager
+	hasLoaded   bool
+	lastExists  bool
+	lastMod     time.Time
+	lastSize    int64
+	servers     map[string]McpServerConfig
+	clients     map[mcpClientKey]*mcpClientEntry
 }
 
 // NewMcpManager creates an McpManager reading configPath (or DefaultMcpConfigPath when empty).
@@ -132,6 +134,26 @@ func NewMcpManager(configPath string, logger *log.Logger) *McpManager {
 		servers:    make(map[string]McpServerConfig),
 		clients:    make(map[mcpClientKey]*mcpClientEntry),
 	}
+}
+
+// SetAttachments configures the AttachmentManager used to upload multimodal MCP outputs.
+func (m *McpManager) SetAttachments(attachments *AttachmentManager) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.attachments = attachments
+	m.mu.Unlock()
+}
+
+func (m *McpManager) getAttachments() *AttachmentManager {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	att := m.attachments
+	m.mu.Unlock()
+	return att
 }
 
 // SetConfigPath switches the active MCP config file and closes all cached clients.
@@ -211,7 +233,7 @@ func (m *McpManager) reloadConfig() map[string]McpServerConfig {
 	}
 
 	var cfg McpConfig
-	if len(bytes.TrimSpace(raw)) > 0 {
+	if len(bytesTrimSpace(raw)) > 0 {
 		if err := json.Unmarshal(raw, &cfg); err != nil {
 			m.log.Printf("[McpTools] Failed to parse MCP config %s: %v", m.configPath, err)
 			m.hasLoaded = true
@@ -256,10 +278,11 @@ func (m *McpManager) reloadConfig() map[string]McpServerConfig {
 	return copyServerMap(m.servers)
 }
 
+func bytesTrimSpace(b []byte) string {
+	return strings.TrimSpace(string(b))
+}
+
 func closeMcpClientsAsync(clients []*mcpClient) {
-	if len(clients) == 0 {
-		return
-	}
 	for _, c := range clients {
 		if c != nil {
 			_ = c.Close()
@@ -305,7 +328,6 @@ func (m *McpManager) getOrStartClient(ctx context.Context, chatID, serverName st
 	}
 
 	m.mu.Lock()
-	// Another caller might have started one concurrently.
 	if prev, exists := m.clients[key]; exists && prev.client != nil && !prev.client.isClosed() && prev.cfgSig == sig {
 		existing := prev.client
 		m.mu.Unlock()
@@ -464,7 +486,6 @@ func enforceListMcpBudget(entries []map[string]any, maxBytes int) {
 	if payloadSize() <= maxBytes {
 		return
 	}
-	// First drop verbose inputSchema fields while keeping descriptions.
 	for _, srv := range entries {
 		toolsList, _ := srv["tools"].([]map[string]any)
 		for _, tm := range toolsList {
@@ -474,7 +495,6 @@ func enforceListMcpBudget(entries []map[string]any, maxBytes int) {
 	if payloadSize() <= maxBytes {
 		return
 	}
-	// Next strip tool descriptions and note omission on server description, matching macOS McpTools.swift.
 	const omittedNotice = " (Tool descriptions omitted to fit the output limit.)"
 	for _, srv := range entries {
 		toolsList, _ := srv["tools"].([]map[string]any)
@@ -494,7 +514,8 @@ func enforceListMcpBudget(entries []map[string]any, maxBytes int) {
 	}
 }
 
-// ExecuteTool implements upstream ExecuteMcpTool: returns {"server", "tool", "output"} or SoftError.
+// ExecuteTool implements upstream ExecuteMcpTool: returns {"server", "tool", "output"}
+// (plus any multimodal Attachments) or SoftError.
 func (m *McpManager) ExecuteTool(ctx context.Context, chatID, serverName, toolName string, args map[string]any, destructiveHint bool) ToolResult {
 	serversCfg := m.reloadConfig()
 	srv, ok := serversCfg[serverName]
@@ -512,7 +533,7 @@ func (m *McpManager) ExecuteTool(ctx context.Context, chatID, serverName, toolNa
 		return SoftError("Failed to start MCP server '%s': %v", serverName, err)
 	}
 
-	output, isErr, err := client.callTool(callCtx, toolName, args)
+	output, atts, isErr, err := client.callTool(callCtx, m.getAttachments(), serverName, toolName, args)
 	if err != nil {
 		m.evictClient(chatID, serverName, client)
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(callCtx.Err(), context.DeadlineExceeded) {
@@ -525,11 +546,14 @@ func (m *McpManager) ExecuteTool(ctx context.Context, chatID, serverName, toolNa
 		return SoftError("MCP tool '%s' on server '%s' returned error: %s", toolName, serverName, output)
 	}
 
-	return ToolResult{Data: map[string]any{
-		"server": serverName,
-		"tool":   toolName,
-		"output": truncateMcpOutput(output, maxMcpOutputBytes),
-	}}
+	return ToolResult{
+		Data: map[string]any{
+			"server": serverName,
+			"tool":   toolName,
+			"output": truncateMcpOutput(output, maxMcpOutputBytes),
+		},
+		Attachments: atts,
+	}
 }
 
 func mcpListTimeout(srv McpServerConfig) time.Duration {
@@ -567,25 +591,6 @@ type mcpToolDef struct {
 	DestructiveHint bool
 }
 
-type jsonRPCRequest struct {
-	JSONRPC string `json:"jsonrpc"`
-	ID      *int64 `json:"id,omitempty"`
-	Method  string `json:"method"`
-	Params  any    `json:"params,omitempty"`
-}
-
-type jsonRPCError struct {
-	Code    int    `json:"code"`
-	Message string `json:"message"`
-}
-
-type jsonRPCResponse struct {
-	JSONRPC string          `json:"jsonrpc"`
-	ID      json.RawMessage `json:"id"`
-	Result  json.RawMessage `json:"result"`
-	Error   *jsonRPCError   `json:"error"`
-}
-
 type ringStderr struct {
 	mu  sync.Mutex
 	buf []byte
@@ -616,91 +621,115 @@ func (r *ringStderr) Tail() string {
 	return strings.TrimSpace(string(r.buf))
 }
 
-type mcpTransport interface {
-	call(ctx context.Context, method string, params any, resultOut any) error
-	notify(ctx context.Context, method string, params any) error
-	isClosed() bool
-	Close() error
-}
-
-type mcpProtocolVersionSetter interface {
-	setProtocolVersion(version string)
-}
-
 type mcpClient struct {
-	name      string
-	transport mcpTransport
+	name     string
+	client   *mcp.Client
+	session  *mcp.ClientSession
+	pgid     int
+	stderr   *ringStderr
+	waitDone chan struct{}
+
+	mu     sync.Mutex
+	closed bool
+}
+
+func newSDKClient() *mcp.Client {
+	return mcp.NewClient(&mcp.Implementation{
+		Name:    "gemini-desktop-linux",
+		Version: "1.24.6",
+	}, nil)
+}
+
+func newMCPClientWrapper(name string, client *mcp.Client, session *mcp.ClientSession, pgid int, stderr *ringStderr) *mcpClient {
+	c := &mcpClient{
+		name:     name,
+		client:   client,
+		session:  session,
+		pgid:     pgid,
+		stderr:   stderr,
+		waitDone: make(chan struct{}),
+	}
+	go func() {
+		if session != nil {
+			_ = session.Wait()
+		}
+		c.mu.Lock()
+		c.closed = true
+		c.mu.Unlock()
+		close(c.waitDone)
+	}()
+	return c
 }
 
 func (c *mcpClient) isClosed() bool {
-	if c == nil || c.transport == nil {
+	if c == nil || c.session == nil {
 		return true
 	}
-	return c.transport.isClosed()
+	c.mu.Lock()
+	closed := c.closed
+	c.mu.Unlock()
+	if closed {
+		return true
+	}
+	select {
+	case <-c.waitDone:
+		return true
+	default:
+		return false
+	}
 }
 
 func (c *mcpClient) Close() error {
-	if c == nil || c.transport == nil {
+	if c == nil {
 		return nil
 	}
-	return c.transport.Close()
-}
+	c.mu.Lock()
+	if c.closed && c.session == nil {
+		c.mu.Unlock()
+		return nil
+	}
+	c.closed = true
+	sess := c.session
+	pgid := c.pgid
+	c.mu.Unlock()
 
-func (c *mcpClient) initialize(ctx context.Context) error {
-	params := map[string]any{
-		"protocolVersion": mcpProtocolVersion,
-		"capabilities":    map[string]any{},
-		"clientInfo": map[string]any{
-			"name":    "gemini-desktop-linux",
-			"version": "1.24.6",
-		},
+	var err error
+	if sess != nil {
+		err = sess.Close()
 	}
-	var res map[string]any
-	if err := c.transport.call(ctx, "initialize", params, &res); err != nil {
-		return fmt.Errorf("initialize: %w", err)
+	if pgid > 0 {
+		// Reap any child processes remaining in the server process group.
+		_ = syscall.Kill(-pgid, syscall.SIGKILL)
 	}
-	if setter, ok := c.transport.(mcpProtocolVersionSetter); ok {
-		ver := mcpProtocolVersion
-		if v, ok := res["protocolVersion"].(string); ok && strings.TrimSpace(v) != "" {
-			ver = strings.TrimSpace(v)
-		}
-		setter.setProtocolVersion(ver)
+	if c.waitDone != nil {
+		<-c.waitDone
 	}
-	if err := c.transport.notify(ctx, "notifications/initialized", map[string]any{}); err != nil {
-		return fmt.Errorf("notifications/initialized: %w", err)
-	}
-	return nil
+	return err
 }
 
 func (c *mcpClient) listTools(ctx context.Context) ([]mcpToolDef, error) {
+	if c.isClosed() {
+		return nil, errors.New("MCP client closed")
+	}
 	var all []mcpToolDef
 	cursor := ""
 	for page := 0; page < maxMcpListPages; page++ {
-		var params any
+		params := &mcp.ListToolsParams{}
 		if cursor != "" {
-			params = map[string]any{"cursor": cursor}
-		} else {
-			params = map[string]any{}
+			params.Cursor = cursor
 		}
-		var res struct {
-			Tools []struct {
-				Name        string         `json:"name"`
-				Description string         `json:"description"`
-				InputSchema map[string]any `json:"inputSchema"`
-				Annotations *struct {
-					DestructiveHint *bool `json:"destructiveHint"`
-				} `json:"annotations"`
-			} `json:"tools"`
-			NextCursor string `json:"nextCursor"`
-		}
-		if err := c.transport.call(ctx, "tools/list", params, &res); err != nil {
+		res, err := c.session.ListTools(ctx, params)
+		if err != nil {
 			return nil, err
 		}
 		for _, item := range res.Tools {
+			if item == nil {
+				continue
+			}
 			td := mcpToolDef{
 				Name:        item.Name,
 				Description: item.Description,
-				InputSchema: item.InputSchema,
+				InputSchema: normalizeInputSchema(item.InputSchema),
 			}
 			if item.Annotations != nil && item.Annotations.DestructiveHint != nil {
 				td.DestructiveHint = *item.Annotations.DestructiveHint
@@ -715,87 +744,173 @@ func (c *mcpClient) listTools(ctx context.Context) ([]mcpToolDef, error) {
 	return all, nil
 }
 
-func (c *mcpClient) callTool(ctx context.Context, toolName string, args map[string]any) (string, bool, error) {
+func normalizeInputSchema(raw any) map[string]any {
+	if raw == nil {
+		return nil
+	}
+	if m, ok := raw.(map[string]any); ok {
+		return m
+	}
+	b, err := json.Marshal(raw)
+	if err != nil {
+		return nil
+	}
+	var out map[string]any
+	if err := json.Unmarshal(b, &out); err != nil {
+		return nil
+	}
+	return out
+}
+
+func (c *mcpClient) callTool(ctx context.Context, attachments *AttachmentManager, serverName, toolName string, args map[string]any) (string, []ToolAttachment, bool, error) {
+	if c.isClosed() {
+		return "", nil, false, errors.New("MCP client closed")
+	}
 	if args == nil {
 		args = map[string]any{}
 	}
-	var res struct {
-		Content []struct {
-			Type     string `json:"type"`
-			Text     string `json:"text"`
-			MimeType string `json:"mimeType"`
-			Data     string `json:"data"`
-			URI      string `json:"uri"`
-			Name     string `json:"name"`
-			Resource *struct {
-				URI      string `json:"uri"`
-				MimeType string `json:"mimeType"`
-				Text     string `json:"text"`
-				Blob     string `json:"blob"`
-			} `json:"resource"`
-		} `json:"content"`
-		StructuredContent any  `json:"structuredContent"`
-		IsError           bool `json:"isError"`
-	}
-	if err := c.transport.call(ctx, "tools/call", map[string]any{
-		"name":      toolName,
-		"arguments": args,
-	}, &res); err != nil {
-		return "", false, err
+	res, err := c.session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      toolName,
+		Arguments: args,
+	})
+	if err != nil {
+		return "", nil, false, err
 	}
 
 	var parts []string
-	for _, block := range res.Content {
-		switch block.Type {
-		case "text":
-			parts = append(parts, block.Text)
-		case "resource":
-			if block.Resource != nil {
-				if block.Resource.Text != "" {
-					parts = append(parts, block.Resource.Text)
-				} else if block.Resource.URI != "" {
-					parts = append(parts, fmt.Sprintf("[resource: %s (%s)]", block.Resource.URI, block.Resource.MimeType))
-				}
+	var atts []ToolAttachment
+	attIdx := 0
+
+	for _, content := range res.Content {
+		switch blk := content.(type) {
+		case *mcp.TextContent:
+			parts = append(parts, blk.Text)
+		case *mcp.ImageContent:
+			attIdx++
+			mt := normalizeMimeType(blk.MIMEType)
+			if mt == "" {
+				mt = "image/png"
 			}
-		case "resource_link":
-			if block.URI != "" {
-				parts = append(parts, fmt.Sprintf("[resource_link: %s (%s)]", block.URI, block.Name))
+			if res.IsError || len(blk.Data) == 0 {
+				parts = append(parts, fmt.Sprintf("[image: %s, %d bytes]", mt, len(blk.Data)))
+				continue
 			}
-		case "image", "audio":
-			parts = append(parts, fmt.Sprintf("[%s: %s, %d base64 chars]", block.Type, block.MimeType, len(block.Data)))
-		default:
-			if block.Text != "" {
-				parts = append(parts, block.Text)
+			name := fmt.Sprintf("%s_%s_%d%s", sanitizeFileToken(serverName), sanitizeFileToken(toolName), attIdx, ExtensionForMIME(mt))
+			att, meta, aerr := buildMcpAttachment(ctx, attachments, blk.Data, mt, name)
+			if aerr != nil {
+				parts = append(parts, fmt.Sprintf("[image %s (%d bytes) attachment failed: %v]", mt, len(blk.Data), aerr))
+				continue
+			}
+			atts = append(atts, att)
+			if meta.Resized {
+				parts = append(parts, fmt.Sprintf("[attached image %s: %s (%dx%d -> %dx%d, %d bytes)]", att.Name, att.MimeType, meta.OriginalWidth, meta.OriginalHeight, meta.Width, meta.Height, meta.FinalBytes))
 			} else {
-				b, _ := json.Marshal(block)
+				parts = append(parts, fmt.Sprintf("[attached image %s: %s (%d bytes)]", att.Name, att.MimeType, len(blk.Data)))
+			}
+		case *mcp.AudioContent:
+			attIdx++
+			mt := normalizeMimeType(blk.MIMEType)
+			if mt == "" {
+				mt = "audio/wav"
+			}
+			if res.IsError || len(blk.Data) == 0 {
+				parts = append(parts, fmt.Sprintf("[audio: %s, %d bytes]", mt, len(blk.Data)))
+				continue
+			}
+			name := fmt.Sprintf("%s_%s_%d%s", sanitizeFileToken(serverName), sanitizeFileToken(toolName), attIdx, ExtensionForMIME(mt))
+			att, _, aerr := buildMcpAttachment(ctx, attachments, blk.Data, mt, name)
+			if aerr != nil {
+				parts = append(parts, fmt.Sprintf("[audio %s (%d bytes) attachment failed: %v]", mt, len(blk.Data), aerr))
+				continue
+			}
+			atts = append(atts, att)
+			parts = append(parts, fmt.Sprintf("[attached audio %s: %s (%d bytes)]", att.Name, att.MimeType, len(blk.Data)))
+		case *mcp.EmbeddedResource:
+			if blk.Resource == nil {
+				continue
+			}
+			if blk.Resource.Text != "" {
+				parts = append(parts, blk.Resource.Text)
+				continue
+			}
+			if len(blk.Resource.Blob) > 0 {
+				mt := normalizeMimeType(blk.Resource.MIMEType)
+				if mt == "" {
+					if sniffed, ok := DetectMultimodalMime(blk.Resource.URI, blk.Resource.Blob); ok {
+						mt = sniffed
+					}
+				}
+				if !res.IsError && isMultimodalMIME(mt) {
+					attIdx++
+					name := mcpResourceFilename(blk.Resource.URI, serverName, toolName, attIdx, mt)
+					att, _, aerr := buildMcpAttachment(ctx, attachments, blk.Resource.Blob, mt, name)
+					if aerr != nil {
+						parts = append(parts, fmt.Sprintf("[resource %s (%s, %d bytes) attachment failed: %v]", blk.Resource.URI, mt, len(blk.Resource.Blob), aerr))
+						continue
+					}
+					atts = append(atts, att)
+					parts = append(parts, fmt.Sprintf("[attached resource %s: %s (%d bytes)]", att.Name, att.MimeType, len(blk.Resource.Blob)))
+					continue
+				}
+				parts = append(parts, fmt.Sprintf("[resource: %s (%s, %d bytes)]", blk.Resource.URI, mt, len(blk.Resource.Blob)))
+				continue
+			}
+			if blk.Resource.URI != "" {
+				parts = append(parts, fmt.Sprintf("[resource: %s (%s)]", blk.Resource.URI, blk.Resource.MIMEType))
+			}
+		case *mcp.ResourceLink:
+			if blk.URI != "" {
+				parts = append(parts, fmt.Sprintf("[resource_link: %s (%s)]", blk.URI, blk.Name))
+			}
+		default:
+			if b, merr := json.Marshal(content); merr == nil {
 				parts = append(parts, string(b))
 			}
 		}
 	}
 	if len(parts) == 0 && res.StructuredContent != nil {
-		if b, err := json.MarshalIndent(res.StructuredContent, "", "  "); err == nil {
+		if b, merr := json.MarshalIndent(res.StructuredContent, "", "  "); merr == nil {
 			parts = append(parts, string(b))
 		}
 	}
-	return strings.Join(parts, "\n"), res.IsError, nil
+	if res.IsError {
+		return strings.Join(parts, "\n"), nil, true, nil
+	}
+	return strings.Join(parts, "\n"), atts, false, nil
 }
 
-type stdioTransport struct {
-	cmd    *exec.Cmd
-	pgid   int
-	stdin  io.WriteCloser
-	stderr *ringStderr
+func buildMcpAttachment(ctx context.Context, attachments *AttachmentManager, data []byte, mimeType, fileName string) (ToolAttachment, ImageReduceMeta, error) {
+	mgr := attachments
+	if mgr == nil {
+		mgr = &AttachmentManager{}
+	}
+	return mgr.BuildAttachment(ctx, data, mimeType, fileName, proto.FileSourceToolGenerated)
+}
 
-	writeMu sync.Mutex
-	nextID  atomic.Int64
+func mcpResourceFilename(rawURI, serverName, toolName string, idx int, mimeType string) string {
+	if u, err := url.Parse(rawURI); err == nil {
+		base := strings.TrimSpace(path.Base(u.Path))
+		if base != "" && base != "." && base != "/" {
+			return base
+		}
+	}
+	return fmt.Sprintf("%s_%s_%d%s", sanitizeFileToken(serverName), sanitizeFileToken(toolName), idx, ExtensionForMIME(mimeType))
+}
 
-	pendMu  sync.Mutex
-	pending map[int64]chan jsonRPCResponse
-	closed  bool
-	readErr error
-
-	waitOnce sync.Once
-	done     chan struct{}
+func sanitizeFileToken(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' {
+			b.WriteByte(c)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	if b.Len() == 0 {
+		return "mcp"
+	}
+	return b.String()
 }
 
 func expandMcpPath(raw string) string {
@@ -844,262 +959,49 @@ func startStdioMcpClient(ctx context.Context, name string, cfg McpServerConfig) 
 		cmd.Env = env
 	}
 
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return nil, fmt.Errorf("stdin pipe: %w", err)
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		_ = stdin.Close()
-		return nil, fmt.Errorf("stdout pipe: %w", err)
-	}
 	stderrBuf := &ringStderr{max: maxMcpStderrBytes}
 	cmd.Stderr = stderrBuf
 
-	if err := cmd.Start(); err != nil {
-		_ = stdin.Close()
-		return nil, fmt.Errorf("spawn %s: %w", cmdPath, err)
+	sdkClient := newSDKClient()
+	tr := &mcp.CommandTransport{
+		Command:           cmd,
+		TerminateDuration: mcpStopGrace,
+		MaxLineLength:     maxMcpMessageBytes,
 	}
-	pgid := 0
-	if cmd.Process != nil {
-		pgid = cmd.Process.Pid
-	}
-
-	tr := &stdioTransport{
-		cmd:     cmd,
-		pgid:    pgid,
-		stdin:   stdin,
-		stderr:  stderrBuf,
-		pending: make(map[int64]chan jsonRPCResponse),
-		done:    make(chan struct{}),
-	}
-
-	go tr.waitLoop()
-	go tr.readLoop(stdout)
-
-	c := &mcpClient{name: name, transport: tr}
-	if err := c.initialize(ctx); err != nil {
+	session, err := sdkClient.Connect(ctx, tr, nil)
+	if err != nil {
+		if cmd.Process != nil && cmd.Process.Pid > 0 {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
 		tail := stderrBuf.Tail()
-		_ = c.Close()
 		if tail != "" {
 			return nil, fmt.Errorf("%w (stderr: %s)", err, tail)
 		}
 		return nil, err
 	}
-	return c, nil
+	pgid := 0
+	if cmd.Process != nil {
+		pgid = cmd.Process.Pid
+	}
+	return newMCPClientWrapper(name, sdkClient, session, pgid, stderrBuf), nil
 }
 
-func (c *stdioTransport) waitLoop() {
-	_ = c.cmd.Wait()
-	close(c.done)
+type headerRoundTripper struct {
+	base    http.RoundTripper
+	headers map[string]string
 }
 
-func (c *stdioTransport) readLoop(stdout io.Reader) {
-	reader := bufio.NewReaderSize(stdout, 64*1024)
-	var readErr error
-	for {
-		line, err := readBoundedLine(reader, maxMcpMessageBytes)
-		if err != nil {
-			readErr = err
-			break
-		}
-		trimmed := bytes.TrimSpace(line)
-		if len(trimmed) == 0 || trimmed[0] != '{' {
-			continue
-		}
-		var resp jsonRPCResponse
-		if err := json.Unmarshal(trimmed, &resp); err != nil {
-			continue
-		}
-		idRaw := bytes.TrimSpace(resp.ID)
-		if len(idRaw) == 0 || bytes.Equal(idRaw, []byte("null")) {
-			// Ignore server notifications.
-			continue
-		}
-		var id int64
-		if err := json.Unmarshal(idRaw, &id); err != nil {
-			continue
-		}
-		c.pendMu.Lock()
-		ch, ok := c.pending[id]
-		if ok {
-			delete(c.pending, id)
-		}
-		c.pendMu.Unlock()
-		if ok {
-			ch <- resp
+func (rt *headerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	if len(rt.headers) == 0 {
+		return rt.base.RoundTrip(req)
+	}
+	cloned := req.Clone(req.Context())
+	for k, v := range rt.headers {
+		if cloned.Header.Get(k) == "" {
+			cloned.Header.Set(k, v)
 		}
 	}
-
-	if readErr == nil || errors.Is(readErr, io.EOF) {
-		readErr = errors.New("MCP server closed stdout")
-	}
-	c.pendMu.Lock()
-	c.closed = true
-	c.readErr = readErr
-	for id, ch := range c.pending {
-		delete(c.pending, id)
-		close(ch)
-	}
-	c.pendMu.Unlock()
-}
-
-func readBoundedLine(r *bufio.Reader, limit int) ([]byte, error) {
-	var out []byte
-	for {
-		frag, err := r.ReadSlice('\n')
-		if len(frag) > 0 {
-			if len(out)+len(frag) > limit {
-				return nil, fmt.Errorf("MCP message exceeded %d bytes", limit)
-			}
-			out = append(out, frag...)
-		}
-		if err == nil {
-			return out, nil
-		}
-		if !errors.Is(err, bufio.ErrBufferFull) {
-			if len(out) > 0 && errors.Is(err, io.EOF) {
-				return out, nil
-			}
-			return nil, err
-		}
-	}
-}
-
-func (c *stdioTransport) isClosed() bool {
-	c.pendMu.Lock()
-	defer c.pendMu.Unlock()
-	if c.closed {
-		return true
-	}
-	select {
-	case <-c.done:
-		return true
-	default:
-		return false
-	}
-}
-
-func (c *stdioTransport) sendRaw(v any) error {
-	b, err := json.Marshal(v)
-	if err != nil {
-		return err
-	}
-	b = append(b, '\n')
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
-	_, err = c.stdin.Write(b)
-	return err
-}
-
-func (c *stdioTransport) notify(_ context.Context, method string, params any) error {
-	return c.sendRaw(jsonRPCRequest{
-		JSONRPC: "2.0",
-		Method:  method,
-		Params:  params,
-	})
-}
-
-func (c *stdioTransport) call(ctx context.Context, method string, params any, resultOut any) error {
-	id := c.nextID.Add(1)
-	ch := make(chan jsonRPCResponse, 1)
-
-	c.pendMu.Lock()
-	if c.closed {
-		err := c.readErr
-		c.pendMu.Unlock()
-		if err == nil {
-			err = errors.New("MCP client closed")
-		}
-		return err
-	}
-	c.pending[id] = ch
-	c.pendMu.Unlock()
-
-	if err := c.sendRaw(jsonRPCRequest{
-		JSONRPC: "2.0",
-		ID:      &id,
-		Method:  method,
-		Params:  params,
-	}); err != nil {
-		c.pendMu.Lock()
-		delete(c.pending, id)
-		c.pendMu.Unlock()
-		return err
-	}
-
-	select {
-	case <-ctx.Done():
-		c.pendMu.Lock()
-		delete(c.pending, id)
-		c.pendMu.Unlock()
-		return ctx.Err()
-	case resp, ok := <-ch:
-		if !ok {
-			c.pendMu.Lock()
-			err := c.readErr
-			c.pendMu.Unlock()
-			if err == nil {
-				err = errors.New("MCP connection closed")
-			}
-			return err
-		}
-		return decodeJSONRPCResult(method, resp, resultOut)
-	}
-}
-
-func (c *stdioTransport) Close() error {
-	c.pendMu.Lock()
-	c.closed = true
-	for id, ch := range c.pending {
-		delete(c.pending, id)
-		close(ch)
-	}
-	c.pendMu.Unlock()
-
-	c.waitOnce.Do(func() {
-		_ = c.stdin.Close()
-		if c.pgid > 0 {
-			_ = syscall.Kill(-c.pgid, syscall.SIGTERM)
-		} else if c.cmd.Process != nil {
-			_ = c.cmd.Process.Signal(syscall.SIGTERM)
-		}
-		select {
-		case <-c.done:
-		case <-time.After(mcpStopGrace):
-			if c.pgid > 0 {
-				_ = syscall.Kill(-c.pgid, syscall.SIGKILL)
-			} else if c.cmd.Process != nil {
-				_ = c.cmd.Process.Kill()
-			}
-			<-c.done
-		}
-	})
-	return nil
-}
-
-func decodeJSONRPCResult(method string, resp jsonRPCResponse, resultOut any) error {
-	if resp.Error != nil {
-		return fmt.Errorf("JSON-RPC error %d: %s", resp.Error.Code, resp.Error.Message)
-	}
-	if resultOut != nil && len(bytes.TrimSpace(resp.Result)) > 0 {
-		if err := json.Unmarshal(resp.Result, resultOut); err != nil {
-			return fmt.Errorf("decode %s result: %w", method, err)
-		}
-	}
-	return nil
-}
-
-type httpTransport struct {
-	endpoint   string
-	headers    map[string]string
-	httpClient *http.Client
-	nextID     atomic.Int64
-
-	mu              sync.Mutex
-	sessionID       string
-	protocolVersion string
-	closed          bool
+	return rt.base.RoundTrip(cloned)
 }
 
 func startHTTPMcpClient(ctx context.Context, name string, cfg McpServerConfig) (*mcpClient, error) {
@@ -1124,286 +1026,61 @@ func startHTTPMcpClient(ctx context.Context, name string, cfg McpServerConfig) (
 	}
 	baseTransport.Proxy = http.ProxyFromEnvironment
 
-	tr := &httpTransport{
-		endpoint:   endpoint,
-		headers:    headers,
-		httpClient: &http.Client{Transport: baseTransport},
+	httpClient := &http.Client{
+		Transport: &headerRoundTripper{
+			base:    baseTransport,
+			headers: headers,
+		},
 	}
-	c := &mcpClient{name: name, transport: tr}
-	if err := c.initialize(ctx); err != nil {
-		_ = c.Close()
-		return nil, err
-	}
-	return c, nil
-}
 
-func (h *httpTransport) setProtocolVersion(version string) {
-	h.mu.Lock()
-	h.protocolVersion = version
-	h.mu.Unlock()
-}
-
-func (h *httpTransport) isClosed() bool {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.closed
-}
-
-func (h *httpTransport) newRequest(ctx context.Context, method string, body io.Reader, includeContentHeaders bool) (*http.Request, error) {
-	req, err := http.NewRequestWithContext(ctx, method, h.endpoint, body)
-	if err != nil {
-		return nil, err
-	}
-	for k, v := range h.headers {
-		req.Header.Set(k, v)
-	}
-	if includeContentHeaders {
-		if req.Header.Get("Content-Type") == "" {
-			req.Header.Set("Content-Type", "application/json")
+	sdkClient := newSDKClient()
+	if strings.EqualFold(strings.TrimSpace(cfg.Type), "sse") {
+		tr := &mcp.SSEClientTransport{
+			Endpoint:     endpoint,
+			HTTPClient:   httpClient,
+			MaxEventSize: maxMcpMessageBytes,
 		}
-		if req.Header.Get("Accept") == "" {
-			req.Header.Set("Accept", "application/json, text/event-stream")
-		}
-	}
-	h.mu.Lock()
-	sid := h.sessionID
-	protoVer := h.protocolVersion
-	h.mu.Unlock()
-	if sid != "" {
-		req.Header.Set("Mcp-Session-Id", sid)
-	}
-	if protoVer != "" {
-		req.Header.Set("MCP-Protocol-Version", protoVer)
-	}
-	return req, nil
-}
-
-func (h *httpTransport) captureSessionID(resp *http.Response) {
-	if sid := strings.TrimSpace(resp.Header.Get("Mcp-Session-Id")); sid != "" {
-		h.mu.Lock()
-		h.sessionID = sid
-		h.mu.Unlock()
-	}
-}
-
-func (h *httpTransport) notify(ctx context.Context, method string, params any) error {
-	if h.isClosed() {
-		return errors.New("MCP client closed")
-	}
-	payload, err := json.Marshal(jsonRPCRequest{
-		JSONRPC: "2.0",
-		Method:  method,
-		Params:  params,
-	})
-	if err != nil {
-		return err
-	}
-	req, err := h.newRequest(ctx, http.MethodPost, bytes.NewReader(payload), true)
-	if err != nil {
-		return err
-	}
-	resp, err := h.httpClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	h.captureSessionID(resp)
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-		msg := strings.TrimSpace(string(snippet))
-		if msg != "" {
-			return fmt.Errorf("HTTP %d: %s", resp.StatusCode, msg)
-		}
-		return fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64*1024))
-	return nil
-}
-
-func (h *httpTransport) call(ctx context.Context, method string, params any, resultOut any) error {
-	if h.isClosed() {
-		return errors.New("MCP client closed")
-	}
-	id := h.nextID.Add(1)
-	payload, err := json.Marshal(jsonRPCRequest{
-		JSONRPC: "2.0",
-		ID:      &id,
-		Method:  method,
-		Params:  params,
-	})
-	if err != nil {
-		return err
-	}
-	req, err := h.newRequest(ctx, http.MethodPost, bytes.NewReader(payload), true)
-	if err != nil {
-		return err
-	}
-	resp, err := h.httpClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	h.captureSessionID(resp)
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-		msg := strings.TrimSpace(string(snippet))
-		if msg != "" {
-			return fmt.Errorf("HTTP %d: %s", resp.StatusCode, msg)
-		}
-		return fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
-
-	mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-	if strings.EqualFold(mediaType, "text/event-stream") {
-		rpcResp, err := readSSEJSONRPCResponse(resp.Body, id, maxMcpMessageBytes)
+		session, err := sdkClient.Connect(ctx, tr, nil)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		return decodeJSONRPCResult(method, rpcResp, resultOut)
+		return newMCPClientWrapper(name, sdkClient, session, 0, nil), nil
 	}
 
-	raw, err := readBoundedBody(resp.Body, maxMcpMessageBytes)
-	if err != nil {
-		return err
+	streamTr := &mcp.StreamableClientTransport{
+		Endpoint:     endpoint,
+		HTTPClient:   httpClient,
+		MaxEventSize: maxMcpMessageBytes,
 	}
-	rpcResp, ok, err := matchJSONRPCResponse(raw, id)
-	if err != nil {
-		return err
+	session, err := sdkClient.Connect(ctx, streamTr, nil)
+	if err == nil {
+		return newMCPClientWrapper(name, sdkClient, session, 0, nil), nil
 	}
-	if !ok {
-		return fmt.Errorf("missing JSON-RPC response for id %d", id)
+
+	// Fallback to legacy HTTP+SSE transport when explicitly pointed at an SSE endpoint
+	// or when Streamable HTTP is rejected.
+	if ctx.Err() == nil && shouldFallbackToSSE(endpoint, err) {
+		sseTr := &mcp.SSEClientTransport{
+			Endpoint:     endpoint,
+			HTTPClient:   httpClient,
+			MaxEventSize: maxMcpMessageBytes,
+		}
+		if sseSess, sseErr := sdkClient.Connect(ctx, sseTr, nil); sseErr == nil {
+			return newMCPClientWrapper(name, sdkClient, sseSess, 0, nil), nil
+		}
 	}
-	return decodeJSONRPCResult(method, rpcResp, resultOut)
+	return nil, err
 }
 
-func (h *httpTransport) Close() error {
-	h.mu.Lock()
-	if h.closed {
-		h.mu.Unlock()
-		return nil
-	}
-	h.closed = true
-	sid := h.sessionID
-	h.mu.Unlock()
-
-	if sid != "" {
-		ctx, cancel := context.WithTimeout(context.Background(), mcpStopGrace)
-		if req, err := h.newRequest(ctx, http.MethodDelete, nil, false); err == nil {
-			if resp, err := h.httpClient.Do(req); err == nil {
-				_ = resp.Body.Close()
-			}
-		}
-		cancel()
-	}
-	h.httpClient.CloseIdleConnections()
-	return nil
-}
-
-func readBoundedBody(r io.Reader, limit int) ([]byte, error) {
-	data, err := io.ReadAll(io.LimitReader(r, int64(limit)+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(data) > limit {
-		return nil, fmt.Errorf("MCP HTTP response exceeded %d bytes", limit)
-	}
-	return data, nil
-}
-
-func matchJSONRPCResponse(raw []byte, targetID int64) (jsonRPCResponse, bool, error) {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 {
-		return jsonRPCResponse{}, false, nil
-	}
-	if trimmed[0] == '[' {
-		var batch []jsonRPCResponse
-		if err := json.Unmarshal(trimmed, &batch); err != nil {
-			return jsonRPCResponse{}, false, fmt.Errorf("decode JSON-RPC batch: %w", err)
-		}
-		for _, item := range batch {
-			if responseMatchesID(item, targetID) {
-				return item, true, nil
-			}
-		}
-		return jsonRPCResponse{}, false, nil
-	}
-	var resp jsonRPCResponse
-	if err := json.Unmarshal(trimmed, &resp); err != nil {
-		return jsonRPCResponse{}, false, fmt.Errorf("decode JSON-RPC response: %w", err)
-	}
-	if !responseMatchesID(resp, targetID) {
-		return jsonRPCResponse{}, false, nil
-	}
-	return resp, true, nil
-}
-
-func responseMatchesID(resp jsonRPCResponse, targetID int64) bool {
-	idRaw := bytes.TrimSpace(resp.ID)
-	if len(idRaw) == 0 || bytes.Equal(idRaw, []byte("null")) {
-		return false
-	}
-	var id int64
-	if err := json.Unmarshal(idRaw, &id); err != nil {
-		return false
-	}
-	return id == targetID
-}
-
-func readSSEJSONRPCResponse(body io.Reader, targetID int64, limit int) (jsonRPCResponse, error) {
-	reader := bufio.NewReaderSize(body, 64*1024)
-	totalBytes := 0
-	var dataLines []string
-
-	flushEvent := func() (jsonRPCResponse, bool, error) {
-		if len(dataLines) == 0 {
-			return jsonRPCResponse{}, false, nil
-		}
-		payload := strings.Join(dataLines, "\n")
-		dataLines = dataLines[:0]
-		return matchJSONRPCResponse([]byte(payload), targetID)
-	}
-
-	for {
-		lineBytes, err := readBoundedLine(reader, limit-totalBytes)
-		if err != nil && !errors.Is(err, io.EOF) {
-			return jsonRPCResponse{}, err
-		}
-		totalBytes += len(lineBytes)
-		if totalBytes > limit {
-			return jsonRPCResponse{}, fmt.Errorf("MCP SSE stream exceeded %d bytes", limit)
-		}
-
-		if len(lineBytes) > 0 {
-			line := strings.TrimRight(string(lineBytes), "\r\n")
-			if line == "" {
-				resp, ok, matchErr := flushEvent()
-				if matchErr != nil {
-					return jsonRPCResponse{}, matchErr
-				}
-				if ok {
-					return resp, nil
-				}
-			} else if !strings.HasPrefix(line, ":") {
-				field, value, hasColon := strings.Cut(line, ":")
-				if hasColon && strings.HasPrefix(value, " ") {
-					value = value[1:]
-				}
-				if field == "data" {
-					dataLines = append(dataLines, value)
-				}
-			}
-		}
-
-		if errors.Is(err, io.EOF) {
-			resp, ok, matchErr := flushEvent()
-			if matchErr != nil {
-				return jsonRPCResponse{}, matchErr
-			}
-			if ok {
-				return resp, nil
-			}
-			return jsonRPCResponse{}, fmt.Errorf("SSE stream ended without response for id %d", targetID)
+func shouldFallbackToSSE(endpoint string, err error) bool {
+	if u, perr := url.Parse(endpoint); perr == nil {
+		if strings.HasSuffix(strings.ToLower(strings.TrimRight(u.Path, "/")), "/sse") {
+			return true
 		}
 	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "404") ||
+		strings.Contains(msg, "405") ||
+		strings.Contains(msg, "method not allowed") ||
+		strings.Contains(msg, "not found")
 }

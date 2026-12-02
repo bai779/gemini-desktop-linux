@@ -564,20 +564,237 @@ func (m *RegisterDeviceResponse) UnmarshalPB(b []byte) error {
 	return nil
 }
 
-// UserQueryAttachment represents assistant.mobile.robin.UserQueryAttachment (opaque/extensible).
+// FileSource corresponds to assistant.mobile.robin.FileSource.
+type FileSource int32
+
+const (
+	FileSourceUnspecified         FileSource = 0
+	FileSourceUserUploaded        FileSource = 1
+	FileSourceToolGenerated       FileSource = 2
+	FileSourceIceGenerated        FileSource = 3
+	FileSourceUserDrive           FileSource = 4
+	FileSourceUserCreated         FileSource = 5
+	FileSourceUserPhotos          FileSource = 6
+	FileSourceBrowserContext      FileSource = 7
+	FileSourceUserShared          FileSource = 8
+	FileSourceScreenContext       FileSource = 9
+	FileSourceVideoFrameCamera    FileSource = 10
+	FileSourceVideoFrameScreen    FileSource = 11
+	FileSourceBrowserAutomation   FileSource = 12
+	FileSourceWebHosted           FileSource = 13
+	FileSourceCanvasScreenContext FileSource = 14
+	FileSourcePlannerGenerated    FileSource = 15
+	FileSourceUserNotebook        FileSource = 16
+	FileSourceRobinAutomation     FileSource = 17
+	FileSourceGoogleOwned         FileSource = 18
+	FileSourceAimGenGenerated     FileSource = 19
+	FileSourceResponseScreenshot  FileSource = 20
+)
+
+// AttachmentBlobFileType corresponds to assistant.mobile.robin.UserQueryAttachment.Blob.FileType.
+type AttachmentBlobFileType int32
+
+const (
+	FileTypeUnknown      AttachmentBlobFileType = 0
+	FileTypeImage        AttachmentBlobFileType = 1
+	FileTypeVideo        AttachmentBlobFileType = 2
+	FileTypeText         AttachmentBlobFileType = 3
+	FileTypeAudio        AttachmentBlobFileType = 4
+	FileTypeJSON         AttachmentBlobFileType = 5
+	FileTypeSheet        AttachmentBlobFileType = 6
+	FileTypeExcel        AttachmentBlobFileType = 7
+	FileTypeGDoc         AttachmentBlobFileType = 8
+	FileTypeZip          AttachmentBlobFileType = 9
+	FileTypeWord         AttachmentBlobFileType = 10
+	FileTypePDF          AttachmentBlobFileType = 11
+	FileTypePowerPoint   AttachmentBlobFileType = 12
+	FileTypeGSlide       AttachmentBlobFileType = 13
+	FileTypeODT          AttachmentBlobFileType = 14
+	FileTypeHWP          AttachmentBlobFileType = 15
+	FileTypeCode         AttachmentBlobFileType = 16
+	FileTypeGitHub       AttachmentBlobFileType = 17
+	FileTypeGDriveFolder AttachmentBlobFileType = 18
+	FileTypeEmail        AttachmentBlobFileType = 19
+	FileTypeNotebook     AttachmentBlobFileType = 20
+)
+
+// AttachmentBlob represents assistant.mobile.robin.UserQueryAttachment.Blob.
+type AttachmentBlob struct {
+	BlobID     string
+	FileType   AttachmentBlobFileType
+	MimeType   string
+	FileSource FileSource
+	CacheKey   string
+	Unknown    []byte
+}
+
+func (m *AttachmentBlob) MarshalPB() ([]byte, error) {
+	if m == nil {
+		return nil, nil
+	}
+	e := NewEncoder()
+	e.AppendString(1, m.BlobID)
+	e.AppendInt32(2, int32(m.FileType))
+	e.AppendString(3, m.MimeType)
+	e.AppendInt32(4, int32(m.FileSource))
+	e.AppendString(5, m.CacheKey)
+	e.AppendRaw(m.Unknown)
+	return e.Bytes(), nil
+}
+
+func (m *AttachmentBlob) UnmarshalPB(b []byte) error {
+	d := NewDecoder(b)
+	for d.More() {
+		fn, wt, err := d.NextTag()
+		if err != nil {
+			return err
+		}
+		switch fn {
+		case 1:
+			m.BlobID, err = d.ReadString()
+		case 2:
+			var v int32
+			v, err = d.ReadInt32()
+			m.FileType = AttachmentBlobFileType(v)
+		case 3:
+			m.MimeType, err = d.ReadString()
+		case 4:
+			var v int32
+			v, err = d.ReadInt32()
+			m.FileSource = FileSource(v)
+		case 5:
+			m.CacheKey, err = d.ReadString()
+		default:
+			var raw []byte
+			raw, err = d.Skip(fn, wt)
+			if err == nil {
+				m.Unknown = append(m.Unknown, raw...)
+			}
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// FileRawContents represents assistant.mobile.robin.FileRawContents.
+type FileRawContents struct {
+	FileBytes  []byte
+	MimeType   string
+	FileSource FileSource
+	Unknown    []byte
+}
+
+func (m *FileRawContents) MarshalPB() ([]byte, error) {
+	if m == nil {
+		return nil, nil
+	}
+	e := NewEncoder(len(m.FileBytes) + len(m.MimeType) + 16)
+	e.AppendBytes(1, m.FileBytes)
+	e.AppendString(2, m.MimeType)
+	e.AppendInt32(3, int32(m.FileSource))
+	e.AppendRaw(m.Unknown)
+	return e.Bytes(), nil
+}
+
+func (m *FileRawContents) UnmarshalPB(b []byte) error {
+	d := NewDecoder(b)
+	for d.More() {
+		fn, wt, err := d.NextTag()
+		if err != nil {
+			return err
+		}
+		switch fn {
+		case 1:
+			m.FileBytes, err = d.ReadBytes()
+		case 2:
+			m.MimeType, err = d.ReadString()
+		case 3:
+			var v int32
+			v, err = d.ReadInt32()
+			m.FileSource = FileSource(v)
+		default:
+			var raw []byte
+			raw, err = d.Skip(fn, wt)
+			if err == nil {
+				m.Unknown = append(m.Unknown, raw...)
+			}
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// UserQueryAttachment represents assistant.mobile.robin.UserQueryAttachment.
 type UserQueryAttachment struct {
-	Unknown []byte
+	Blob            *AttachmentBlob
+	Name            string
+	ReferenceID     string
+	FileRawContents *FileRawContents
+	IsScreenContext bool
+	IsIscAttachment bool
+	Unknown         []byte
 }
 
 func (m *UserQueryAttachment) MarshalPB() ([]byte, error) {
 	if m == nil {
 		return nil, nil
 	}
-	return m.Unknown, nil
+	e := NewEncoder()
+	if m.Blob != nil {
+		if err := e.AppendMessage(1, m.Blob); err != nil {
+			return nil, err
+		}
+	}
+	e.AppendString(2, m.Name)
+	e.AppendString(3, m.ReferenceID)
+	if m.FileRawContents != nil {
+		if err := e.AppendMessage(11, m.FileRawContents); err != nil {
+			return nil, err
+		}
+	}
+	e.AppendBool(1000, m.IsScreenContext)
+	e.AppendBool(1001, m.IsIscAttachment)
+	e.AppendRaw(m.Unknown)
+	return e.Bytes(), nil
 }
 
 func (m *UserQueryAttachment) UnmarshalPB(b []byte) error {
-	m.Unknown = append([]byte(nil), b...)
+	d := NewDecoder(b)
+	for d.More() {
+		fn, wt, err := d.NextTag()
+		if err != nil {
+			return err
+		}
+		switch fn {
+		case 1:
+			m.Blob = &AttachmentBlob{}
+			err = d.ReadMessage(m.Blob)
+		case 2:
+			m.Name, err = d.ReadString()
+		case 3:
+			m.ReferenceID, err = d.ReadString()
+		case 11:
+			m.FileRawContents = &FileRawContents{}
+			err = d.ReadMessage(m.FileRawContents)
+		case 1000:
+			m.IsScreenContext, err = d.ReadBool()
+		case 1001:
+			m.IsIscAttachment, err = d.ReadBool()
+		default:
+			var raw []byte
+			raw, err = d.Skip(fn, wt)
+			if err == nil {
+				m.Unknown = append(m.Unknown, raw...)
+			}
+		}
+		if err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

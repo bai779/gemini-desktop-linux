@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"gemini-connector/internal/proto"
 )
 
 // ExecContext carries per-call execution metadata.
@@ -14,9 +16,23 @@ type ExecContext struct {
 	AccountKey string
 }
 
-// ToolResult holds the structured map returned inside beyond.Struct.
+// ToolAttachment carries an uploaded Scotty blob or inline fallback payload
+// attached to a FunctionResponse.
+type ToolAttachment struct {
+	Name       string
+	MimeType   string
+	BlobID     string
+	FileType   proto.AttachmentBlobFileType
+	FileSource proto.FileSource
+	CacheKey   string
+	RawBytes   []byte
+}
+
+// ToolResult holds the structured map returned inside beyond.Struct and optional
+// multimodal attachments returned alongside the response.
 type ToolResult struct {
-	Data map[string]any
+	Data        map[string]any
+	Attachments []ToolAttachment
 }
 
 // SoftError builds a soft ClientFunctionCallResult payload ({"error": msg}).

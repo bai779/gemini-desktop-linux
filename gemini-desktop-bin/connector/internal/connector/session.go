@@ -362,16 +362,17 @@ func (sm *SessionManager) runSingleStream(ctx context.Context, sess *managedSess
 					AccountKey: sess.acctKey,
 				}
 				tr := sm.dispatcher.Dispatch(ctx, execCtx, fc.Name, args)
-				sm.logToolExecution(fc.Name, args, tr.Data)
+				sm.logToolExecution(fc.Name, args, tr.Data, tr.Attachments)
 
 				rs, convErr := proto.RobinStructFromMap(tr.Data)
 				if convErr != nil {
 					rs, _ = proto.RobinStructFromMap(map[string]any{"error": convErr.Error()})
 				}
 				responses = append(responses, &proto.FunctionResponse{
-					Name:     fc.Name,
-					ID:       fc.ID,
-					Response: rs,
+					Name:        fc.Name,
+					ID:          fc.ID,
+					Response:    rs,
+					Attachments: toolAttachmentsToProto(tr.Attachments),
 				})
 			}
 
@@ -392,12 +393,67 @@ func (sm *SessionManager) runSingleStream(ctx context.Context, sess *managedSess
 	}
 }
 
-func (sm *SessionManager) logToolExecution(name string, args, result map[string]any) {
+func toolAttachmentsToProto(atts []tools.ToolAttachment) []*proto.UserQueryAttachment {
+	if len(atts) == 0 {
+		return nil
+	}
+	out := make([]*proto.UserQueryAttachment, 0, len(atts))
+	for _, att := range atts {
+		src := att.FileSource
+		if src == proto.FileSourceUnspecified {
+			src = proto.FileSourceToolGenerated
+		}
+		if att.BlobID != "" {
+			ft := att.FileType
+			if ft == proto.FileTypeUnknown {
+				ft = tools.MimeToBlobFileType(att.MimeType)
+			}
+			out = append(out, &proto.UserQueryAttachment{
+				Name: att.Name,
+				Blob: &proto.AttachmentBlob{
+					BlobID:     att.BlobID,
+					FileType:   ft,
+					MimeType:   att.MimeType,
+					FileSource: src,
+					CacheKey:   att.CacheKey,
+				},
+			})
+		} else if len(att.RawBytes) > 0 {
+			out = append(out, &proto.UserQueryAttachment{
+				Name: att.Name,
+				FileRawContents: &proto.FileRawContents{
+					FileBytes:  att.RawBytes,
+					MimeType:   att.MimeType,
+					FileSource: src,
+				},
+			})
+		}
+	}
+	return out
+}
+
+func formatAttachmentSummary(atts []tools.ToolAttachment) string {
+	if len(atts) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(atts))
+	for _, att := range atts {
+		if att.BlobID != "" {
+			parts = append(parts, fmt.Sprintf("%s %s blob=%s", att.Name, att.MimeType, att.BlobID))
+		} else {
+			parts = append(parts, fmt.Sprintf("%s %s inline=%dB", att.Name, att.MimeType, len(att.RawBytes)))
+		}
+	}
+	return fmt.Sprintf(" attachments=%d [%s]", len(atts), strings.Join(parts, ", "))
+}
+
+func (sm *SessionManager) logToolExecution(name string, args, result map[string]any, atts []tools.ToolAttachment) {
+	attSummary := formatAttachmentSummary(atts)
 	switch sm.toolLogDetail {
 	case "names":
-		sm.log.Printf("[connector]   -> %s", name)
+		sm.log.Printf("[connector]   -> %s%s", name, attSummary)
 	case "full":
-		sm.log.Printf("[connector]   -> %s args=%s result=%s", name, formatSanitizedToolMap(args), formatSanitizedToolMap(result))
+		sm.log.Printf("[connector]   -> %s args=%s result=%s%s", name, formatSanitizedToolMap(args), formatSanitizedToolMap(result), attSummary)
 	}
 }
 

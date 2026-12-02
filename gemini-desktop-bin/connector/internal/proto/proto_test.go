@@ -191,3 +191,72 @@ func TestExecuteRemoteToolsRoundtrip(t *testing.T) {
 		t.Fatalf("unexpected args: %#v", decSrv.ToolCall.FunctionCalls[0].Args.AsMap())
 	}
 }
+
+func TestFunctionResponseAttachmentsRoundtrip(t *testing.T) {
+	respStruct, err := RobinStructFromMap(map[string]any{
+		"file_name": "shot.png",
+		"mime_type": "image/png",
+	})
+	if err != nil {
+		t.Fatalf("RobinStructFromMap: %v", err)
+	}
+	req := &ExecuteRemoteToolsRequest{
+		ToolResult: &ClientFunctionCallResult{
+			FunctionResponses: []*FunctionResponse{
+				{
+					Name:     "view_file",
+					ID:       "call-att-1",
+					Response: respStruct,
+					Attachments: []*UserQueryAttachment{
+						{
+							Name:        "shot.png",
+							ReferenceID: "ref-1",
+							Blob: &AttachmentBlob{
+								BlobID:     "blob-xyz-123",
+								FileType:   FileTypeImage,
+								MimeType:   "image/png",
+								FileSource: FileSourceToolGenerated,
+								CacheKey:   "ck-1",
+							},
+						},
+						{
+							Name: "inline.png",
+							FileRawContents: &FileRawContents{
+								FileBytes:  []byte{0x89, 'P', 'N', 'G', 1, 2, 3},
+								MimeType:   "image/png",
+								FileSource: FileSourceToolGenerated,
+							},
+							IsIscAttachment: true,
+						},
+					},
+				},
+			},
+		},
+	}
+
+	b, err := Marshal(req)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	var out ExecuteRemoteToolsRequest
+	if err := Unmarshal(b, &out); err != nil {
+		t.Fatalf("Unmarshal: %v", err)
+	}
+	fr := out.ToolResult.FunctionResponses[0]
+	if len(fr.Attachments) != 2 {
+		t.Fatalf("expected 2 attachments, got %d", len(fr.Attachments))
+	}
+	att0 := fr.Attachments[0]
+	if att0.Name != "shot.png" || att0.ReferenceID != "ref-1" || att0.Blob == nil ||
+		att0.Blob.BlobID != "blob-xyz-123" || att0.Blob.FileType != FileTypeImage ||
+		att0.Blob.MimeType != "image/png" || att0.Blob.FileSource != FileSourceToolGenerated ||
+		att0.Blob.CacheKey != "ck-1" {
+		t.Fatalf("unexpected blob attachment: %#v", att0)
+	}
+	att1 := fr.Attachments[1]
+	if att1.Name != "inline.png" || !att1.IsIscAttachment || att1.FileRawContents == nil ||
+		!bytes.Equal(att1.FileRawContents.FileBytes, []byte{0x89, 'P', 'N', 'G', 1, 2, 3}) ||
+		att1.FileRawContents.MimeType != "image/png" || att1.FileRawContents.FileSource != FileSourceToolGenerated {
+		t.Fatalf("unexpected raw attachment: %#v", att1)
+	}
+}

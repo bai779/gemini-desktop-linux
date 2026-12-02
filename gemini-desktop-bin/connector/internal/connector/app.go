@@ -67,6 +67,7 @@ type App struct {
 	mcp           *tools.McpManager
 	browser       *tools.BrowserManager
 	skills        *tools.SkillManager
+	attachments   *tools.AttachmentManager
 	dispatcher    *tools.Dispatcher
 	tokens     *TokenSink
 	rpcClient  *rpc.Client
@@ -161,7 +162,10 @@ func NewApp(opts Options) (*App, error) {
 		},
 	}
 
+	app.attachments = tools.NewAttachmentManager(app.tokens, logger)
+
 	app.mcp = tools.NewMcpManager(resolveMcpConfigPath(opts, stateDir, policyStore.UseAntigravityMcp()), logger)
+	app.mcp.SetAttachments(app.attachments)
 
 	browserCfgPath := ""
 	if strings.TrimSpace(opts.StateDir) != "" {
@@ -184,6 +188,7 @@ func NewApp(opts Options) (*App, error) {
 		MCP:                 app.mcp,
 		Browser:             app.browser,
 		Skills:              app.skills,
+		Attachments:         app.attachments,
 		EnableRemoteCommand: opts.EnableRemoteCommand,
 		EnablePythonTool:    opts.EnablePythonTool,
 		NetworkPolicy:       opts.NetworkPolicy,
