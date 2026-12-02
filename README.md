@@ -67,9 +67,12 @@ make test
 - 打包从 Google 的 Windows CRX3 分发包中提取 `app.asar`，校验下载并应用 Linux 补丁，再编译 Rust 原生模块和 Go 连接器。Arch 的构建依赖见 [`PKGBUILD`](gemini-desktop-bin/PKGBUILD)，其他格式的 CI 构建环境见 [发布工作流](.github/workflows/release.yml)。
 - 主要实现位于 [`gemini-desktop-bin/`](gemini-desktop-bin/)。`prepare.cjs` 和 `linux-patches.json` 负责构建时补丁，`linux.cjs` 负责 Electron 主进程集成，`linux-auth.cjs` 负责原生浏览器 OAuth 登录与凭据管理，`native*.rs` 负责原生桌面接口，`connector/` 负责本地任务。
 
-## 改动记录与上游回归验证参考（75953f2..97cd068）
+## 改动记录与上游回归验证参考
 
-以下内容整理自 `75953f2` 之后至 `97cd068`（共 40 个提交）的 Linux 移植与功能改造，用于在后续跟进上游 Windows / macOS 新版本时核对接口变化并逐项验证不发生功能或安全回归。
+以下内容整理自 `75953f2` 以来的 Linux 移植与功能改造，用于在后续跟进上游 Windows / macOS 新版本时核对接口变化并逐项验证不发生功能或安全回归。
+
+<details>
+<summary>展开上游版本跟进验证流程与功能改动检查矩阵</summary>
 
 ### 上游版本跟进验证流程
 
@@ -97,17 +100,19 @@ make test
   - `gemini_native.node` 在系统 `electron44` 与内置 Electron 环境下均能正常加载。
   - 上游内置自动更新（检查、安装、定时器、通知及 staged update：`linux-check-updates` 等规则）保持禁用且不会弹窗报错。
 
-#### 2. 桌面窗口框架、顶栏布局、窗口记忆与多语言本地化
+#### 2. 桌面窗口框架、顶栏布局、快捷键、窗口记忆与多语言本地化
 
-- **涉及提交**：`a654d12`、`718ce7d`、`20eace9`、`66e7419`、`8bf691e`、`97cd068`
+- **涉及提交**：`a654d12`、`718ce7d`、`20eace9`、`66e7419`、`8bf691e`、`97cd068`、`32124b2`、`561e9f3`
 - **主要改动**：
   - 启用 Linux 原生窗口边框（`linux-native-window-frame`）并禁用 Windows titlebar overlay 更新（`linux-disable-titlebar-overlay-update`），提高 `BaseWindow` max listeners 上限（`linux-basewindow-max-listeners`）。
-  - 修复顶栏与主视图/返回栏/登录页坐标重叠，并在原生边框下精简顶栏高度与布局（`linux-topbar-*`、`linux-mainview-bounds-layout`、`linux-backbar-bounds-layout`、`linux-signin-bounds-layout`、`97cd068`）。
+  - 修复顶栏与主视图/返回栏/登录页坐标重叠，并在原生边框下精简顶栏高度与布局（`linux-topbar-*`、`linux-mainview-bounds-layout`、`linux-backbar-bounds-layout`、`linux-signin-bounds-layout`、`97cd068`）；随后移除自定义顶栏、启用自动隐藏原生菜单，并在 Preferences 菜单注入“桌面版设置”入口（`32124b2`）。
+  - Wayland 全局快捷键修复与 `--toggle` 支持（`561e9f3`）：在 `linux.cjs` 追加启用 `GlobalShortcutsPortalPreferredTrigger` 以支持 GNOME Wayland 注册；在 Wayland 会话下跳过基于窗口 `bounds` 的全屏快捷键抑制，避免平铺 WM 误吞快捷键与 AT-SPI 同步阻塞；在 `second-instance` 中新增 `--toggle`（`linux-second-instance-toggle` + `toggleMainWindow`），供不支持 `GlobalShortcuts` Portal 的平铺 WM 通过合成器命令切换主窗口显隐。
   - 持久化并恢复主窗口与 Mini Chat 位置与尺寸，覆盖 move、resize、hide 到托盘、show 与多显示器工作区越界校正（`8bf691e`）。
   - 为 Linux 自定义 Tasks、命令沙箱、全文件系统访问、CDP 浏览器工具、脚本执行与 Antigravity MCP 设置项补充 `en`/`zh_CN`/`zh_TW`/`ja`/`ko` 本地化消息并同步覆盖 `_locales/*/messages.json` 文案（`20eace9`、`66e7419`）。
 - **回归验证项**：
   - 主窗口与 Mini Chat 拖动/缩放、关闭到托盘再唤起、完整重启后尺寸与位置准确恢复且不超出当前屏幕工作区。
   - 顶栏无 Windows 伪窗口控制按钮残留，不遮挡网页顶部控件、返回条或登录视图。
+  - Wayland 桌面（KDE / GNOME / 平铺 WM）下全局快捷键正常生效且平铺窗口占满屏幕时不被误吞；运行 `gemini-desktop --toggle` 可正常切换主窗口显示与隐藏。
   - 窄窗口下设置页布局无截断重叠（`linux-narrow-settings-layout`）；切换中/英/日/韩等语言时设置页面无缺失键或英文硬编码回退异常。
 
 #### 3. XDG 目录规范与 Electron `userData` 统一
@@ -137,12 +142,12 @@ make test
 
 #### 5. 本地 Tasks 连接器核心、gRPC 通信与 P0 安全加固
 
-- **涉及提交**：`718ce7d`、`7cb0da7`、`3d7c7e4`、`57615b8`、`cdd2db0`、`97de29e`、`782cbaa`
+- **涉及提交**：`718ce7d`、`7cb0da7`、`3d7c7e4`、`57615b8`、`cdd2db0`、`97de29e`、`782cbaa`、`561e9f3`
 - **主要改动**：
   - 实现 Go 连接器（[`gemini-desktop-bin/connector/`](gemini-desktop-bin/connector/)）按需拉起、Unix Socket IPC 通信及平台适配补丁（`linux-connector-*`）。
   - 修正 `GeminiNotifyService` gRPC 服务路径，支持 `HTTPS_PROXY`/`HTTP_PROXY`/`NO_PROXY` 代理环境变量及独立 `connector.log` 输出（`3d7c7e4`）。
   - 实施 P0 安全加固（`cdd2db0`、`782cbaa`）：`bubblewrap` 命令沙箱命名空间隔离与无 `bwrap` 环境受控降级、防符号链接逃逸的安全文件读写（`safeopen.go` / `view_file`）、文件修改前自动备份与保留清理、`connector.log` 轮转（`logrotate.go`）、运行态健康监控与环境恢复（`monitor.go`）以及僵尸子进程回收。
-  - 在设置页提供命令沙箱开关及文件工具全文件系统访问开关（切换受限已连接目录 vs 上报 `CapabilityFullFSAccess = 497`，`97de29e`、`85f9308`）。
+  - 在设置页提供命令沙箱开关及文件工具全文件系统访问开关（切换受限已连接目录 vs 上报 `CapabilityFullFSAccess = 497`，`97de29e`、`85f9308`），并支持沙箱策略热重载与能力位实时同步（`SET_SANDBOX_POLICY` 透传 `browser_tools`/`browser_script_tools`，`561e9f3`）。
 - **回归验证项**：
   - 启用本地 Tasks 时连接器按需拉起，代理环境下设备注册（`RegisterDevice`）、心跳与双向流正常工作，`connector.log` 按预期大小轮转。
   - 文件访问受限状态下，`list_dir`、`view_file`、`write_to_file`、`replace_file_content`、`multi_replace_file_content`、`find_by_name`、`grep_search`、`find_folders`、`connect_folders` 均拒绝越界路径与 symlink 逃逸；开启全文件系统开关后注册上报 capability `497`。
@@ -164,9 +169,10 @@ make test
 
 #### 7. 开发调试、多发行版打包与 CI/CD 发布
 
-- **涉及提交**：`2f1b6a7`、`1239243`、`0d0f429`、`782cbaa`、`b3f959f`、`6c85a07`、`979d808`、`859a47c`、`fa6e7ef`
+- **涉及提交**：`2f1b6a7`、`1239243`、`0d0f429`、`782cbaa`、`b3f959f`、`6c85a07`、`979d808`、`859a47c`、`fa6e7ef`、`afe83a5`、`fb0b83b`、`7db17b3`、`f2777ea`、`d0d6d5a`
 - **主要改动**：
-  - 新增 [`Makefile`](Makefile)、[`scripts/build.sh`](scripts/build.sh)、[`scripts/release.sh`](scripts/release.sh) 与 [`.github/workflows/release.yml`](.github/workflows/release.yml)，统一管理测试、开发调试、多发行版打包（`.pkg.tar.zst`、`.deb`、`.rpm`、`.AppImage`）以及 AUR / GitHub Release 发布流程（版本从 `1.24.6-2` 迭代至 `v1.24.6-6`）。
+  - 新增 [`Makefile`](Makefile)、[`scripts/build.sh`](scripts/build.sh)、[`scripts/release.sh`](scripts/release.sh) 与 [`.github/workflows/release.yml`](.github/workflows/release.yml)，统一管理测试、开发调试、多发行版打包（`.pkg.tar.zst`、`.deb`、`.rpm`、`.AppImage`）以及 AUR / GitHub Release 发布流程（版本从 `1.24.6-2` 迭代至 `v1.24.6-8`）。
+  - CI 自动同步发布 `gemini-desktop-linux`、`-bin`、`-git` 三个 AUR 包并在包描述中标明非官方版本（`fb0b83b`、`7db17b3`）；在 `.gitignore` 中忽略 `gemini-desktop-bin` 下的 `makepkg` 构建产物（`f2777ea`）。
   - `make dev` 优先调用真实 `/usr/lib/electron44/electron` 二进制绕过 Arch wrapper 对调试开关的屏蔽（`1239243`）。
   - CI 工作流安装 Arch `PKGBUILD` 构建依赖并禁用 debug split package（`0d0f429`），启用容器 `--init` reaper 修复孤儿/僵尸孙进程导致的测试挂起（`782cbaa`）。
 - **回归验证项**：
@@ -174,10 +180,12 @@ make test
   - `make dev` 可正常开启 `--remote-debugging-port=9224` 供 CDP 调试连接。
   - 上游版本升级时通过 `make bump PKGVER=... CRX_URL=...` 能正常更新 `PKGBUILD`、`.SRCINFO` 并打包产出全部 4 种发行版安装包。
 
-### 提交索引（`75953f2..97cd068`）
+</details>
+
+### 提交索引
 
 <details>
-<summary>展开全部 40 个提交记录（按时间正序）</summary>
+<summary>展开全部提交记录（按时间正序）</summary>
 
 | 提交 | 日期 | 归属模块 | 改动摘要 |
 | --- | --- | --- | --- |
@@ -221,6 +229,14 @@ make test
 | `a7fc8f1` | 2026-12-02 | 原生登录 | 新增 `linux-auth.cjs` 实现原生浏览器 OAuth 登录（`argoLib`） |
 | `1dbed7a` | 2026-12-02 | 设置 UI | 原生登录激活时隐藏冗余的 Tasks 独立授权行 |
 | `97cd068` | 2026-12-02 | 顶栏样式 | 在原生窗口边框下精简顶栏样式与布局 |
+| `7ff3ae8` | 2026-12-02 | 文档 | 整理 `75953f2` 以来的改动记录与上游回归验证参考 |
+| `32124b2` | 2026-12-02 | 桌面布局 / 菜单 | 移除自定义顶栏、启用自动隐藏原生菜单并在 Preferences 菜单添加桌面版设置入口 |
+| `afe83a5` | 2026-12-02 | 版本发布 | 发布版本更新至 `v1.24.6-7` |
+| `fb0b83b` | 2026-12-02 | CI / AUR | 自动发布 source、bin、git 三个 AUR 包 |
+| `7db17b3` | 2026-12-02 | AUR | 在包描述中标明非官方版本 |
+| `f2777ea` | 2026-12-02 | 工程维护 | 在 `.gitignore` 中忽略 `gemini-desktop-bin` 下的 makepkg 构建产物 |
+| `561e9f3` | 2026-12-02 | Tasks / Wayland 快捷键 | 沙箱策略热重载与能力位实时同步；修复 Wayland 全局快捷键（`GlobalShortcutsPortalPreferredTrigger`、Wayland 跳过 `bounds` 全屏抑制）并新增 `--toggle` |
+| `d0d6d5a` | 2026-12-02 | 版本发布 | 发布版本更新至 `v1.24.6-8` |
 
 </details>
 
