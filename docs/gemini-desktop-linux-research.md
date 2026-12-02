@@ -14,6 +14,7 @@
 | **Windows 版（`GeminiSetup.exe` -> v1.21.1）** | 标准 **Electron 45.3.3** 应用。`app.asar` 仅 473 KB、无加密、无额外 `node_modules`；两个 Win32 原生组件中的 `gemini_native.node` 已在主进程内置降级逻辑。**高度适合通过“解包 `app.asar` + Linux 原生 Electron 45”移植到 Linux**。 |
 | **Windows 版是否具备 Antigravity 模式** | **不具备**。当前 Windows `1.21.1` 正式版完全不包含 Antigravity、Cowork、MCP、AgentBrowser 或 CUA 实现，仅预留了未激活的 Tasks / Connected Folders 设置页壳子与空 stub。 |
 | **`Gemini.app` 内置 `agy` 与独立 CLI `agy` 差异** | 两者内核同源（Go 编译），但**登录渠道不同**：`Gemini.app` 走自身 Argo OAuth 申请含 `auth/aicode`、`auth/gemini` 的全套 Scope，再通过本地 `HostBridgeService/GetOAuthToken` 给 `Helpers/agy` 供票；独立 CLI `agy` 走 Antigravity CLI 专属 OAuth 通道。HostBridge 协议已完全复刻并在 Linux 实测可用；Desktop client（`839509190550-l232…`）的 `XOR 0x5a` 混淆 `client_secret` 已从 `Gemini` 主程序静态还原并通过 token 端点 oracle 验证，完整过程见 [`agy-gemini-devlog.md`](./agy-gemini-devlog.md)。 |
+| **Windows 内测版（`1.24.6` teamfood）与 Arch Linux 实装** | Windows `1.24.6` teamfood 已内置完整本地 Task 与 `GeminiConnector.exe`（Go + `GeminiNotifyService` gRPC + Named Pipe NDJSON）。已在 `gemini-desktop-bin/` 基于 AUR 上游完成 `1.24.6-3` Arch Linux 打包适配（系统 `electron44` + Rust N-API + 零依赖 Go `gemini-connector`）、修复标题栏与 `WebContentsView` 重叠问题，并完成真实 Google 账号 OAuth、云端 `RegisterDevice` 与多轮 `ExecuteRemoteTools` 本地工具端到端实测通过。 |
 
 ---
 
@@ -269,3 +270,50 @@ Desktop client（`839509190550-l232…`）的静态 `client_secret` 与 loopback
 `webcredential/scopedCredentialExchange` 探针结论：无 Cookie 时报 `No FST tokens provided.`；带任意 Google 会话 Cookie 时报 `FST token is empty.`；把 `refresh_token` 填成 `__Secure-1PSIDTS`、`SID`、`__Secure-1PSID` 等任一 Cookie 值均为 `server_error`。即该接口需要一种由官方客户端生成/持有的 FST 令牌，不能直接用浏览器 Cookie 复刻。
 
 完整过程与复现命令见 `docs/agy-gemini-devlog.md`。
+
+---
+
+## 十一、Windows 1.24.6（teamfood）本地 Task 跟进与 Arch Linux 实装进展（2026-12-02）
+
+### 1. 基线与产物结构
+
+- **上游基线**：在 AUR `gemini-desktop-bin`（commit `31a6605`，原版 `1.15.0`）基础上升级至 Windows `teamfood` `1.24.6-3`（Omaha 验证为截至 2026-12-01 最新实包，内层安装器为 `GeminiSetup-teamfood-1.24.6_uncompressed.exe`），全部产物位于 `gemini-desktop-bin/`。
+- **运行时与构建栈**：
+  - 壳层：系统 `electron44`（44.11.2），通过 `prepare.cjs` + `linux-patches.json`（58 条 ast-grep 语义规则）与 `linux.cjs` 注入 Linux 集成（含 `package.json` 补回 `"version": "1.24.6"`）。
+  - 原生模块：Rust 2024 `gemini_native.node`（`native.rs`），新增 `openCurrentUserNamedPipeFd`（映射 `\\.\pipe\Google.Gemini.Connector` 至 `$XDG_RUNTIME_DIR/google-gemini-connector.sock` 并校验 `SO_PEERCRED` UID）、`logFile` 轮转对象、`getMachineDeviceIdentifier`、`removeTreeBestEffort` 等。
+  - 本地 Connector：`gemini-desktop-bin/connector/` 下纯 Go 1.27 标准库实现（零第三方依赖，离线编译为 `/usr/lib/gemini-desktop/gemini-connector`），通过 `connector--*` 扁平软链接接入 `PKGBUILD` 并由 `prepare()` 还原目录树。
+
+### 2. 1.24.6 实包逆向关键发现
+
+- **Electron 主版本与元数据**：Windows 实包内 `version` 文件为 `45.5.0`，且 `package.json` 移除了 `"version"` 字段（Windows 上由 PE 资源提供），经逐项 API 排查与实测完全兼容 Arch 的 `electron44`。
+- **混淆符号防误匹配**：`1.15.0` 的 `linux-patches.json` 在 `1.24.6` 中有 21 条失效及 2 条高危误匹配（`sn()` 实为 HTTPS URL 校验、`nl()` 实为页面重载，而真正的更新定时器/弹窗为 `S_()`/`Iv()`）。已全部改写为字符串与 AST 语义锚点。
+- **Shell <-> Connector 协议**：Electron 通过 `openCurrentUserNamedPipeFd` + `net.Socket({fd})` 收发 `\n` 分隔 NDJSON（`HELLO`/`TOKEN`/`CLEAR_ACCOUNT`/`SET_SESSIONS`/`LIST_FOLDERS`/`MOUNT_FOLDER`/`ATTACH_FOLDER`/`DETACH_FOLDER`/`UNMOUNT_FOLDER`/`SET_ALLOW_FOLDER_SEARCH`/`BYE` 与 `REPLY`/`FOLDERS_CHANGED`/`TOKEN_REQUEST`/`BACKUP_OUTCOME`），Connector 通过 `--parent_pid` watchdog 随宿主退出自动清理。
+- **云端 gRPC 协议**：对 `robinfrontend-pa.googleapis.com:443` 走 HTTP/2 gRPC + `Authorization: Bearer <token>`（不发 macOS/iOS 专有 header），调用 `/assistant.mobile.robin.notify.GeminiNotifyService/RegisterDevice`（`app_version: "1.8.0"`、10 个 `ClientCapability` 编号）与 `/assistant.mobile.robin.notify.GeminiNotifyService/ExecuteRemoteTools` 双向流；`FunctionResponse.response` 使用 `beyond.Struct`（`RobinStruct`），工具异常以软结果返回而不中断流。
+- **本地工具集**：对齐 12 个本地工具（`ListDir`、`ViewFile`、`WriteToFile`、`ReplaceFileContent`、`MultiReplaceFileContent`、`FindByName`、`GrepSearch`、`RunCommand`、`CommandStatus`、`SendCommandInput`、`FindFolders`、`ConnectFolders`），兼容 PascalCase/snake_case 参数、编辑前备份与 `IgnoreBackupFailure`、30 天过期清理与多账号 `connected_folders.json`。
+
+### 3. 关键里程碑与问题修复
+
+1. **初始 1.24.6 移植与标题栏重叠修复（`718ce7d`）**：
+   - 主窗口改为 `frame: true, autoHideMenuBar: true` 并屏蔽 `setTitleBarOverlay`，`top_bar.html` 消除右侧 `138px` Windows 控件预留空白与 `-webkit-app-region: drag` 冲突并补全底边线；`rb()` / `$u()` / `Xv()` / `Eg()` 统一接入 `computeLayoutBounds` 进行最小化守卫与高度钳位。
+   - 在 Settings -> Tasks 隐藏仅限 Win11 24H2 的 Windows Update 按钮，提示 Linux `bubblewrap (bwrap)` 沙箱说明，并在 `linux.cjs` 实现 PKCE Loopback OAuth 与凭证持久化。
+2. **Tasks 设置页未授权前不可操作修复（`7cb0da7`）**：
+   - 修复 `df()` 门控仅在已有 OAuth Token 时才允许拉起 `gemini-connector` 的缺陷，改为只要 `gemini-connector` 存在即按需拉起；在 Settings -> Tasks 增加常驻 `Google Tasks authorization`（`Authorize Tasks` / `Sign out Tasks`）设置项；在 `folders.go` 实现从预授权 `default` 账号向已授权账号自动迁移目录与搜索开关；清理 `BaseWindow` `MaxListenersExceededWarning` 与 `minichat` 快捷键重复注册。
+3. **云端服务路径对齐与日志完善（`3d7c7e4`）**：
+   - 修正 `connector/internal/rpc/services.go` 中误用的 `RobinFrontendService` 路径为实包 `/assistant.mobile.robin.notify.GeminiNotifyService/`（解决云端 `rpc status 12` 注册失败），为 gRPC Transport 补充 `http.ProxyFromEnvironment`，并将 Connector 日志双写至 `~/.local/state/gemini-desktop/connector.log`。
+
+### 4. 真机端到端验证结果
+
+- **Arch 打包与单测**：`makepkg --verifysource`、`makepkg -f --clean`、`diff -u .SRCINFO <(makepkg --printsrcinfo)`、`namcap`（0 error）与 Go 全部 6 个包 `go test -race -count=1 ./...` 均通过。
+- **X11 图形界面**：在 `DISPLAY=:0.0` 下验证默认、缩放、最大化、还原窗口下 `topBar`（`36px`）与 `mainView`（`y === 36`）零重叠，Settings -> Tasks 开关与添加目录正常可用并持久化至 `connected_folders.json`。
+- **真实云端任务执行**：在图形界面完成 Google 账号 OAuth 授权后，`connector.log` 与 `gemini.log` 全程 0 `[WARN]` / 0 `[ERROR]`，成功完成 `RegisterDevice` 与 4 轮 `ExecuteRemoteTools` 对话，云端实测调用 `list_dir`、`find_by_name`、`grep_search`、`view_file`、`write_to_file`、`replace_file_content`、`multi_replace_file_content`、`connect_folders`、`run_command` 全部正常返回。
+
+### 5. 已知差异与构建使用
+
+- **与 Windows / macOS 的差异**：Linux 侧用 `bubblewrap`（`bwrap`，缺失时退回受控工作目录隔离）替代 Windows `exebox`；用 Loopback OAuth 替代闭源 `argoLib`；macOS `1.150.3` 独占的本地 MCP Server、Browser Tools、CUA 与 Client Workspace 不在本轮对标范围内；云端首轮调用 `list_mcp` 探测时目前走 `ListMcpServers` 未覆盖的软错误回退（不影响工具执行，后续可补充 `list_mcp` 别名返回空列表）。Wayland 下 `GlobalShortcutsPortal` 与 AT-SPI 尚待真机验证。
+- **构建与安装**：
+
+```bash
+sudo pacman -S --needed bubblewrap
+cd gemini-desktop-bin
+makepkg -si
+```
