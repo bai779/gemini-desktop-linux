@@ -12,7 +12,7 @@ CRX_URL ?=
 CRX_SHA256 ?=
 MSG ?=
 
-.PHONY: help dev test build build-arch build-deb build-rpm build-appimage bump publish clean clean-all
+.PHONY: help dev test build build-arch build-deb build-rpm build-appimage bump publish publish-aur clean clean-all
 
 help:
 	@echo "Gemini Desktop Linux workflow targets:"
@@ -24,7 +24,8 @@ help:
 	@echo "  make build-rpm       Build Fedora/RHEL package (.rpm) into dist/"
 	@echo "  make build-appimage  Build standalone AppImage into dist/"
 	@echo "  make bump            Update PKGBUILD/.SRCINFO version, commit, and create git tag"
-	@echo "  make publish         Push main + tag, publish to AUR, and trigger GitHub Release"
+	@echo "  make publish         Push main + tag so CI builds GitHub Release and syncs AUR"
+	@echo "  make publish-aur     Manually generate, verify, and push all AUR packages"
 	@echo "  make clean           Remove dist/, .tmp/dev/, and .tmp/build/ (keep .tmp/cache/)"
 	@echo "  make clean-all       Remove dist/ and all .tmp/ build & download caches"
 	@echo ""
@@ -76,6 +77,9 @@ bump:
 
 publish:
 	@MSG="$(MSG)" bash scripts/release.sh publish
+
+publish-aur:
+	@MSG="$(MSG)" bash scripts/release.sh publish-aur
 
 clean:
 	@rm -rf dist .tmp/dev .tmp/build

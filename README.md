@@ -4,10 +4,12 @@ Google Gemini 桌面客户端的非官方 Linux 移植，面向 `x86_64`。项�
 
 ## 安装
 
-Arch Linux 用户可以通过 AUR 安装 [`gemini-desktop-linux`](https://aur.archlinux.org/packages/gemini-desktop-linux)：
+Arch Linux 用户可通过 AUR 安装（推荐直接使用 CI 预编译的 `-bin` 包，无需拉取上游包或本机编译）：
 
 ```bash
-yay -S gemini-desktop-linux
+yay -S gemini-desktop-linux-bin   # 预编译版（推荐，拉取 GitHub Release 产物）
+yay -S gemini-desktop-linux       # 源码编译版（跟踪 Release tag）
+yay -S gemini-desktop-linux-git   # 开发版（跟踪最新 main 分支）
 ```
 
 也可从 [GitHub Releases](https://github.com/xxnuo/gemini-desktop-linux/releases) 选择对应发行版的构建产物。Arch 包使用系统 `electron44`，其余格式自带 Electron。

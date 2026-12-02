@@ -8,8 +8,9 @@ SRC_DIR="${REPO_ROOT}/gemini-desktop-bin"
 PKGBUILD_PATH="${SRC_DIR}/PKGBUILD"
 SRCINFO_PATH="${SRC_DIR}/.SRCINFO"
 CACHE_DIR="${REPO_ROOT}/.tmp/cache"
-AUR_REPO_DIR="${REPO_ROOT}/.tmp/aur-publish/aur-repo"
-AUR_REMOTE="${AUR_REMOTE:-ssh://aur@aur.archlinux.org/gemini-desktop-linux.git}"
+AUR_OUT_DIR="${REPO_ROOT}/.tmp/aur-out"
+AUR_REPO_DIR="${REPO_ROOT}/.tmp/aur-publish"
+AUR_PACKAGES=(gemini-desktop-linux gemini-desktop-linux-bin gemini-desktop-linux-git)
 
 require_cmd() {
   local cmd
@@ -161,66 +162,73 @@ cmd_publish() {
   git -C "$REPO_ROOT" push origin main
   git -C "$REPO_ROOT" push origin "$tag"
 
-  echo "Syncing AUR repository (${AUR_REMOTE})..."
-  mkdir -p "$(dirname "$AUR_REPO_DIR")"
-  if [[ ! -d "${AUR_REPO_DIR}/.git" ]]; then
-    rm -rf "$AUR_REPO_DIR"
-    git clone "$AUR_REMOTE" "$AUR_REPO_DIR"
-  else
-    git -C "$AUR_REPO_DIR" checkout master
-    git -C "$AUR_REPO_DIR" pull --rebase origin master
-  fi
-
-  find "$AUR_REPO_DIR" -mindepth 1 -maxdepth 1 ! -name '.git' -exec rm -rf {} +
-  cp "$PKGBUILD_PATH" "${AUR_REPO_DIR}/PKGBUILD"
-  cp "$SRCINFO_PATH" "${AUR_REPO_DIR}/.SRCINFO"
-
-  (
-    cd "$AUR_REPO_DIR"
-    local unexpected
-    unexpected="$(find . -mindepth 1 -maxdepth 1 ! -name '.git' ! -name 'PKGBUILD' ! -name '.SRCINFO')"
-    if [[ -n "$unexpected" ]]; then
-      echo "Error: unexpected files in AUR repo: ${unexpected}" >&2
-      exit 1
-    fi
-    diff -u .SRCINFO <(makepkg --printsrcinfo)
-    if [[ -n "$(git status --porcelain)" ]]; then
-      local aur_msg="Update to ${PKGVER}-${PKGREL}"
-      if [[ -n "${MSG:-}" ]]; then
-        aur_msg="${aur_msg}: ${MSG}"
-      fi
-      git add PKGBUILD .SRCINFO
-      git commit -m "$aur_msg"
-      git push origin master
-      echo "Pushed ${PKGVER}-${PKGREL} to AUR master."
-    else
-      echo "AUR repository already up to date for ${PKGVER}-${PKGREL}."
-    fi
-  )
-
   echo ""
-  echo "Publish complete:"
+  echo "Publish complete (GitHub Actions will build Release assets and sync AUR):"
   echo "  Tag            : ${tag}"
-  echo "  AUR            : https://aur.archlinux.org/packages/${PKGNAME}"
   echo "  GitHub Actions : https://github.com/xxnuo/gemini-desktop-linux/actions"
   echo "  GitHub Release : https://github.com/xxnuo/gemini-desktop-linux/releases/tag/${tag}"
+  local pkg
+  for pkg in "${AUR_PACKAGES[@]}"; do
+    echo "  AUR            : https://aur.archlinux.org/packages/${pkg}"
+  done
 
   if command -v gh >/dev/null 2>&1; then
     gh run list --repo xxnuo/gemini-desktop-linux --workflow=release.yml --limit 3 2>/dev/null || true
   fi
 }
 
+cmd_publish_aur() {
+  require_cmd git makepkg sha256sum
+  load_pkgbuild_meta
+  verify_srcinfo_sync
+
+  local tag="v${PKGVER}-${PKGREL}"
+  local pkg_name="${PKGNAME}-${PKGVER}-${PKGREL}-x86_64.pkg.tar.zst"
+  local pkg_file="${BIN_PKG:-${REPO_ROOT}/dist/${pkg_name}}"
+
+  if [[ ! -f "$pkg_file" ]]; then
+    require_cmd curl
+    local dl_dir="${REPO_ROOT}/.tmp/cache/release"
+    mkdir -p "$dl_dir"
+    pkg_file="${dl_dir}/${pkg_name}"
+    local dl_url="https://github.com/xxnuo/gemini-desktop-linux/releases/download/${tag}/${pkg_name}"
+    echo "Downloading ${dl_url}..."
+    curl -fL --retry 3 -o "${pkg_file}.part" "$dl_url"
+    mv "${pkg_file}.part" "$pkg_file"
+  fi
+
+  local bin_sha256
+  bin_sha256="$(sha256sum "$pkg_file" | awk '{print $1}')"
+
+  local pkg_list=("${AUR_PACKAGES[@]}")
+  if [[ -n "${AUR_PKGS:-}" ]]; then
+    read -r -a pkg_list <<< "$AUR_PKGS"
+  fi
+
+  rm -rf "$AUR_OUT_DIR"
+  mkdir -p "$AUR_OUT_DIR"
+  bash "${SCRIPT_DIR}/aur.sh" generate --out-dir "$AUR_OUT_DIR" --bin-sha256 "$bin_sha256" "${pkg_list[@]}"
+  bash "${SCRIPT_DIR}/aur.sh" verify --out-dir "$AUR_OUT_DIR" --bin-pkg "$pkg_file" "${pkg_list[@]}"
+
+  local push_args=(--out-dir "$AUR_OUT_DIR" --work-dir "$AUR_REPO_DIR")
+  if [[ -n "${MSG:-}" ]]; then
+    push_args+=(--msg "$MSG")
+  fi
+  bash "${SCRIPT_DIR}/aur.sh" push "${push_args[@]}" "${pkg_list[@]}"
+}
+
 main() {
   if [[ $# -ne 1 ]]; then
-    echo "Usage: $0 {bump|publish}" >&2
+    echo "Usage: $0 {bump|publish|publish-aur}" >&2
     exit 1
   fi
 
   case "$1" in
     bump) cmd_bump ;;
     publish) cmd_publish ;;
+    publish-aur) cmd_publish_aur ;;
     *)
-      echo "Error: unknown command '$1'. Expected 'bump' or 'publish'." >&2
+      echo "Error: unknown command '$1'. Expected 'bump', 'publish', or 'publish-aur'." >&2
       exit 1
       ;;
   esac

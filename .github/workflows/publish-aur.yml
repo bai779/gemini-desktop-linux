@@ -1,0 +1,133 @@
+name: Publish AUR
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Optional release tag (defaults to version in gemini-desktop-bin/PKGBUILD)'
+        required: false
+        default: ''
+      packages:
+        description: 'Space-separated AUR packages to sync'
+        required: false
+        default: 'gemini-desktop-linux gemini-desktop-linux-bin gemini-desktop-linux-git'
+
+jobs:
+  publish-aur:
+    concurrency:
+      group: aur-publish
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    container:
+      image: archlinux:base-devel
+      options: --init
+    steps:
+      - name: Check AUR SSH secret
+        id: check_secret
+        shell: bash
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+        run: |
+          if [[ -z "$AUR_SSH_PRIVATE_KEY" ]]; then
+            echo "::error::AUR_SSH_PRIVATE_KEY secret is not set."
+            exit 1
+          fi
+
+      - name: Install Arch AUR publishing tools
+        shell: bash
+        run: |
+          pacman -Syu --noconfirm --needed git openssh namcap curl
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          fetch-depth: 0
+
+      - name: Generate and verify AUR packages
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PACKAGES: ${{ inputs.packages }}
+        run: |
+          useradd -m -s /bin/bash builder || true
+          chown -R builder:builder "$GITHUB_WORKSPACE"
+          git config --system --add safe.directory '*'
+
+          su - builder -c "env WORKSPACE=$(printf '%q' "$GITHUB_WORKSPACE") INPUT_TAG=$(printf '%q' "$INPUT_TAG") INPUT_PACKAGES=$(printf '%q' "$INPUT_PACKAGES") bash -euo pipefail -c '
+            cd \"\$WORKSPACE\"
+            source gemini-desktop-bin/PKGBUILD
+            release_tag=\"\${INPUT_TAG:-v\${pkgver}-\${pkgrel}}\"
+            read -r -a pkg_list <<< \"\$INPUT_PACKAGES\"
+            if (( \${#pkg_list[@]} == 0 )); then
+              pkg_list=(gemini-desktop-linux gemini-desktop-linux-bin gemini-desktop-linux-git)
+            fi
+
+            need_bin=0
+            for p in \"\${pkg_list[@]}\"; do
+              if [[ \"\$p\" == \"gemini-desktop-linux-bin\" ]]; then
+                need_bin=1
+                break
+              fi
+            done
+
+            mkdir -p .tmp/aur-out release-arch
+            gen_args=(--out-dir .tmp/aur-out)
+            verify_args=(--out-dir .tmp/aur-out)
+
+            if (( need_bin )); then
+              pkg_name=\"\${pkgname}-\${pkgver}-\${pkgrel}-x86_64.pkg.tar.zst\"
+              pkg_url=\"\${url}/releases/download/\${release_tag}/\${pkg_name}\"
+              pkg_file=\"release-arch/\${pkg_name}\"
+              echo \"Downloading \${pkg_url}...\"
+              curl -fL --retry 3 -o \"\$pkg_file\" \"\$pkg_url\"
+              bin_sha256=\"\$(sha256sum \"\$pkg_file\" | awk \"{print \\\$1}\")\"
+              gen_args+=(--bin-sha256 \"\$bin_sha256\")
+              verify_args+=(--bin-pkg \"\$pkg_file\")
+            fi
+
+            bash scripts/aur.sh generate \"\${gen_args[@]}\" \"\${pkg_list[@]}\"
+            bash scripts/aur.sh verify \"\${verify_args[@]}\" \"\${pkg_list[@]}\"
+          '"
+
+      - name: Configure SSH and Git for AUR
+        shell: bash
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+          AUR_USERNAME: ${{ vars.AUR_USERNAME || 'xxnuo' }}
+          AUR_EMAIL: ${{ vars.AUR_EMAIL || 'alexcheery5@gmail.com' }}
+        run: |
+          install -d -m 700 -o builder -g builder /home/builder/.ssh
+          printf '%s\n' "$AUR_SSH_PRIVATE_KEY" > /home/builder/.ssh/aur
+          chmod 600 /home/builder/.ssh/aur
+          ssh-keyscan -t ed25519,rsa aur.archlinux.org > /home/builder/.ssh/known_hosts
+          chmod 644 /home/builder/.ssh/known_hosts
+          printf '%s\n' \
+            'Host aur.archlinux.org' \
+            '  User aur' \
+            '  IdentityFile ~/.ssh/aur' \
+            '  IdentitiesOnly yes' \
+            '  StrictHostKeyChecking yes' \
+            > /home/builder/.ssh/config
+          chmod 600 /home/builder/.ssh/config
+          chown -R builder:builder /home/builder/.ssh
+
+          su - builder -c "env AUR_USERNAME=$(printf '%q' "$AUR_USERNAME") AUR_EMAIL=$(printf '%q' "$AUR_EMAIL") bash -euo pipefail -c '
+            git config --global user.name \"\$AUR_USERNAME\"
+            git config --global user.email \"\$AUR_EMAIL\"
+            git config --global init.defaultBranch master
+          '"
+
+      - name: Push AUR packages
+        shell: bash
+        env:
+          INPUT_PACKAGES: ${{ inputs.packages }}
+        run: |
+          su - builder -c "env WORKSPACE=$(printf '%q' "$GITHUB_WORKSPACE") INPUT_PACKAGES=$(printf '%q' "$INPUT_PACKAGES") bash -euo pipefail -c '
+            cd \"\$WORKSPACE\"
+            read -r -a pkg_list <<< \"\$INPUT_PACKAGES\"
+            if (( \${#pkg_list[@]} == 0 )); then
+              pkg_list=(gemini-desktop-linux gemini-desktop-linux-bin gemini-desktop-linux-git)
+            fi
+            bash scripts/aur.sh push --out-dir .tmp/aur-out --work-dir .tmp/aur-publish \"\${pkg_list[@]}\"
+          '"

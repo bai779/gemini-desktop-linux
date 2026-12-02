@@ -10,6 +10,11 @@ on:
         description: 'Optional existing git tag to release (leave empty to build artifacts only)'
         required: false
         default: ''
+      publish_aur:
+        description: 'Publish AUR packages after releasing'
+        type: boolean
+        required: false
+        default: true
 
 permissions:
   contents: write
@@ -168,3 +173,114 @@ jobs:
               --title "$RELEASE_TAG" \
               --generate-notes
           fi
+
+  publish-aur:
+    needs: [release]
+    if: (startsWith(github.ref, 'refs/tags/v') || inputs.tag != '') && (github.event_name != 'workflow_dispatch' || inputs.publish_aur)
+    concurrency:
+      group: aur-publish
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    container:
+      image: archlinux:base-devel
+      options: --init
+    steps:
+      - name: Check AUR SSH secret
+        id: check_secret
+        shell: bash
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+        run: |
+          if [[ -z "$AUR_SSH_PRIVATE_KEY" ]]; then
+            echo "::warning::AUR_SSH_PRIVATE_KEY secret is not set; skipping AUR publish."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install Arch AUR publishing tools
+        if: steps.check_secret.outputs.skip != 'true'
+        shell: bash
+        run: |
+          pacman -Syu --noconfirm --needed git openssh namcap
+
+      - name: Checkout repository
+        if: steps.check_secret.outputs.skip != 'true'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          fetch-depth: 0
+
+      - name: Download Arch package artifact
+        if: steps.check_secret.outputs.skip != 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: arch-pkg
+          path: release-arch
+
+      - name: Generate and verify AUR packages
+        if: steps.check_secret.outputs.skip != 'true'
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          useradd -m -s /bin/bash builder || true
+          chown -R builder:builder "$GITHUB_WORKSPACE"
+          git config --system --add safe.directory '*'
+
+          su - builder -c "env WORKSPACE=$(printf '%q' "$GITHUB_WORKSPACE") RELEASE_TAG=$(printf '%q' "$RELEASE_TAG") bash -euo pipefail -c '
+            cd \"\$WORKSPACE\"
+            source gemini-desktop-bin/PKGBUILD
+            expected_tag=\"v\${pkgver}-\${pkgrel}\"
+            if [[ -n \"\$RELEASE_TAG\" && \"\$RELEASE_TAG\" != \"\$expected_tag\" ]]; then
+              echo \"Error: release tag \$RELEASE_TAG does not match PKGBUILD version \$expected_tag.\" >&2
+              exit 1
+            fi
+            pkg_file=\"release-arch/\${pkgname}-\${pkgver}-\${pkgrel}-x86_64.pkg.tar.zst\"
+            if [[ ! -f \"\$pkg_file\" ]]; then
+              echo \"Error: expected Arch package not found at \$pkg_file\" >&2
+              exit 1
+            fi
+            bin_sha256=\"\$(sha256sum \"\$pkg_file\" | awk \"{print \\\$1}\")\"
+            mkdir -p .tmp/aur-out
+            bash scripts/aur.sh generate --out-dir .tmp/aur-out --bin-sha256 \"\$bin_sha256\"
+            bash scripts/aur.sh verify --out-dir .tmp/aur-out --bin-pkg \"\$pkg_file\"
+          '"
+
+      - name: Configure SSH and Git for AUR
+        if: steps.check_secret.outputs.skip != 'true'
+        shell: bash
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+          AUR_USERNAME: ${{ vars.AUR_USERNAME || 'xxnuo' }}
+          AUR_EMAIL: ${{ vars.AUR_EMAIL || 'alexcheery5@gmail.com' }}
+        run: |
+          install -d -m 700 -o builder -g builder /home/builder/.ssh
+          printf '%s\n' "$AUR_SSH_PRIVATE_KEY" > /home/builder/.ssh/aur
+          chmod 600 /home/builder/.ssh/aur
+          ssh-keyscan -t ed25519,rsa aur.archlinux.org > /home/builder/.ssh/known_hosts
+          chmod 644 /home/builder/.ssh/known_hosts
+          printf '%s\n' \
+            'Host aur.archlinux.org' \
+            '  User aur' \
+            '  IdentityFile ~/.ssh/aur' \
+            '  IdentitiesOnly yes' \
+            '  StrictHostKeyChecking yes' \
+            > /home/builder/.ssh/config
+          chmod 600 /home/builder/.ssh/config
+          chown -R builder:builder /home/builder/.ssh
+
+          su - builder -c "env AUR_USERNAME=$(printf '%q' "$AUR_USERNAME") AUR_EMAIL=$(printf '%q' "$AUR_EMAIL") bash -euo pipefail -c '
+            git config --global user.name \"\$AUR_USERNAME\"
+            git config --global user.email \"\$AUR_EMAIL\"
+            git config --global init.defaultBranch master
+          '"
+
+      - name: Push AUR packages
+        if: steps.check_secret.outputs.skip != 'true'
+        shell: bash
+        run: |
+          su - builder -c "env WORKSPACE=$(printf '%q' "$GITHUB_WORKSPACE") bash -euo pipefail -c '
+            cd \"\$WORKSPACE\"
+            bash scripts/aur.sh push --out-dir .tmp/aur-out --work-dir .tmp/aur-publish
+          '"
