@@ -20,7 +20,7 @@ const (
 )
 
 // BuildCapabilities returns the exact ClientCapability numbers for the active flags.
-func BuildCapabilities(netPolicy proto.NetworkAccessPolicy, allowPerChat, vmCoexist, fullFSAccess, pythonTool bool) []int32 {
+func BuildCapabilities(netPolicy proto.NetworkAccessPolicy, allowPerChat, vmCoexist, fullFSAccess, pythonTool, browserTools, browserScriptTools bool) []int32 {
 	caps := []int32{
 		proto.CapabilityCoreA,
 		proto.CapabilityCoreB,
@@ -35,6 +35,12 @@ func BuildCapabilities(netPolicy proto.NetworkAccessPolicy, allowPerChat, vmCoex
 	}
 	if fullFSAccess {
 		caps = append(caps, proto.CapabilityFullFSAccess)
+	}
+	if browserTools {
+		caps = append(caps, proto.CapabilityBrowserTools)
+		if browserScriptTools {
+			caps = append(caps, proto.CapabilityBrowserScriptTools)
+		}
 	}
 	if allowPerChat {
 		caps = append(caps, proto.CapabilityNetworkPerChat)

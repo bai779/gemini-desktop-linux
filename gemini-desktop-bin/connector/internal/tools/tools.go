@@ -39,6 +39,7 @@ type Dispatcher struct {
 	Backup              *BackupManager
 	Commands            *CommandManager
 	MCP                 *McpManager
+	Browser             *BrowserManager
 	EnableRemoteCommand bool
 	EnablePythonTool    bool
 	RunPythonTimeout    time.Duration
@@ -52,6 +53,7 @@ type Config struct {
 	Backup              *BackupManager
 	Commands            *CommandManager
 	MCP                 *McpManager
+	Browser             *BrowserManager
 	EnableRemoteCommand bool
 	EnablePythonTool    bool
 	RunPythonTimeout    time.Duration
@@ -74,6 +76,7 @@ func NewDispatcher(cfg Config) *Dispatcher {
 		Backup:              cfg.Backup,
 		Commands:            cmds,
 		MCP:                 cfg.MCP,
+		Browser:             cfg.Browser,
 		EnableRemoteCommand: cfg.EnableRemoteCommand,
 		EnablePythonTool:    cfg.EnablePythonTool,
 		RunPythonTimeout:    cfg.RunPythonTimeout,
@@ -118,6 +121,71 @@ func (d *Dispatcher) Dispatch(ctx context.Context, execCtx ExecContext, toolName
 		return d.handleListMcpServers(ctx, execCtx, args)
 	case "ExecuteMcp":
 		return d.handleExecuteMcp(ctx, execCtx, args)
+	case "BrowserListPages":
+		if d.Browser == nil {
+			return SoftError("Browser tools are unavailable on this Linux device.")
+		}
+		return d.Browser.ListPages(ctx, execCtx, args)
+	case "BrowserNewPage":
+		if d.Browser == nil {
+			return SoftError("Browser tools are unavailable on this Linux device.")
+		}
+		return d.Browser.NewPage(ctx, execCtx, args)
+	case "BrowserSelectPage":
+		if d.Browser == nil {
+			return SoftError("Browser tools are unavailable on this Linux device.")
+		}
+		return d.Browser.SelectPage(ctx, execCtx, args)
+	case "BrowserNavigate":
+		if d.Browser == nil {
+			return SoftError("Browser tools are unavailable on this Linux device.")
+		}
+		return d.Browser.Navigate(ctx, execCtx, args)
+	case "BrowserSnapshot":
+		if d.Browser == nil {
+			return SoftError("Browser tools are unavailable on this Linux device.")
+		}
+		return d.Browser.Snapshot(ctx, execCtx, args)
+	case "BrowserFind":
+		if d.Browser == nil {
+			return SoftError("Browser tools are unavailable on this Linux device.")
+		}
+		return d.Browser.Find(ctx, execCtx, args)
+	case "BrowserScroll":
+		if d.Browser == nil {
+			return SoftError("Browser tools are unavailable on this Linux device.")
+		}
+		return d.Browser.Scroll(ctx, execCtx, args)
+	case "BrowserClick":
+		if d.Browser == nil {
+			return SoftError("Browser tools are unavailable on this Linux device.")
+		}
+		return d.Browser.Click(ctx, execCtx, args)
+	case "BrowserFill":
+		if d.Browser == nil {
+			return SoftError("Browser tools are unavailable on this Linux device.")
+		}
+		return d.Browser.Fill(ctx, execCtx, args)
+	case "BrowserFillForm":
+		if d.Browser == nil {
+			return SoftError("Browser tools are unavailable on this Linux device.")
+		}
+		return d.Browser.FillForm(ctx, execCtx, args)
+	case "BrowserWaitFor":
+		if d.Browser == nil {
+			return SoftError("Browser tools are unavailable on this Linux device.")
+		}
+		return d.Browser.WaitFor(ctx, execCtx, args)
+	case "BrowserHandleDialog":
+		if d.Browser == nil {
+			return SoftError("Browser tools are unavailable on this Linux device.")
+		}
+		return d.Browser.HandleDialog(ctx, execCtx, args)
+	case "BrowserEvaluateScript":
+		if d.Browser == nil {
+			return SoftError("Browser tools are unavailable on this Linux device.")
+		}
+		return d.Browser.EvaluateScript(ctx, execCtx, args)
 	default:
 		return SoftError("Tool %q is not implemented on this Linux device.", toolName)
 	}
@@ -212,6 +280,32 @@ func canonicalToolName(name string) string {
 		return "ListMcpServers"
 	case "executemcp", "execute_mcp", "runmcptool", "run_mcp_tool":
 		return "ExecuteMcp"
+	case "browserlistpages", "browser_list_pages":
+		return "BrowserListPages"
+	case "browsernewpage", "browser_new_page":
+		return "BrowserNewPage"
+	case "browserselectpage", "browser_select_page":
+		return "BrowserSelectPage"
+	case "browsernavigate", "browser_navigate":
+		return "BrowserNavigate"
+	case "browsersnapshot", "browser_snapshot":
+		return "BrowserSnapshot"
+	case "browserfind", "browser_find":
+		return "BrowserFind"
+	case "browserscroll", "browser_scroll":
+		return "BrowserScroll"
+	case "browserclick", "browser_click":
+		return "BrowserClick"
+	case "browserfill", "browser_fill":
+		return "BrowserFill"
+	case "browserfillform", "browser_fill_form":
+		return "BrowserFillForm"
+	case "browserwaitfor", "browser_wait_for":
+		return "BrowserWaitFor"
+	case "browserhandledialog", "browser_handle_dialog":
+		return "BrowserHandleDialog"
+	case "browserevaluatescript", "browser_evaluate_script":
+		return "BrowserEvaluateScript"
 	default:
 		return name
 	}

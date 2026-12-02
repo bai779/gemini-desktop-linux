@@ -67,6 +67,9 @@ func parseFlags(args []string, errOut *os.File) (connector.Options, io.Closer, e
 	mcpConfig := fs.String("mcp_config", "", "Path to local MCP servers JSON config (default: ~/.config/gemini-desktop/mcp_servers.json)")
 	enableRemoteCmd := fs.Bool("enable_remote_command", true, "Allow RunCommand tool execution")
 	enablePython := fs.Bool("enable_python_tool", true, "Allow RunPython tool execution and advertise capability 471 when python3 is available")
+	enableBrowser := fs.Bool("enable_browser_tools", true, "Allow browser_* CDP tools and advertise capability 569 when a local CDP browser is reachable")
+	enableBrowserScripts := fs.Bool("enable_browser_script_tools", true, "Allow browser_evaluate_script and advertise capability 570 when browser tools are active")
+	browserCDPURL := fs.String("browser_cdp_url", "", "Explicit Chrome/Cromite CDP HTTP or WebSocket URL override (default: auto-discover 9222/9223)")
 	networkAccess := fs.String("network_access", "ask", "Command network access policy: ask, always, or never")
 	allowNetForChat := fs.Bool("enable_network_access_allow_for_chat", false, "Advertise per-chat network access capability (567)")
 	vmCoexistence := fs.Bool("enable_vm_coexistence", false, "Advertise VM coexistence capability (559)")
@@ -119,6 +122,9 @@ func parseFlags(args []string, errOut *os.File) (connector.Options, io.Closer, e
 		McpConfigPath:                *mcpConfig,
 		EnableRemoteCommand:          *enableRemoteCmd,
 		EnablePythonTool:             *enablePython,
+		EnableBrowserTools:           *enableBrowser,
+		EnableBrowserScriptTools:     *enableBrowserScripts,
+		BrowserCDPURL:                *browserCDPURL,
 		NetworkPolicy:                netPol,
 		EnableNetworkAccessAllowChat: *allowNetForChat,
 		EnableVMCoexistence:          *vmCoexistence,

@@ -36,6 +36,9 @@ type Options struct {
 	McpConfigPath                 string
 	EnableRemoteCommand           bool
 	EnablePythonTool              bool
+	EnableBrowserTools            bool
+	EnableBrowserScriptTools      bool
+	BrowserCDPURL                 string
 	NetworkPolicy                 proto.NetworkAccessPolicy
 	EnableNetworkAccessAllowChat  bool
 	EnableVMCoexistence           bool
@@ -58,6 +61,7 @@ type App struct {
 	sandbox       *tools.Sandbox
 	sandboxPolicy *tools.SandboxPolicyStore
 	mcp           *tools.McpManager
+	browser       *tools.BrowserManager
 	dispatcher    *tools.Dispatcher
 	tokens     *TokenSink
 	rpcClient  *rpc.Client
@@ -156,11 +160,20 @@ func NewApp(opts Options) (*App, error) {
 	}
 	app.mcp = tools.NewMcpManager(mcpPath, logger)
 
+	if opts.EnableBrowserTools {
+		browserCfgPath := ""
+		if strings.TrimSpace(opts.StateDir) != "" {
+			browserCfgPath = filepath.Join(stateDir, "browser.json")
+		}
+		app.browser = tools.NewBrowserManager(opts.BrowserCDPURL, opts.EnableBrowserScriptTools, browserCfgPath, logger)
+	}
+
 	app.dispatcher = tools.NewDispatcher(tools.Config{
 		Folders:             folders,
 		Backup:              backupMgr,
 		Commands:            tools.NewCommandManager(app.sandbox),
 		MCP:                 app.mcp,
+		Browser:             app.browser,
 		EnableRemoteCommand: opts.EnableRemoteCommand,
 		EnablePythonTool:    opts.EnablePythonTool,
 		NetworkPolicy:       opts.NetworkPolicy,
@@ -193,6 +206,9 @@ func NewApp(opts Options) (*App, error) {
 			}
 			if app.mcp != nil {
 				app.mcp.StopChat(chatID)
+			}
+			if app.browser != nil {
+				app.browser.StopChat(chatID)
 			}
 		},
 		Dispatcher:    app.dispatcher,
@@ -323,6 +339,9 @@ func (a *App) Run(ctx context.Context) error {
 		}
 		if a.mcp != nil {
 			a.mcp.CloseAll()
+		}
+		if a.browser != nil {
+			a.browser.CloseAll()
 		}
 	}()
 
@@ -457,7 +476,9 @@ func (a *App) registerDeviceOnce(ctx context.Context) error {
 	}
 	fullFS := a.sandboxPolicy != nil && !a.sandboxPolicy.RestrictFileTools()
 	pythonTool := a.opts.EnableRemoteCommand && a.opts.EnablePythonTool && tools.PythonAvailable()
-	caps := BuildCapabilities(a.opts.NetworkPolicy, a.opts.EnableNetworkAccessAllowChat, a.opts.EnableVMCoexistence, fullFS, pythonTool)
+	browserTools := a.opts.EnableBrowserTools && a.browser != nil && a.browser.Available()
+	browserScripts := browserTools && a.opts.EnableBrowserScriptTools
+	caps := BuildCapabilities(a.opts.NetworkPolicy, a.opts.EnableNetworkAccessAllowChat, a.opts.EnableVMCoexistence, fullFS, pythonTool, browserTools, browserScripts)
 	req := BuildRegisterDeviceRequest(
 		devID,
 		a.deviceName,

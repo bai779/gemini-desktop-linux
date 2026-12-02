@@ -42,9 +42,11 @@ const (
 	CapabilityCoreG          int32 = 524
 	CapabilityPythonTool     int32 = 471 // CAPABILITY_CLIENT_PYTHON_TOOL
 	CapabilityFullFSAccess   int32 = 497 // CAPABILITY_JANUS_FULL_FS_ACCESS
-	CapabilityNetworkNever   int32 = 503 // when --network_access=never
-	CapabilityVMCoexistence  int32 = 559 // when --enable_vm_coexistence
-	CapabilityNetworkPerChat int32 = 567 // when --enable_network_access_allow_for_chat
+	CapabilityNetworkNever       int32 = 503 // when --network_access=never
+	CapabilityVMCoexistence      int32 = 559 // when --enable_vm_coexistence
+	CapabilityNetworkPerChat     int32 = 567 // when --enable_network_access_allow_for_chat
+	CapabilityBrowserTools       int32 = 569 // CAPABILITY_CLIENT_CUA_BROWSER_TOOLS
+	CapabilityBrowserScriptTools int32 = 570 // CAPABILITY_CLIENT_CUA_BROWSER_SCRIPT_TOOLS
 )
 
 // Locale represents assistant.mobile.robin.Locale.

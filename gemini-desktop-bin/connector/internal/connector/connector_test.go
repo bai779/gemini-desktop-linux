@@ -19,28 +19,40 @@ import (
 )
 
 func TestBuildCapabilitiesAndRegisterRequest(t *testing.T) {
-	capsAsk := BuildCapabilities(proto.NetworkAccessAsk, true, true, false, false)
+	capsAsk := BuildCapabilities(proto.NetworkAccessAsk, true, true, false, false, false, false)
 	wantAsk := []int32{379, 451, 467, 453, 491, 506, 524, 567, 559}
 	if !reflect.DeepEqual(capsAsk, wantAsk) {
 		t.Fatalf("capsAsk = %v, want %v", capsAsk, wantAsk)
 	}
 
-	capsNever := BuildCapabilities(proto.NetworkAccessNever, false, false, false, false)
+	capsNever := BuildCapabilities(proto.NetworkAccessNever, false, false, false, false, false, false)
 	wantNever := []int32{379, 451, 467, 453, 491, 506, 524, 503}
 	if !reflect.DeepEqual(capsNever, wantNever) {
 		t.Fatalf("capsNever = %v, want %v", capsNever, wantNever)
 	}
 
-	capsFullFS := BuildCapabilities(proto.NetworkAccessAsk, false, false, true, false)
+	capsFullFS := BuildCapabilities(proto.NetworkAccessAsk, false, false, true, false, false, false)
 	wantFullFS := []int32{379, 451, 467, 453, 491, 506, 524, 497}
 	if !reflect.DeepEqual(capsFullFS, wantFullFS) {
 		t.Fatalf("capsFullFS = %v, want %v", capsFullFS, wantFullFS)
 	}
 
-	capsPython := BuildCapabilities(proto.NetworkAccessAsk, false, false, false, true)
+	capsPython := BuildCapabilities(proto.NetworkAccessAsk, false, false, false, true, false, false)
 	wantPython := []int32{379, 451, 467, 453, 491, 506, 524, 471}
 	if !reflect.DeepEqual(capsPython, wantPython) {
 		t.Fatalf("capsPython = %v, want %v", capsPython, wantPython)
+	}
+
+	capsBrowserNoScript := BuildCapabilities(proto.NetworkAccessAsk, false, false, false, false, true, false)
+	wantBrowserNoScript := []int32{379, 451, 467, 453, 491, 506, 524, 569}
+	if !reflect.DeepEqual(capsBrowserNoScript, wantBrowserNoScript) {
+		t.Fatalf("capsBrowserNoScript = %v, want %v", capsBrowserNoScript, wantBrowserNoScript)
+	}
+
+	capsBrowserAll := BuildCapabilities(proto.NetworkAccessAsk, false, false, false, false, true, true)
+	wantBrowserAll := []int32{379, 451, 467, 453, 491, 506, 524, 569, 570}
+	if !reflect.DeepEqual(capsBrowserAll, wantBrowserAll) {
+		t.Fatalf("capsBrowserAll = %v, want %v", capsBrowserAll, wantBrowserAll)
 	}
 
 	req := BuildRegisterDeviceRequest("dev-1", "box", []string{"/w1"}, true, true, proto.NetworkAccessAlways, capsAsk, time.Unix(1770000000, 0))
