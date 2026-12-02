@@ -125,6 +125,7 @@ stage_app() {
 
   GEMINI_PKGVER="${PKGVER}" node "${SRC_DIR}/prepare.cjs" "$app_dir" "${SRC_DIR}/linux-patches.json"
   install -Dm644 "${SRC_DIR}/linux.cjs" "${app_dir}/src/linux.cjs"
+  install -Dm644 "${SRC_DIR}/linux-auth.cjs" "${app_dir}/src/linux-auth.cjs"
 
   local cargo_target="${CACHE_DIR}/cargo-target"
   local go_cache="${CACHE_DIR}/go-cache"
@@ -152,6 +153,7 @@ stage_app() {
 
   node --check "${app_dir}/src/main.js"
   node --check "${app_dir}/src/linux.cjs"
+  node --check "${app_dir}/src/linux-auth.cjs"
 }
 
 ensure_electron() {
@@ -371,6 +373,7 @@ cmd_test() {
   echo "Checking JS syntax..."
   node --check "${SRC_DIR}/prepare.cjs"
   node --check "${SRC_DIR}/linux.cjs"
+  node --check "${SRC_DIR}/linux-auth.cjs"
   echo "Running Go connector tests..."
   (
     cd "${SRC_DIR}/connector"
