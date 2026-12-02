@@ -369,6 +369,21 @@
     "fix": "$WIN.on(\"resized\", () => { $SAVE(\"resized\") }), require(\"./linux.cjs\").trackMinichatBounds($WIN, () => { u.isProgrammaticPositioning || u.windowDragTimer !== null || (ua($WIN), $SAVE(\"moved\")) }, () => { u.isProgrammaticPositioning || $SAVE(\"resized\") })"
   },
   {
+    "id": "linux-topbar-compact-height",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {
+      "pattern": {"context": "var $YE = 36", "selector": "variable_declarator"},
+      "inside": {
+        "kind": "variable_declaration",
+        "has": {"pattern": "\"topbar:open-menu\"", "stopBy": "end"},
+        "stopBy": "end"
+      }
+    },
+    "fix": "$YE = 30"
+  },
+  {
     "id": "linux-topbar-bounds-guard",
     "language": "JavaScript",
     "files": ["src/main.js"],
@@ -726,7 +741,7 @@
     "files": ["src/top_bar/top_bar.html"],
     "metadata": {"expectedMatches": "1"},
     "rule": {"pattern": "<style>$CSS</style>"},
-    "fix": "<style>$CSS :root{--window-controls-width:0px}.top-bar-container{inset-inline-start:0;inset-inline-end:0;padding-inline:12px 8px;background:var(--bg);border-bottom:1px solid var(--border-bottom);-webkit-app-region:no-drag}.app-title-area,.actions-area{-webkit-app-region:no-drag}</style>"
+    "fix": "<style>$CSS :root{color-scheme:light dark;--window-controls-width:0px}.top-bar-container{inset-inline-start:0;inset-inline-end:0;justify-content:flex-end;padding-inline:8px 10px;background:var(--bg);border-bottom:none;-webkit-app-region:no-drag}.app-title-area{display:none}.actions-area{-webkit-app-region:no-drag}.menu-btn{width:26px;height:26px;opacity:.78;transition:background-color var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard),color var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard),opacity var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard)}.menu-btn:hover:not(.no-hover),.menu-btn:focus-visible{opacity:1}.menu-btn svg{width:16px;height:16px}</style>"
   },
   {
     "id": "linux-narrow-settings-layout",
