@@ -35,7 +35,7 @@ yay -S gemini-desktop-linux
 - **文件与命令**支持目录浏览、查找、读写、内容替换、运行命令及查看命令状态。受支持的文件编辑会在写入前备份原文件。设置中可分别控制命令沙箱和文件访问范围，默认限制文件工具访问已连接目录。
 - **Python** 使用 PATH 中的 `python3` 执行 `run_python`，沿用本地命令的沙箱设置。
 - **本地 MCP** 通过 stdio 启动已配置的服务，并在 Tasks 中发现和调用它们的工具。在 `${XDG_CONFIG_HOME:-~/.config}/gemini-desktop/mcp_servers.json` 中配置 `mcpServers`，每个服务填写 `command`，可选填写 `args`、`env` 和 `cwd`。
-- **浏览器工具**可通过 Chrome 或 Cromite 的 Chrome DevTools Protocol（CDP）操作标签页、导航、点击和输入，也支持页面快照、截图及脚本执行。可通过 `GEMINI_BROWSER_CDP_URL` 指定本地调试端点，或在同一配置目录的 `browser.json` 中设置 `cdpUrl`。仅对可信的浏览器会话开放本机 CDP。
+- **浏览器工具**默认关闭。在 **设置 → Tasks** 中打开 **内置浏览器工具（CDP）** 后，Tasks 可通过本机 Chrome 或 Cromite 操作标签页、导航、点击、输入、获取页面快照和截图。脚本执行需另行打开 **允许 Gemini 在页面上运行脚本**。连接器会探测本机 `9222` 和 `9223` 端口，也可通过 `GEMINI_BROWSER_CDP_URL` 或 `browser.json` 中的 `cdpUrl` 指定端点。仅对可信的浏览器会话开放本机 CDP。
 
 命令隔离使用 `bubblewrap`，建议安装并确保系统支持所需的命名空间。`bubblewrap` 不可用时，连接器会回退到受控工作目录和精简环境变量，此时缺少命名空间隔离。
 
