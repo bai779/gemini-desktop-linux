@@ -21,6 +21,7 @@ jobs:
       image: archlinux:base-devel
     steps:
       - name: Install Arch build dependencies
+        shell: bash
         run: |
           pacman -Syu --noconfirm --needed 7zip asar ast-grep rust go nodejs git namcap
 
@@ -29,8 +30,24 @@ jobs:
         with:
           ref: ${{ inputs.tag || github.ref }}
 
-      - name: Build Arch package
+      - name: Install PKGBUILD dependencies
+        shell: bash
         run: |
+          mapfile -t missing_deps < <(
+            bash -euo pipefail -c '
+              CARCH=x86_64
+              source gemini-desktop-bin/PKGBUILD
+              pacman -T "${depends[@]}" "${makedepends[@]}" || true
+            '
+          )
+          if ((${#missing_deps[@]} > 0)); then
+            pacman -S --noconfirm --needed "${missing_deps[@]}"
+          fi
+
+      - name: Build Arch package
+        shell: bash
+        run: |
+          echo 'OPTIONS+=(!debug)' >> /etc/makepkg.conf
           useradd -m -s /bin/bash builder || true
           chown -R builder:builder "$GITHUB_WORKSPACE"
           git config --system --add safe.directory "$GITHUB_WORKSPACE"
@@ -55,6 +72,7 @@ jobs:
           fi
 
       - name: Verify Arch package with namcap
+        shell: bash
         run: |
           pkg_file="$(ls -1 dist/*.pkg.tar.zst | head -n 1)"
           out="$(namcap gemini-desktop-bin/PKGBUILD "$pkg_file" 2>&1 || true)"
@@ -89,6 +107,7 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version-file: gemini-desktop-bin/connector/go.mod
+          cache: false
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
