@@ -9,6 +9,7 @@
 /*.exe
 /*.7z
 /*.crx3
+/*.tar.gz
 /*.pkg.tar.*
 /*.src.tar.*
 /.cargo-home/
