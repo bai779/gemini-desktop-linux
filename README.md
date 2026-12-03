@@ -77,7 +77,7 @@ make test
 <details>
 <summary>展开上游版本跟进验证流程与功能改动检查矩阵</summary>
 
-> 覆盖提交范围：`75953f2..d34f88a`（共 75 个提交）
+> 覆盖提交范围：`75953f2..dc4857b`（共 77 个提交）
 
 ### 上游版本跟进验证流程
 
@@ -137,13 +137,13 @@ make test
 
 #### 4. 原生浏览器 OAuth 登录（`argoLib`）与连接器鉴权联动
 
-- **涉及提交**：`7cb0da7`、`0186538`、`a7fc8f1`、`1dbed7a`、`4d8242e`、`e4bcea6`、`039f6ee`、`d34f88a`
+- **涉及提交**：`7cb0da7`、`0186538`、`a7fc8f1`、`1dbed7a`、`4d8242e`、`e4bcea6`、`039f6ee`、`d34f88a`、`dc4857b`
 - **主要改动**：
   - 新增 [`gemini-desktop-bin/linux-auth.cjs`](gemini-desktop-bin/linux-auth.cjs) 模拟上游 `argoLib` 原生认证模块，实现系统浏览器 OAuth 回调与 `scopedCredentialExchange`（配合 `linux-native-addon-argolib`、`linux-enable-native-signin-*` 补丁）。
   - 原生登录激活时，连接器自动复用对应账号的 OAuth 凭证（`linux-connector-auth-init`/`signout`/`pick-auto-auth`），并在设置页隐藏冗余的 Tasks 独立授权行（`1dbed7a`）。
   - 保留回退模式下的手动 Tasks 授权入口与未授权前已连接目录的自动迁移（`7cb0da7`）。
   - 连接器实现 OAuth 令牌过期前主动刷新及遇到未授权响应时的按需刷新，同时同步清理退出登录态（`0186538`）。
-  - 区分已登录会话的后台 Cookie 刷新与交互式登录。后台刷新时保留当前 Gemini 页面，主窗口关闭或隐藏时也不抢占焦点（`4d8242e`，`linux-silent-cookie-refresh-no-reload` 等补丁）；后续补充 `isProactiveCookieRefreshActive` 状态跟踪，使 Mini Chat 仅在非静默 Cookie 交换时等待认证就绪，并在后台刷新完成后刷新空闲药丸视图（`039f6ee`、`linux-minichat-wait-cookie-exchange`）。
+  - 区分已登录会话的后台 Cookie 刷新与交互式登录。后台刷新时保留当前 Gemini 页面，主窗口关闭或隐藏时也不抢占焦点（`4d8242e`，`linux-silent-cookie-refresh-no-reload` 等补丁）；后续补充 `isProactiveCookieRefreshActive` 状态跟踪，使 Mini Chat 仅在非静默 Cookie 交换时等待认证就绪，并在后台刷新完成后刷新空闲药丸视图（`039f6ee`、`linux-minichat-wait-cookie-exchange`）；并在 Cookie 交换失败时通过 `notifyCookieExchangeFailed` 进行指数退避重试，同时监听 Electron `powerMonitor` `resume` 事件（`handlePowerResume`）在系统休眠唤醒后按真实挂钟时间重同步令牌与 Cookie 刷新定时器（`dc4857b`）。
   - 跟进上游 `1.25.1`（`e4bcea6`）：在 `linux-auth.cjs` 与 `linux.cjs` 中新增 `https://www.googleapis.com/auth/drive` 作用域，并在 `linux-auth.cjs` 中对齐上游缺失作用域检测逻辑（`REQUIRED_UPSTREAM_SCOPES`），从 `1.24.6` 升级的旧账号在启动、切换账号或令牌刷新时若缺少 `drive` 作用域会自动转入 `SIGNIN_STATUS_NEEDS_BROWSER_OAUTH` 触发重新授权（自定义 `clientId` 跳过该检查）；`d34f88a` 将 `https://www.googleapis.com/auth/flexible-api` 从 `REQUIRED_UPSTREAM_SCOPES` 移除（仅保留在请求数组 `OAUTH_SCOPES_ARRAY` 中），避免因 Google token 端点不在 `tokenResp.scope` 中回写该元 scope 而导致每次重启与刷新令牌都强制重登。上游 `gemini_native.node` 另新增内部 C++ `ProxyResolverImpl`，未新增 JS 可见的 `argoLib` 接口。
 - **回归验证项**：
   - 首次登录点击登录后跳转系统浏览器完成 OAuth，应用会话成功建立且重启保持登录。
@@ -215,7 +215,7 @@ make test
 <details>
 <summary>展开全部提交记录（按时间正序）</summary>
 
-> 提交范围：`75953f2..d34f88a`（共 75 个提交）
+> 提交范围：`75953f2..dc4857b`（共 77 个提交）
 
 | 提交 | 日期 | 归属模块 | 改动摘要 |
 | --- | --- | --- | --- |
@@ -294,6 +294,8 @@ make test
 | `6651059` | 2026-12-03 | 文档 | 更新中英文 README 记录 Mini Chat 命令行切换与鉴权同步修复 |
 | `9245581` | 2026-12-03 | Tasks 设置 / 连接器 | 新增默认关闭的文件修改前备份总开关（`fileBackups` / `GEMINI_ENABLE_FILE_BACKUPS`） |
 | `d34f88a` | 2026-12-03 | 鉴权 | 从 `REQUIRED_UPSTREAM_SCOPES` 移除不会在令牌响应中回写的 `flexible-api` 元 scope，修复重启反复要求重登 |
+| `ce80a12` | 2026-12-03 | 文档 | 更新中英文 README 记录文件备份开关与 OAuth scope 修复 |
+| `dc4857b` | 2026-12-03 | 鉴权 | 新增 Cookie 交换失败指数退避重试与系统休眠唤醒后按挂钟时间重同步刷新定时器 |
 
 </details>
 

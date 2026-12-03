@@ -77,7 +77,7 @@ The notes below summarize the Linux porting work and feature changes since `7595
 <details>
 <summary>Expand upstream update verification workflow and regression check matrix</summary>
 
-> Commit range covered: `75953f2..d34f88a` (75 commits)
+> Commit range covered: `75953f2..dc4857b` (77 commits)
 
 ### Upstream Update Verification Workflow
 
@@ -137,13 +137,13 @@ The notes below summarize the Linux porting work and feature changes since `7595
 
 #### 4. Native Browser OAuth Sign-In (`argoLib`) & Connector Auth Integration
 
-- **Commits**: `7cb0da7`, `0186538`, `a7fc8f1`, `1dbed7a`, `4d8242e`, `e4bcea6`, `039f6ee`, `d34f88a`
+- **Commits**: `7cb0da7`, `0186538`, `a7fc8f1`, `1dbed7a`, `4d8242e`, `e4bcea6`, `039f6ee`, `d34f88a`, `dc4857b`
 - **Key changes**:
   - Added [`gemini-desktop-bin/linux-auth.cjs`](gemini-desktop-bin/linux-auth.cjs) to emulate upstream's `argoLib` native auth module, implementing system browser OAuth callbacks and `scopedCredentialExchange` (paired with `linux-native-addon-argolib` and `linux-enable-native-signin-*` patches).
   - When native sign-in is active, the connector automatically reuses the signed-in account's OAuth credentials (`linux-connector-auth-init`/`signout`/`pick-auto-auth`) and hides the redundant standalone Tasks authorization row in Settings (`1dbed7a`).
   - Preserved the manual Tasks authorization entry in fallback mode and automatic migration of folders connected prior to authorization (`7cb0da7`).
   - Implemented proactive OAuth token refresh before expiration and on-demand refresh upon unauthorized responses, along with synchronized sign-out cleanup (`0186538`).
-  - Separated background cookie refresh for signed-in sessions from interactive sign-in. Background refresh preserves the current Gemini page and leaves focus where it was, including when the main window is closed or hidden (`4d8242e`, `linux-silent-cookie-refresh-no-reload` and related patches); subsequently added `isProactiveCookieRefreshActive` tracking so Mini Chat waits for cookie exchange only during non-proactive auth and refreshes its idle pill after silent background cookie refresh (`039f6ee`, `linux-minichat-wait-cookie-exchange`).
+  - Separated background cookie refresh for signed-in sessions from interactive sign-in. Background refresh preserves the current Gemini page and leaves focus where it was, including when the main window is closed or hidden (`4d8242e`, `linux-silent-cookie-refresh-no-reload` and related patches); subsequently added `isProactiveCookieRefreshActive` tracking so Mini Chat waits for cookie exchange only during non-proactive auth and refreshes its idle pill after silent background cookie refresh (`039f6ee`, `linux-minichat-wait-cookie-exchange`); and added exponential-backoff retry for failed cookie exchanges (`notifyCookieExchangeFailed`) plus Electron `powerMonitor` `resume` wall-clock timer resync (`handlePowerResume`) across system sleep/wake (`dc4857b`).
   - Upstream `1.25.1` adaptation (`e4bcea6`): added `https://www.googleapis.com/auth/drive` scope to `linux-auth.cjs` and `linux.cjs`, and implemented missing-scope detection (`REQUIRED_UPSTREAM_SCOPES`) in `linux-auth.cjs` matching upstream so accounts upgraded from `1.24.6` without `drive` automatically transition to `SIGNIN_STATUS_NEEDS_BROWSER_OAUTH` on startup, account switch, or token refresh (skipped for custom `clientId` overrides); `d34f88a` removed `https://www.googleapis.com/auth/flexible-api` from `REQUIRED_UPSTREAM_SCOPES` (keeping it in `OAUTH_SCOPES_ARRAY`) because Google's token endpoint does not echo it back in `tokenResp.scope`, preventing forced re-login on every restart and token refresh. Upstream `gemini_native.node` also added internal C++ `ProxyResolverImpl` without adding JS-visible `argoLib` methods.
 - **Regression checks**:
   - Initial sign-in opens the system browser for OAuth, establishes the application session, and persists across restarts.
@@ -215,7 +215,7 @@ The notes below summarize the Linux porting work and feature changes since `7595
 <details>
 <summary>Expand full commit log (chronological)</summary>
 
-> Commit range: `75953f2..d34f88a` (75 commits)
+> Commit range: `75953f2..dc4857b` (77 commits)
 
 | Commit | Date | Area | Summary |
 | --- | --- | --- | --- |
@@ -294,6 +294,8 @@ The notes below summarize the Linux porting work and feature changes since `7595
 | `6651059` | 2026-12-03 | Docs | Update READMEs for MiniChat CLI toggle and auth sync |
 | `9245581` | 2026-12-03 | Tasks Settings / Connector | Add opt-in pre-edit file backup master toggle (off by default; `fileBackups` / `GEMINI_ENABLE_FILE_BACKUPS`) |
 | `d34f88a` | 2026-12-03 | Auth | Exclude `flexible-api` meta-scope from `REQUIRED_UPSTREAM_SCOPES` to stop restart re-login loop |
+| `ce80a12` | 2026-12-03 | Docs | Update READMEs for file backup toggle and OAuth scope fix |
+| `dc4857b` | 2026-12-03 | Auth | Retry failed cookie exchange with backoff and re-sync timers on system resume |
 
 </details>
 
