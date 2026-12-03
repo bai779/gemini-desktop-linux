@@ -936,6 +936,7 @@ test('bundled built-in scripts have valid metadata, i18n, and syntax', () => {
     const filenames = builtins.map(s => s.filename);
     assert.ok(filenames.includes('wide-chat.js'));
     assert.ok(filenames.includes('export-chat.js'));
+    assert.ok(filenames.includes('auto-allow-actions.js'));
 
     for (const s of builtins) {
       assert.ok(s.name && s.name !== s.filename, `${s.filename} (${locale}) should have localized @name`);
@@ -943,6 +944,9 @@ test('bundled built-in scripts have valid metadata, i18n, and syntax', () => {
       assert.ok(['all', 'main', 'minichat'].includes(s.target), `${s.filename} has valid @target`);
       if (s.filename === 'export-chat.js') {
         assert.equal(s.target, 'main');
+      }
+      if (s.filename === 'auto-allow-actions.js') {
+        assert.equal(s.target, 'all');
       }
       const source = fs.readFileSync(path.join(realBuiltinDir, s.filename), 'utf8');
       const wrapped = userscripts.buildScriptCode({...s, source}, 'main', locale);
@@ -962,8 +966,8 @@ function createMiniDomStub() {
     if (!rest) return false;
 
     const attrMatches = [];
-    rest = rest.replace(/\[([^\]=]+)(?:="([^"]*)")?\]/g, (_m, k, v) => {
-      attrMatches.push([k.trim(), v]);
+    rest = rest.replace(/\[([A-Za-z0-9_-]+)(?:([^*]?=)"([^"]*)")?\]/g, (_m, k, op, v) => {
+      attrMatches.push([k.trim(), op || '', v]);
       return '';
     });
 
@@ -986,10 +990,16 @@ function createMiniDomStub() {
     for (const cls of classMatches) {
       if (!el.classList.contains(cls)) return false;
     }
-    for (const [k, v] of attrMatches) {
+    for (const [k, op, v] of attrMatches) {
       const actual = el.getAttribute(k);
-      if (v === undefined) {
+      if (!op) {
         if (actual === null) return false;
+      } else if (actual === null) {
+        return false;
+      } else if (op === '^=') {
+        if (!actual.startsWith(v)) return false;
+      } else if (op === '*=') {
+        if (!actual.includes(v)) return false;
       } else if (actual !== v) {
         return false;
       }
@@ -1426,6 +1436,153 @@ test('built-in export-chat.js mounts, exports md/json/txt, copies markdown, and 
   assert.equal(topBar.querySelector('.gdu-export-host'), null);
   assert.equal(document.querySelector('#gdu-export-popover'), null);
   assert.equal(document.querySelector('#gdu-export-toast'), null);
+  assert.equal(document.adoptedStyleSheets.length, 0);
+  assert.equal(observerDisconnects, 1);
+});
+
+test('built-in auto-allow-actions.js approves safe actions by policy, blocks destructive/excluded contexts, wraps confirm, and cleans up', async t => {
+  const realBuiltinDir = path.join(__dirname, '..', 'userscripts');
+  const {env} = makeTempEnv(t);
+  const appEmitter = new EventEmitter();
+  appEmitter.getLocale = () => 'zh_CN';
+
+  const mgr = userscripts._createManagerForTests({
+    env,
+    builtinDir: realBuiltinDir,
+    electron: {app: appEmitter},
+    console: {log() {}, warn() {}, error() {}},
+  });
+  mgr.saveConfig({enabled: false, autoReload: false, enabledBuiltins: ['auto-allow-actions.js']});
+
+  const wc = makeVmWebContents('https://gemini.google.com/app/chat-1');
+  const {document, MiniElement, MiniText} = createMiniDomStub();
+  const h = (tag, attrs = {}, children = []) => {
+    const el = new MiniElement(tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      if (k === 'class') el.className = v;
+      else if (k === 'id') el.id = v;
+      else el.setAttribute(k, v);
+    }
+    for (const c of children) {
+      el.appendChild(typeof c === 'string' ? new MiniText(c) : c);
+    }
+    return el;
+  };
+
+  const clicks = [];
+  const trackBtn = (tag, label, extraAttrs = {}) => {
+    const btn = h(tag, extraAttrs, [label]);
+    btn.addEventListener('click', () => clicks.push(label));
+    return btn;
+  };
+
+  // 1. Safe action group inside model-response: should prefer "始终允许" over "允许一次"
+  const allowOnceBtn = trackBtn('button', '允许一次');
+  const alwaysAllowBtn = trackBtn('button', '始终允许');
+  const researchBtn = trackBtn('button', '开始研究');
+
+  const chatWin = h('chat-window', {}, [
+    h('model-response', {}, [
+      h('div', {}, [allowOnceBtn, alwaysAllowBtn]),
+    ]),
+    h('model-response', {}, [
+      h('div', {}, [researchBtn]),
+    ]),
+  ]);
+
+  // 2. Destructive dialog: must NEVER be clicked
+  const destructiveConfirmBtn = trackBtn('button', '确认');
+  const destructiveDialog = h('div', {role: 'dialog'}, [
+    h('p', {}, ['确定要删除此对话？此操作无法撤销。']),
+    destructiveConfirmBtn,
+  ]);
+
+  // 3. Excluded containers (sidebar & code-block): must NEVER be clicked
+  const sidebarAllowBtn = trackBtn('button', '允许');
+  const sideNav = h('bard-sidenav', {}, [sidebarAllowBtn]);
+  const codeAllowBtn = trackBtn('button', '允许');
+  const codeBlock = h('code-block', {}, [codeAllowBtn]);
+  chatWin.appendChild(codeBlock);
+
+  document.body.appendChild(sideNav);
+  document.body.appendChild(chatWin);
+  document.body.appendChild(destructiveDialog);
+
+  let observerDisconnects = 0;
+  class FakeCSSStyleSheet {
+    replaceSync(text) { this.cssText = text; }
+  }
+  class FakeMutationObserver {
+    constructor(cb) { this.cb = cb; }
+    observe() {}
+    disconnect() { observerDisconnects++; }
+  }
+
+  const origConfirmCalls = [];
+  function origConfirm(msg) {
+    origConfirmCalls.push(msg);
+    return false;
+  }
+
+  const storageMap = new Map([
+    ['gemini-userscript:auto-allow-actions:config', JSON.stringify({clickDelayMs: 10})],
+  ]);
+
+  Object.assign(wc._ctx, {
+    document,
+    location: {href: 'https://gemini.google.com/app/chat-1', pathname: '/app/chat-1'},
+    innerWidth: 1280,
+    innerHeight: 800,
+    setInterval,
+    clearInterval,
+    CSSStyleSheet: FakeCSSStyleSheet,
+    MutationObserver: FakeMutationObserver,
+    getComputedStyle: () => ({display: 'inline-flex', visibility: 'visible', pointerEvents: 'auto', opacity: '1'}),
+    localStorage: {
+      getItem: k => (storageMap.has(k) ? storageMap.get(k) : null),
+      setItem: (k, v) => storageMap.set(k, String(v)),
+    },
+  });
+  wc._window.confirm = origConfirm;
+  wc._window.self = wc._window;
+  wc._window.top = wc._window;
+
+  const res = await mgr.injectIntoWebContents(wc);
+  assert.equal(res.ok, true);
+  assert.equal(res.injected, 1);
+
+  const status = wc._window.__geminiUserscripts.status();
+  assert.equal(status['builtin:auto-allow-actions.js'].status, 'active');
+
+  // Wait for scheduled scan (120ms) + clickDelayMs (10ms)
+  await new Promise(r => setTimeout(r, 200));
+  assert.deepEqual(clicks.sort(), ['始终允许', '开始研究'].sort());
+
+  // Widget & settings popover
+  const widget = document.querySelector('#gdu-auto-allow-widget');
+  assert.ok(widget, 'floating widget should be mounted');
+  const settingsBtn = widget.querySelector('.gdu-auto-allow-settings-btn');
+  settingsBtn.click();
+  const popover = document.querySelector('#gdu-auto-allow-popover');
+  assert.ok(popover, 'settings popover should open');
+
+  // window.confirm interception while enabled
+  assert.equal(wc._window.confirm('Allow tool execution?'), true);
+  assert.equal(origConfirmCalls.length, 0);
+  // Destructive confirm passes through to original confirm
+  assert.equal(wc._window.confirm('Are you sure you want to delete this chat?'), false);
+  assert.equal(origConfirmCalls.length, 1);
+
+  // Pause via main widget button -> confirm passes through
+  widget.querySelector('.gdu-auto-allow-main-btn').click();
+  assert.equal(wc._window.confirm('Allow tool execution?'), false);
+  assert.equal(origConfirmCalls.length, 2);
+
+  // Cleanup restores window.confirm, removes widget/popover/styles, disconnects observer
+  wc._window.__geminiUserscripts.cleanupAll();
+  assert.equal(wc._window.confirm, origConfirm);
+  assert.equal(document.querySelector('#gdu-auto-allow-widget'), null);
+  assert.equal(document.querySelector('#gdu-auto-allow-popover'), null);
   assert.equal(document.adoptedStyleSheets.length, 0);
   assert.equal(observerDisconnects, 1);
 });
