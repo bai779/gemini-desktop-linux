@@ -159,6 +159,14 @@ function findMainWebContents() {
   return childWcs.find(wc => wc.getType?.() !== 'devtools' && !isInternalOverlayUrl(wc.getURL?.())) || null;
 }
 
+function isDevToolsMenuEnabled() {
+  try {
+    return require('./linux-userscripts.cjs').isDevToolsMenuEnabled() === true;
+  } catch {
+    return false;
+  }
+}
+
 function openDevTools(targetWc) {
   let wc = targetWc && !targetWc.isDestroyed?.() ? targetWc : null;
   if (!wc) {
@@ -175,6 +183,34 @@ function openDevTools(targetWc) {
     wc.openDevTools({mode: 'detach'});
   }
   return true;
+}
+
+function attachMinichatContextMenu(win, buildItems, onPopupChange) {
+  const wc = win && !win.isDestroyed?.() ? win.webContents : null;
+  if (!wc || wc.isDestroyed?.() || typeof wc.on !== 'function') return;
+  wc.on('context-menu', (_ev, params) => {
+    if (!win || win.isDestroyed?.()) return;
+    let items;
+    try {
+      items = buildItems(params);
+    } catch {
+      return;
+    }
+    if (!Array.isArray(items) || items.length === 0) return;
+    const menu = Menu.buildFromTemplate(items);
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      try { onPopupChange?.(-1); } catch {}
+    };
+    try { onPopupChange?.(1); } catch {}
+    try {
+      menu.popup({window: win, callback: release});
+    } catch {
+      release();
+    }
+  });
 }
 
 function closeToTray(event) {
@@ -532,6 +568,22 @@ function registerMinichatShortcut() {
   emit({cmd: 'HOTKEY_STATUS', slot: 'minichat', shortcut, registered, error: registered ? null : 'REGISTRATION_FAILED'});
 }
 
+function refreshTrayMenu() {
+  if (!tray || tray.isDestroyed?.() || !emit || !translate) return;
+  const template = [
+    {label: translate('tray_show'), click: () => emit({cmd: 'SHOW'})},
+    {label: translate('tray_hide'), click: () => emit({cmd: 'HIDE'})},
+    {type: 'separator'},
+    {label: translate('tray_settings'), click: () => emit({cmd: 'OPEN_SETTINGS'})},
+    ...(isDevToolsMenuEnabled() ? [{label: trayDevToolsLabel(), click: () => openDevTools()}] : []),
+    {label: translate('switch_account'), click: () => emit({cmd: 'SWITCH_ACCOUNT'})},
+    {label: translate('sign_out'), click: () => emit({cmd: 'SIGN_OUT'})},
+    {type: 'separator'},
+    {label: translate('tray_quit'), click: () => emit({cmd: 'QUIT'})},
+  ];
+  tray.setContextMenu(Menu.buildFromTemplate(template));
+}
+
 function start(callback, getSetting, getTranslation) {
   if (emit) return;
   emit = callback;
@@ -544,17 +596,10 @@ function start(callback, getSetting, getTranslation) {
   const icon = nativeImage.createFromPath(path.join(__dirname, '../assets/icon.png')).resize({width: 24, height: 24});
   tray = new Tray(icon);
   tray.setToolTip('Gemini');
-  tray.setContextMenu(Menu.buildFromTemplate([
-    {label: translate('tray_show'), click: () => emit({cmd: 'SHOW'})},
-    {label: translate('tray_hide'), click: () => emit({cmd: 'HIDE'})},
-    {type: 'separator'},
-    {label: translate('tray_settings'), click: () => emit({cmd: 'OPEN_SETTINGS'})},
-    {label: trayDevToolsLabel(), click: () => openDevTools()},
-    {label: translate('switch_account'), click: () => emit({cmd: 'SWITCH_ACCOUNT'})},
-    {label: translate('sign_out'), click: () => emit({cmd: 'SIGN_OUT'})},
-    {type: 'separator'},
-    {label: translate('tray_quit'), click: () => emit({cmd: 'QUIT'})}
-  ]));
+  refreshTrayMenu();
+  try {
+    require('./linux-userscripts.cjs').onDevToolsMenuChanged(() => refreshTrayMenu());
+  } catch {}
   tray.on('click', () => emit({cmd: 'SHOW'}));
   registerMainShortcut();
   registerStcShortcut();
@@ -1522,6 +1567,9 @@ module.exports = {
   updates,
   openSettings,
   openDevTools,
+  isDevToolsMenuEnabled,
+  attachMinichatContextMenu,
+  refreshTrayMenu,
   initConnectorAuth,
   authorizeTasks,
   refreshConnectorToken,

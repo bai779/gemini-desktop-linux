@@ -5,14 +5,18 @@
   const FALLBACK_MESSAGES = {
     tab_label: 'Scripts',
     tab_title: 'Scripts',
-    tab_desc: 'Manage local custom userscripts injected into Gemini pages.',
+    tab_desc: 'Manage built-in and custom userscripts, plus developer debugging options.',
     section_title: 'Custom scripts',
     master_label: 'Enable custom userscripts',
-    master_desc: 'Inject local .js files into Gemini pages. Only enable scripts you trust.',
+    master_desc: 'Inject enabled scripts into Gemini pages. Only enable custom scripts you trust.',
     master_env_forced: 'Forced on by GEMINI_ENABLE_USERSCRIPTS environment variable.',
     auto_reload_label: 'Auto-reload on file changes',
     auto_reload_desc: 'Watch the scripts folder and reload matching pages automatically when .js files change.',
-    list_title: 'Userscripts folder',
+    builtin_title: 'Built-in scripts',
+    builtin_desc: 'Bundled scripts included with Gemini Desktop. Disabled by default; enable as needed.',
+    builtin_badge: 'Built-in',
+    builtin_empty: 'No built-in scripts found.',
+    list_title: 'Custom userscripts',
     btn_open_folder: 'Open folder',
     btn_reload: 'Reload',
     btn_view: 'View',
@@ -20,14 +24,27 @@
     btn_open_file: 'Open',
     btn_delete: 'Delete',
     btn_confirm_delete: 'Confirm delete?',
+    btn_copy: 'Copy',
+    btn_copied: 'Copied',
     btn_done: 'Done',
-    empty_list: 'No .js scripts found. Drop .js files into the folder and click Reload.',
+    empty_list: 'No custom .js scripts found. Drop .js files into the folder and click Reload.',
     target_main: 'main',
     target_minichat: 'minichat',
     status_active: 'Active',
     status_error: 'Error',
     status_idle: 'Idle',
     status_disabled: 'Disabled',
+    devtools_section_title: 'Developer tools',
+    devtools_menu_label: 'Show developer tools menu',
+    devtools_menu_desc: 'Show "Inspect Element" and "Open DevTools" in the tray and right-click menus (including MiniChat).',
+    devtools_env_forced: 'Forced on by GEMINI_SHOW_DEVTOOLS environment variable.',
+    cdp_label: 'Enable local CDP debugging (random port)',
+    cdp_desc: 'Bind Chrome DevTools Protocol to a random 127.0.0.1 port so AI tools can inspect pages and develop scripts.',
+    cdp_env_forced: 'Forced on by GEMINI_ENABLE_CDP environment variable.',
+    cdp_restart_required: 'Restart Gemini to apply the CDP setting change.',
+    cdp_active_endpoint: 'Listening on $1',
+    cdp_active_pending: 'CDP enabled; waiting for active port...',
+    cdp_inactive: 'CDP is currently inactive.',
     error_prefix: 'Error: ',
     reload_done: 'Reloaded ($1 view(s)).',
     open_folder_failed: 'Failed to open folder: $1',
@@ -39,8 +56,9 @@
   let refreshSeq = 0;
   let lastState = null;
   let statusNotice = null; // {text: string, isError: boolean} | null
-  const expandedPreviews = new Map(); // filename -> string (source code)
-  const pendingDeletes = new Map(); // filename -> timeoutId
+  let copyTimer = null;
+  const expandedPreviews = new Map(); // scriptId -> source
+  const pendingDeletes = new Map(); // scriptId -> timeoutId
 
   function msg(state, key) {
     return (state && state.messages && state.messages[key]) || FALLBACK_MESSAGES[key] || key;
@@ -59,6 +77,31 @@
     return `${(n / (1024 * 1024)).toFixed(2)} MB`;
   }
 
+  function copyTextToClipboard(text) {
+    if (!text) return Promise.resolve(false);
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      return navigator.clipboard.writeText(text).then(() => true).catch(() => fallbackCopy(text));
+    }
+    return Promise.resolve(fallbackCopy(text));
+  }
+
+  function fallbackCopy(text) {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      return ok;
+    } catch {
+      return false;
+    }
+  }
+
   function ensureStyles() {
     if (document.getElementById('linux-userscripts-styles')) return;
     const style = document.createElement('style');
@@ -73,9 +116,13 @@
 .userscript-badge-idle{background:var(--md-sys-color-surface-container-highest,#dde3ea);color:var(--text-secondary)}
 .userscript-badge-disabled{background:var(--md-sys-color-surface-container-high,#e9eef6);color:var(--text-tertiary)}
 .userscript-badge-target{background:var(--md-sys-color-primary-container,#d3e3fd);color:var(--md-sys-color-on-primary-container,#0842a0)}
+.userscript-badge-builtin{background:color-mix(in srgb,var(--primary-blue) 12%,transparent);color:var(--primary-blue)}
 .userscript-row-actions{display:flex;align-items:center;gap:6px;flex-shrink:0;flex-wrap:wrap}
 .userscript-row-actions .btn-action{padding:4px 10px;font-size:11px}
 .userscript-preview{background:var(--preview-bg);border:1px solid var(--card-border);border-radius:var(--shape-corner-md);padding:10px 12px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px;line-height:1.45;color:var(--text-primary);max-height:240px;overflow:auto;white-space:pre;user-select:text;-webkit-user-select:text}
+.userscripts-cdp-endpoint-row{margin-top:6px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.userscripts-cdp-endpoint{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px;padding:3px 8px;border-radius:var(--shape-corner-sm);background:var(--preview-bg);border:1px solid var(--card-border);color:var(--text-primary);user-select:text;-webkit-user-select:text}
+.userscripts-cdp-endpoint-row .btn-action{padding:3px 10px;font-size:11px}
 @media (prefers-color-scheme:dark){
   .userscript-badge-active{background:color-mix(in srgb,#81c995 18%,transparent);color:#9be69a}
 }
@@ -113,6 +160,61 @@
     return {label, input};
   }
 
+  function createToggleSettingItem({itemId, labelId, descId, warnId, warnSpanId, switchId, onToggle}) {
+    const item = document.createElement('div');
+    item.className = 'setting-item';
+    item.id = itemId;
+
+    const textBox = document.createElement('div');
+    textBox.className = 'setting-text';
+
+    const lbl = document.createElement('div');
+    lbl.className = 'setting-label';
+    lbl.id = labelId;
+
+    const sub = document.createElement('div');
+    sub.className = 'setting-sublabel';
+    sub.id = descId;
+
+    textBox.appendChild(lbl);
+    textBox.appendChild(sub);
+
+    if (warnId && warnSpanId) {
+      const warn = document.createElement('div');
+      warn.className = 'inline-warning';
+      warn.id = warnId;
+      warn.style.display = 'none';
+      const warnSpan = document.createElement('span');
+      warnSpan.id = warnSpanId;
+      warn.appendChild(warnSpan);
+      textBox.appendChild(warn);
+    }
+
+    const sw = createSwitch(switchId, false, false, onToggle);
+    item.appendChild(textBox);
+    item.appendChild(sw.label);
+    return {item, textBox, input: sw.input};
+  }
+
+  async function applyConfigUpdate(patch, checkbox) {
+    const api = window.settingsApi;
+    if (!api || typeof api.setUserscriptsConfig !== 'function') return;
+    if (checkbox) checkbox.disabled = true;
+    statusNotice = null;
+    try {
+      const next = await api.setUserscriptsConfig(patch);
+      if (next && typeof next === 'object') {
+        if (next.ok === false && next.error) {
+          statusNotice = {text: String(next.error), isError: true};
+        }
+        render(next);
+      }
+    } catch (err) {
+      statusNotice = {text: err && err.message ? String(err.message) : String(err), isError: true};
+      render(lastState);
+    }
+  }
+
   function activateTab() {
     document.querySelectorAll('.tab-content').forEach(el => el.classList.remove('active'));
     document.querySelectorAll('.nav-item').forEach(el => el.classList.remove('active'));
@@ -121,11 +223,11 @@
     refresh();
   }
 
-  function clearPendingDelete(filename) {
-    const timer = pendingDeletes.get(filename);
+  function clearPendingDelete(scriptId) {
+    const timer = pendingDeletes.get(scriptId);
     if (timer) {
       clearTimeout(timer);
-      pendingDeletes.delete(filename);
+      pendingDeletes.delete(scriptId);
     }
   }
 
@@ -175,94 +277,59 @@
       listEl.id = 'userscripts-settings-list';
 
       // 1. Master toggle
-      const masterItem = document.createElement('div');
-      masterItem.className = 'setting-item';
-      masterItem.id = 'userscripts-enabled-item';
-
-      const masterText = document.createElement('div');
-      masterText.className = 'setting-text';
-      const masterLbl = document.createElement('div');
-      masterLbl.className = 'setting-label';
-      masterLbl.id = 'label-userscripts-enabled';
-      const masterSub = document.createElement('div');
-      masterSub.className = 'setting-sublabel';
-      masterSub.id = 'desc-userscripts-enabled';
-      const envWarn = document.createElement('div');
-      envWarn.className = 'inline-warning';
-      envWarn.id = 'userscripts-env-forced-warning';
-      envWarn.style.display = 'none';
-      const envWarnSpan = document.createElement('span');
-      envWarnSpan.id = 'text-userscripts-env-forced';
-      envWarn.appendChild(envWarnSpan);
-      masterText.appendChild(masterLbl);
-      masterText.appendChild(masterSub);
-      masterText.appendChild(envWarn);
-
-      const masterSw = createSwitch('toggle-userscripts-enabled', false, false, async function () {
-        const api = window.settingsApi;
-        if (!api || typeof api.setUserscriptsConfig !== 'function') return;
-        this.disabled = true;
-        statusNotice = null;
-        try {
-          const next = await api.setUserscriptsConfig({enabled: this.checked});
-          if (next && typeof next === 'object') {
-            if (next.ok === false && next.error) {
-              statusNotice = {text: String(next.error), isError: true};
-            }
-            render(next);
-          }
-        } catch (err) {
-          statusNotice = {text: err && err.message ? String(err.message) : String(err), isError: true};
-          render(lastState);
-        } finally {
-          this.disabled = lastState ? Boolean(lastState.envForced) : false;
-        }
+      const masterToggle = createToggleSettingItem({
+        itemId: 'userscripts-enabled-item',
+        labelId: 'label-userscripts-enabled',
+        descId: 'desc-userscripts-enabled',
+        warnId: 'userscripts-env-forced-warning',
+        warnSpanId: 'text-userscripts-env-forced',
+        switchId: 'toggle-userscripts-enabled',
+        onToggle() {
+          applyConfigUpdate({enabled: this.checked}, this);
+        },
       });
-
-      masterItem.appendChild(masterText);
-      masterItem.appendChild(masterSw.label);
-      listEl.appendChild(masterItem);
+      listEl.appendChild(masterToggle.item);
 
       // 2. Auto-reload toggle
-      const autoItem = document.createElement('div');
-      autoItem.className = 'setting-item';
-      autoItem.id = 'userscripts-autoreload-item';
-
-      const autoText = document.createElement('div');
-      autoText.className = 'setting-text';
-      const autoLbl = document.createElement('div');
-      autoLbl.className = 'setting-label';
-      autoLbl.id = 'label-userscripts-autoreload';
-      const autoSub = document.createElement('div');
-      autoSub.className = 'setting-sublabel';
-      autoSub.id = 'desc-userscripts-autoreload';
-      autoText.appendChild(autoLbl);
-      autoText.appendChild(autoSub);
-
-      const autoSw = createSwitch('toggle-userscripts-autoreload', true, true, async function () {
-        const api = window.settingsApi;
-        if (!api || typeof api.setUserscriptsConfig !== 'function') return;
-        this.disabled = true;
-        statusNotice = null;
-        try {
-          const next = await api.setUserscriptsConfig({autoReload: this.checked});
-          if (next && typeof next === 'object') {
-            if (next.ok === false && next.error) {
-              statusNotice = {text: String(next.error), isError: true};
-            }
-            render(next);
-          }
-        } catch (err) {
-          statusNotice = {text: err && err.message ? String(err.message) : String(err), isError: true};
-          render(lastState);
-        }
+      const autoToggle = createToggleSettingItem({
+        itemId: 'userscripts-autoreload-item',
+        labelId: 'label-userscripts-autoreload',
+        descId: 'desc-userscripts-autoreload',
+        switchId: 'toggle-userscripts-autoreload',
+        onToggle() {
+          applyConfigUpdate({autoReload: this.checked}, this);
+        },
       });
+      listEl.appendChild(autoToggle.item);
 
-      autoItem.appendChild(autoText);
-      autoItem.appendChild(autoSw.label);
-      listEl.appendChild(autoItem);
+      // 3. Built-in scripts card
+      const builtinCard = document.createElement('div');
+      builtinCard.className = 'setting-item connected-folders-card';
+      builtinCard.id = 'userscripts-builtin-card';
 
-      // 3. Scripts folder & list card
+      const builtinHeader = document.createElement('div');
+      builtinHeader.className = 'connected-folders-header';
+      const builtinText = document.createElement('div');
+      builtinText.className = 'setting-text';
+      const builtinLbl = document.createElement('div');
+      builtinLbl.className = 'setting-label';
+      builtinLbl.id = 'label-userscripts-builtin';
+      const builtinSub = document.createElement('div');
+      builtinSub.className = 'setting-sublabel';
+      builtinSub.id = 'desc-userscripts-builtin';
+      builtinText.appendChild(builtinLbl);
+      builtinText.appendChild(builtinSub);
+      builtinHeader.appendChild(builtinText);
+
+      const builtinList = document.createElement('div');
+      builtinList.className = 'connected-folders-list';
+      builtinList.id = 'userscripts-builtin-list';
+
+      builtinCard.appendChild(builtinHeader);
+      builtinCard.appendChild(builtinList);
+      listEl.appendChild(builtinCard);
+
+      // 4. Custom scripts folder & list card
       const card = document.createElement('div');
       card.className = 'setting-item connected-folders-card';
       card.id = 'userscripts-list-card';
@@ -358,6 +425,85 @@
       card.appendChild(scriptsList);
       listEl.appendChild(card);
 
+      // 5. Developer tools section
+      const devHeader = document.createElement('div');
+      devHeader.className = 'settings-section-header';
+      devHeader.id = 'userscripts-devtools-header';
+      listEl.appendChild(devHeader);
+
+      const devMenuToggle = createToggleSettingItem({
+        itemId: 'userscripts-devtools-menu-item',
+        labelId: 'label-devtools-menu',
+        descId: 'desc-devtools-menu',
+        warnId: 'devtools-env-forced-warning',
+        warnSpanId: 'text-devtools-env-forced',
+        switchId: 'toggle-devtools-menu',
+        onToggle() {
+          applyConfigUpdate({showDevToolsMenu: this.checked}, this);
+        },
+      });
+      listEl.appendChild(devMenuToggle.item);
+
+      const cdpToggle = createToggleSettingItem({
+        itemId: 'userscripts-cdp-item',
+        labelId: 'label-cdp-enabled',
+        descId: 'desc-cdp-enabled',
+        warnId: 'cdp-restart-warning',
+        warnSpanId: 'text-cdp-restart-warning',
+        switchId: 'toggle-cdp-enabled',
+        onToggle() {
+          applyConfigUpdate({cdpEnabled: this.checked}, this);
+        },
+      });
+
+      const cdpEnvWarn = document.createElement('div');
+      cdpEnvWarn.className = 'inline-warning';
+      cdpEnvWarn.id = 'cdp-env-forced-warning';
+      cdpEnvWarn.style.display = 'none';
+      const cdpEnvSpan = document.createElement('span');
+      cdpEnvSpan.id = 'text-cdp-env-forced';
+      cdpEnvWarn.appendChild(cdpEnvSpan);
+      cdpToggle.textBox.appendChild(cdpEnvWarn);
+
+      const cdpStatusLine = document.createElement('div');
+      cdpStatusLine.className = 'setting-sublabel';
+      cdpStatusLine.id = 'cdp-status-line';
+      cdpToggle.textBox.appendChild(cdpStatusLine);
+
+      const cdpEndpointRow = document.createElement('div');
+      cdpEndpointRow.className = 'userscripts-cdp-endpoint-row';
+      cdpEndpointRow.id = 'cdp-endpoint-row';
+      cdpEndpointRow.style.display = 'none';
+
+      const cdpEndpointEl = document.createElement('code');
+      cdpEndpointEl.className = 'userscripts-cdp-endpoint';
+      cdpEndpointEl.id = 'cdp-endpoint-value';
+
+      const cdpCopyBtn = document.createElement('button');
+      cdpCopyBtn.type = 'button';
+      cdpCopyBtn.className = 'btn-action btn-primary';
+      cdpCopyBtn.id = 'btn-copy-cdp-endpoint';
+      cdpCopyBtn.addEventListener('click', async () => {
+        const url = lastState && lastState.cdp && lastState.cdp.url;
+        if (!url) return;
+        const ok = await copyTextToClipboard(url);
+        if (!ok) return;
+        if (copyTimer) clearTimeout(copyTimer);
+        cdpCopyBtn.textContent = msg(lastState, 'btn_copied');
+        copyTimer = setTimeout(() => {
+          copyTimer = null;
+          if (cdpCopyBtn.isConnected) {
+            cdpCopyBtn.textContent = msg(lastState, 'btn_copy');
+          }
+        }, 1800);
+      });
+
+      cdpEndpointRow.appendChild(cdpEndpointEl);
+      cdpEndpointRow.appendChild(cdpCopyBtn);
+      cdpToggle.textBox.appendChild(cdpEndpointRow);
+
+      listEl.appendChild(cdpToggle.item);
+
       // Footer
       const footer = document.createElement('div');
       footer.className = 'modal-footer';
@@ -422,6 +568,218 @@
     }
   }
 
+  function renderScriptList(container, scripts, state, emptyKey) {
+    if (!container) return;
+    while (container.firstChild) container.removeChild(container.firstChild);
+
+    if (scripts.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'connected-folders-empty';
+      empty.textContent = msg(state, emptyKey);
+      container.appendChild(empty);
+      return;
+    }
+
+    const masterEnabled = state.enabled === true;
+
+    for (const script of scripts) {
+      const scriptId = script.id || script.filename;
+      const entry = document.createElement('div');
+      entry.className = 'userscript-entry';
+
+      const row = document.createElement('div');
+      row.className = 'connected-folder-row userscript-row';
+      row.style.opacity = masterEnabled ? '1' : '0.55';
+
+      const info = document.createElement('div');
+      info.className = 'connected-folder-info';
+
+      const titleLine = document.createElement('div');
+      titleLine.className = 'userscript-title-line';
+
+      const nameEl = document.createElement('span');
+      nameEl.className = 'connected-folder-name';
+      nameEl.textContent = script.name || script.filename;
+      titleLine.appendChild(nameEl);
+
+      if (script.builtin) {
+        const builtinBadge = document.createElement('span');
+        builtinBadge.className = 'userscript-badge userscript-badge-builtin';
+        builtinBadge.textContent = msg(state, 'builtin_badge');
+        titleLine.appendChild(builtinBadge);
+      }
+
+      const badgeMeta = statusBadgeMeta(state, script.runtimeStatus);
+      const statusBadge = document.createElement('span');
+      statusBadge.className = badgeMeta.cls;
+      statusBadge.textContent = badgeMeta.label;
+      titleLine.appendChild(statusBadge);
+
+      if (script.target === 'main' || script.target === 'minichat') {
+        const targetBadge = document.createElement('span');
+        targetBadge.className = 'userscript-badge userscript-badge-target';
+        targetBadge.textContent = script.target === 'main' ? msg(state, 'target_main') : msg(state, 'target_minichat');
+        titleLine.appendChild(targetBadge);
+      }
+
+      info.appendChild(titleLine);
+
+      const sizeText = formatSize(script.size);
+      const fileInfo = sizeText ? `${script.filename} (${sizeText})` : script.filename;
+      const metaText = script.description ? `${fileInfo} — ${script.description}` : fileInfo;
+      const metaEl = document.createElement('div');
+      metaEl.className = 'connected-folder-path';
+      metaEl.textContent = metaText;
+      metaEl.title = metaText;
+      info.appendChild(metaEl);
+
+      if (script.lastError) {
+        const errBox = document.createElement('div');
+        errBox.className = 'inline-warning';
+        const errSpan = document.createElement('span');
+        errSpan.textContent = `${msg(state, 'error_prefix')}${script.lastError}`;
+        errBox.appendChild(errSpan);
+        info.appendChild(errBox);
+      }
+
+      const actions = document.createElement('div');
+      actions.className = 'userscript-row-actions';
+
+      const isExpanded = expandedPreviews.has(scriptId);
+      const btnView = document.createElement('button');
+      btnView.type = 'button';
+      btnView.className = 'btn-action btn-primary';
+      btnView.textContent = isExpanded ? msg(state, 'btn_hide') : msg(state, 'btn_view');
+      btnView.addEventListener('click', async () => {
+        if (expandedPreviews.has(scriptId)) {
+          expandedPreviews.delete(scriptId);
+          render(lastState);
+          return;
+        }
+        const api = window.settingsApi;
+        if (!api || typeof api.readUserscript !== 'function') return;
+        btnView.disabled = true;
+        try {
+          const res = await api.readUserscript(scriptId);
+          if (res && res.ok) {
+            expandedPreviews.set(scriptId, String(res.content || ''));
+            statusNotice = null;
+            render(lastState);
+          } else {
+            const errMsg = (res && res.error) || 'unknown';
+            statusNotice = {text: msg(lastState, 'read_failed').replace('$1', String(errMsg)), isError: true};
+            renderStatusNotice();
+          }
+        } catch (err) {
+          statusNotice = {
+            text: msg(lastState, 'read_failed').replace('$1', err && err.message ? String(err.message) : String(err)),
+            isError: true,
+          };
+          renderStatusNotice();
+        } finally {
+          btnView.disabled = false;
+        }
+      });
+      actions.appendChild(btnView);
+
+      if (!script.builtin) {
+        const btnOpenFile = document.createElement('button');
+        btnOpenFile.type = 'button';
+        btnOpenFile.className = 'btn-action btn-primary';
+        btnOpenFile.textContent = msg(state, 'btn_open_file');
+        btnOpenFile.addEventListener('click', async () => {
+          const api = window.settingsApi;
+          if (!api || typeof api.openUserscriptFile !== 'function') return;
+          btnOpenFile.disabled = true;
+          try {
+            const res = await api.openUserscriptFile(scriptId);
+            if (res && res.ok === false && res.error) {
+              statusNotice = {text: msg(lastState, 'open_file_failed').replace('$1', String(res.error)), isError: true};
+              renderStatusNotice();
+            }
+          } catch (err) {
+            statusNotice = {
+              text: msg(lastState, 'open_file_failed').replace('$1', err && err.message ? String(err.message) : String(err)),
+              isError: true,
+            };
+            renderStatusNotice();
+          } finally {
+            btnOpenFile.disabled = false;
+          }
+        });
+
+        const btnDelete = document.createElement('button');
+        btnDelete.type = 'button';
+        btnDelete.className = 'btn-action btn-danger';
+        btnDelete.textContent = pendingDeletes.has(scriptId) ? msg(state, 'btn_confirm_delete') : msg(state, 'btn_delete');
+        btnDelete.addEventListener('click', async () => {
+          if (!pendingDeletes.has(scriptId)) {
+            const timer = setTimeout(() => {
+              pendingDeletes.delete(scriptId);
+              if (btnDelete.isConnected) {
+                btnDelete.textContent = msg(lastState, 'btn_delete');
+              }
+            }, 3000);
+            pendingDeletes.set(scriptId, timer);
+            btnDelete.textContent = msg(lastState, 'btn_confirm_delete');
+            return;
+          }
+          clearPendingDelete(scriptId);
+          const api = window.settingsApi;
+          if (!api || typeof api.deleteUserscript !== 'function') return;
+          btnDelete.disabled = true;
+          try {
+            const next = await api.deleteUserscript(scriptId);
+            if (next && typeof next === 'object') {
+              expandedPreviews.delete(scriptId);
+              if (next.ok === false && next.error) {
+                statusNotice = {text: msg(lastState, 'delete_failed').replace('$1', String(next.error)), isError: true};
+              } else {
+                statusNotice = null;
+              }
+              render(next);
+            }
+          } catch (err) {
+            statusNotice = {
+              text: msg(lastState, 'delete_failed').replace('$1', err && err.message ? String(err.message) : String(err)),
+              isError: true,
+            };
+            renderStatusNotice();
+          } finally {
+            btnDelete.disabled = false;
+          }
+        });
+
+        actions.appendChild(btnOpenFile);
+        actions.appendChild(btnDelete);
+      }
+
+      const sw = createSwitch(null, script.enabled === true, !masterEnabled, function () {
+        applyConfigUpdate({
+          toggleScript: {
+            id: scriptId,
+            filename: script.filename,
+            enabled: this.checked,
+          },
+        }, this);
+      });
+      actions.appendChild(sw.label);
+
+      row.appendChild(info);
+      row.appendChild(actions);
+      entry.appendChild(row);
+
+      if (isExpanded) {
+        const pre = document.createElement('pre');
+        pre.className = 'userscript-preview';
+        pre.textContent = expandedPreviews.get(scriptId) || '';
+        entry.appendChild(pre);
+      }
+
+      container.appendChild(entry);
+    }
+  }
+
   function render(state) {
     if (!state || typeof state !== 'object') return;
     lastState = state;
@@ -472,6 +830,11 @@
       autoChk.disabled = !masterEnabled;
     }
 
+    const builtinLbl = document.getElementById('label-userscripts-builtin');
+    if (builtinLbl) builtinLbl.textContent = msg(state, 'builtin_title');
+    const builtinDesc = document.getElementById('desc-userscripts-builtin');
+    if (builtinDesc) builtinDesc.textContent = msg(state, 'builtin_desc');
+
     const folderLabel = document.getElementById('label-userscripts-folder');
     if (folderLabel) folderLabel.textContent = msg(state, 'list_title');
 
@@ -488,231 +851,113 @@
     const btnReload = document.getElementById('btn-reload-userscripts');
     if (btnReload) btnReload.textContent = msg(state, 'btn_reload');
 
+    renderStatusNotice();
+
+    const allScripts = Array.isArray(state.scripts) ? state.scripts : [];
+    const presentIds = new Set(allScripts.map(s => s.id || s.filename));
+    for (const cachedId of [...expandedPreviews.keys()]) {
+      if (!presentIds.has(cachedId)) expandedPreviews.delete(cachedId);
+    }
+
+    const builtinScripts = allScripts.filter(s => s.builtin === true);
+    const customScripts = allScripts.filter(s => s.builtin !== true);
+    renderScriptList(document.getElementById('userscripts-builtin-list'), builtinScripts, state, 'builtin_empty');
+    renderScriptList(document.getElementById('userscripts-list'), customScripts, state, 'empty_list');
+
+    // Developer tools section
+    const devHeader = document.getElementById('userscripts-devtools-header');
+    if (devHeader) devHeader.textContent = msg(state, 'devtools_section_title');
+
+    const devMenuLbl = document.getElementById('label-devtools-menu');
+    if (devMenuLbl) devMenuLbl.textContent = msg(state, 'devtools_menu_label');
+    const devMenuDesc = document.getElementById('desc-devtools-menu');
+    if (devMenuDesc) devMenuDesc.textContent = msg(state, 'devtools_menu_desc');
+    const devMenuWarn = document.getElementById('devtools-env-forced-warning');
+    const devMenuWarnText = document.getElementById('text-devtools-env-forced');
+    if (devMenuWarn && devMenuWarnText) {
+      if (state.devToolsEnvForced) {
+        devMenuWarnText.textContent = msg(state, 'devtools_env_forced');
+        devMenuWarn.style.display = 'flex';
+      } else {
+        devMenuWarn.style.display = 'none';
+      }
+    }
+    const devMenuChk = document.getElementById('toggle-devtools-menu');
+    if (devMenuChk) {
+      devMenuChk.checked = state.showDevToolsMenu === true;
+      devMenuChk.disabled = state.devToolsEnvForced === true;
+    }
+
+    const cdp = state.cdp || {};
+    const cdpLbl = document.getElementById('label-cdp-enabled');
+    if (cdpLbl) cdpLbl.textContent = msg(state, 'cdp_label');
+    const cdpDesc = document.getElementById('desc-cdp-enabled');
+    if (cdpDesc) cdpDesc.textContent = msg(state, 'cdp_desc');
+
+    const cdpRestartWarn = document.getElementById('cdp-restart-warning');
+    const cdpRestartText = document.getElementById('text-cdp-restart-warning');
+    if (cdpRestartWarn && cdpRestartText) {
+      if (cdp.restartRequired) {
+        cdpRestartText.textContent = msg(state, 'cdp_restart_required');
+        cdpRestartWarn.style.display = 'flex';
+      } else {
+        cdpRestartWarn.style.display = 'none';
+      }
+    }
+
+    const cdpEnvWarn = document.getElementById('cdp-env-forced-warning');
+    const cdpEnvText = document.getElementById('text-cdp-env-forced');
+    if (cdpEnvWarn && cdpEnvText) {
+      if (cdp.envForced) {
+        cdpEnvText.textContent = msg(state, 'cdp_env_forced');
+        cdpEnvWarn.style.display = 'flex';
+      } else {
+        cdpEnvWarn.style.display = 'none';
+      }
+    }
+
+    const cdpChk = document.getElementById('toggle-cdp-enabled');
+    if (cdpChk) {
+      cdpChk.checked = cdp.enabled === true;
+      cdpChk.disabled = cdp.envForced === true;
+    }
+
+    const cdpStatusLine = document.getElementById('cdp-status-line');
+    const cdpEndpointRow = document.getElementById('cdp-endpoint-row');
+    const cdpEndpointVal = document.getElementById('cdp-endpoint-value');
+    const cdpCopyBtn = document.getElementById('btn-copy-cdp-endpoint');
+
+    if (cdp.active && cdp.url) {
+      if (cdpStatusLine) {
+        cdpStatusLine.style.display = 'block';
+        cdpStatusLine.textContent = msg(state, 'cdp_active_endpoint').replace('$1', cdp.url);
+      }
+      if (cdpEndpointRow && cdpEndpointVal) {
+        cdpEndpointRow.style.display = 'flex';
+        cdpEndpointVal.textContent = cdp.url;
+        cdpEndpointVal.title = cdp.wsUrl || cdp.url;
+      }
+      if (cdpCopyBtn && !copyTimer) {
+        cdpCopyBtn.textContent = msg(state, 'btn_copy');
+      }
+    } else if (cdp.active) {
+      if (cdpStatusLine) {
+        cdpStatusLine.style.display = 'block';
+        cdpStatusLine.textContent = msg(state, 'cdp_active_pending');
+      }
+      if (cdpEndpointRow) cdpEndpointRow.style.display = 'none';
+    } else {
+      if (cdpStatusLine) {
+        cdpStatusLine.style.display = 'block';
+        cdpStatusLine.textContent = msg(state, 'cdp_inactive');
+      }
+      if (cdpEndpointRow) cdpEndpointRow.style.display = 'none';
+    }
+
     const btnDone = document.getElementById('btn-userscripts-done');
     if (btnDone) {
       const existingDone = document.querySelector('#pane-general .btn-done');
       btnDone.textContent = (existingDone && existingDone.textContent) || msg(state, 'btn_done');
-    }
-
-    renderStatusNotice();
-
-    const listContainer = document.getElementById('userscripts-list');
-    if (!listContainer) return;
-    while (listContainer.firstChild) listContainer.removeChild(listContainer.firstChild);
-
-    const scripts = Array.isArray(state.scripts) ? state.scripts : [];
-    const presentFiles = new Set(scripts.map(s => s.filename));
-    for (const cachedFile of [...expandedPreviews.keys()]) {
-      if (!presentFiles.has(cachedFile)) expandedPreviews.delete(cachedFile);
-    }
-
-    if (scripts.length === 0) {
-      const empty = document.createElement('div');
-      empty.className = 'connected-folders-empty';
-      empty.textContent = msg(state, 'empty_list');
-      listContainer.appendChild(empty);
-      return;
-    }
-
-    for (const script of scripts) {
-      const entry = document.createElement('div');
-      entry.className = 'userscript-entry';
-
-      const row = document.createElement('div');
-      row.className = 'connected-folder-row userscript-row';
-      row.style.opacity = masterEnabled ? '1' : '0.55';
-
-      const info = document.createElement('div');
-      info.className = 'connected-folder-info';
-
-      const titleLine = document.createElement('div');
-      titleLine.className = 'userscript-title-line';
-
-      const nameEl = document.createElement('span');
-      nameEl.className = 'connected-folder-name';
-      nameEl.textContent = script.name || script.filename;
-      titleLine.appendChild(nameEl);
-
-      const badgeMeta = statusBadgeMeta(state, script.runtimeStatus);
-      const statusBadge = document.createElement('span');
-      statusBadge.className = badgeMeta.cls;
-      statusBadge.textContent = badgeMeta.label;
-      titleLine.appendChild(statusBadge);
-
-      if (script.target === 'main' || script.target === 'minichat') {
-        const targetBadge = document.createElement('span');
-        targetBadge.className = 'userscript-badge userscript-badge-target';
-        targetBadge.textContent = script.target === 'main' ? msg(state, 'target_main') : msg(state, 'target_minichat');
-        titleLine.appendChild(targetBadge);
-      }
-
-      info.appendChild(titleLine);
-
-      const sizeText = formatSize(script.size);
-      const fileInfo = sizeText ? `${script.filename} (${sizeText})` : script.filename;
-      const metaText = script.description ? `${fileInfo} — ${script.description}` : fileInfo;
-      const metaEl = document.createElement('div');
-      metaEl.className = 'connected-folder-path';
-      metaEl.textContent = metaText;
-      metaEl.title = metaText;
-      info.appendChild(metaEl);
-
-      if (script.lastError) {
-        const errBox = document.createElement('div');
-        errBox.className = 'inline-warning';
-        const errSpan = document.createElement('span');
-        errSpan.textContent = `${msg(state, 'error_prefix')}${script.lastError}`;
-        errBox.appendChild(errSpan);
-        info.appendChild(errBox);
-      }
-
-      const actions = document.createElement('div');
-      actions.className = 'userscript-row-actions';
-
-      const isExpanded = expandedPreviews.has(script.filename);
-      const btnView = document.createElement('button');
-      btnView.type = 'button';
-      btnView.className = 'btn-action btn-primary';
-      btnView.textContent = isExpanded ? msg(state, 'btn_hide') : msg(state, 'btn_view');
-      btnView.addEventListener('click', async () => {
-        if (expandedPreviews.has(script.filename)) {
-          expandedPreviews.delete(script.filename);
-          render(lastState);
-          return;
-        }
-        const api = window.settingsApi;
-        if (!api || typeof api.readUserscript !== 'function') return;
-        btnView.disabled = true;
-        try {
-          const res = await api.readUserscript(script.filename);
-          if (res && res.ok) {
-            expandedPreviews.set(script.filename, String(res.content || ''));
-            statusNotice = null;
-            render(lastState);
-          } else {
-            const errMsg = (res && res.error) || 'unknown';
-            statusNotice = {text: msg(lastState, 'read_failed').replace('$1', String(errMsg)), isError: true};
-            renderStatusNotice();
-          }
-        } catch (err) {
-          statusNotice = {
-            text: msg(lastState, 'read_failed').replace('$1', err && err.message ? String(err.message) : String(err)),
-            isError: true,
-          };
-          renderStatusNotice();
-        } finally {
-          btnView.disabled = false;
-        }
-      });
-
-      const btnOpenFile = document.createElement('button');
-      btnOpenFile.type = 'button';
-      btnOpenFile.className = 'btn-action btn-primary';
-      btnOpenFile.textContent = msg(state, 'btn_open_file');
-      btnOpenFile.addEventListener('click', async () => {
-        const api = window.settingsApi;
-        if (!api || typeof api.openUserscriptFile !== 'function') return;
-        btnOpenFile.disabled = true;
-        try {
-          const res = await api.openUserscriptFile(script.filename);
-          if (res && res.ok === false && res.error) {
-            statusNotice = {text: msg(lastState, 'open_file_failed').replace('$1', String(res.error)), isError: true};
-            renderStatusNotice();
-          }
-        } catch (err) {
-          statusNotice = {
-            text: msg(lastState, 'open_file_failed').replace('$1', err && err.message ? String(err.message) : String(err)),
-            isError: true,
-          };
-          renderStatusNotice();
-        } finally {
-          btnOpenFile.disabled = false;
-        }
-      });
-
-      const btnDelete = document.createElement('button');
-      btnDelete.type = 'button';
-      btnDelete.className = 'btn-action btn-danger';
-      btnDelete.textContent = pendingDeletes.has(script.filename) ? msg(state, 'btn_confirm_delete') : msg(state, 'btn_delete');
-      btnDelete.addEventListener('click', async () => {
-        if (!pendingDeletes.has(script.filename)) {
-          const timer = setTimeout(() => {
-            pendingDeletes.delete(script.filename);
-            if (btnDelete.isConnected) {
-              btnDelete.textContent = msg(lastState, 'btn_delete');
-            }
-          }, 3000);
-          pendingDeletes.set(script.filename, timer);
-          btnDelete.textContent = msg(lastState, 'btn_confirm_delete');
-          return;
-        }
-        clearPendingDelete(script.filename);
-        const api = window.settingsApi;
-        if (!api || typeof api.deleteUserscript !== 'function') return;
-        btnDelete.disabled = true;
-        try {
-          const next = await api.deleteUserscript(script.filename);
-          if (next && typeof next === 'object') {
-            expandedPreviews.delete(script.filename);
-            if (next.ok === false && next.error) {
-              statusNotice = {text: msg(lastState, 'delete_failed').replace('$1', String(next.error)), isError: true};
-            } else {
-              statusNotice = null;
-            }
-            render(next);
-          }
-        } catch (err) {
-          statusNotice = {
-            text: msg(lastState, 'delete_failed').replace('$1', err && err.message ? String(err.message) : String(err)),
-            isError: true,
-          };
-          renderStatusNotice();
-        } finally {
-          btnDelete.disabled = false;
-        }
-      });
-
-      const sw = createSwitch(null, script.enabled === true, !masterEnabled, async function () {
-        const api = window.settingsApi;
-        if (!api || typeof api.setUserscriptsConfig !== 'function') return;
-        this.disabled = true;
-        statusNotice = null;
-        try {
-          const next = await api.setUserscriptsConfig({
-            toggleScript: {
-              filename: script.filename,
-              enabled: this.checked,
-            },
-          });
-          if (next && typeof next === 'object') {
-            if (next.ok === false && next.error) {
-              statusNotice = {text: String(next.error), isError: true};
-            }
-            render(next);
-          }
-        } catch (err) {
-          statusNotice = {text: err && err.message ? String(err.message) : String(err), isError: true};
-          render(lastState);
-        }
-      });
-
-      actions.appendChild(btnView);
-      actions.appendChild(btnOpenFile);
-      actions.appendChild(btnDelete);
-      actions.appendChild(sw.label);
-
-      row.appendChild(info);
-      row.appendChild(actions);
-      entry.appendChild(row);
-
-      if (isExpanded) {
-        const pre = document.createElement('pre');
-        pre.className = 'userscript-preview';
-        pre.textContent = expandedPreviews.get(script.filename) || '';
-        entry.appendChild(pre);
-      }
-
-      listContainer.appendChild(entry);
     }
   }
 

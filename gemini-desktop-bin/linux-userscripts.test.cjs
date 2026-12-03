@@ -13,10 +13,12 @@ const userscripts = require('./linux-userscripts.cjs');
 
 function makeTempEnv(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gemini-userscripts-test-'));
+  const builtinDir = path.join(root, 'empty-builtins');
+  fs.mkdirSync(builtinDir, {recursive: true});
   t.after(() => {
     fs.rmSync(root, {recursive: true, force: true});
   });
-  return {root, env: {XDG_CONFIG_HOME: root, LANG: 'en_US.UTF-8'}};
+  return {root, builtinDir, env: {XDG_CONFIG_HOME: root, LANG: 'en_US.UTF-8'}};
 }
 
 function makeVmWebContents(url) {
@@ -95,8 +97,8 @@ test('parseScriptMetadata parses headers and falls back safely', () => {
 });
 
 test('listScripts filters, ignores hidden/dirs/oversized files, and sorts deterministically', t => {
-  const {env} = makeTempEnv(t);
-  const mgr = userscripts._createManagerForTests({env});
+  const {env, builtinDir} = makeTempEnv(t);
+  const mgr = userscripts._createManagerForTests({env, builtinDir});
   const dir = mgr.userscriptsDir();
   fs.mkdirSync(dir, {recursive: true});
 
@@ -136,9 +138,10 @@ test('config persistence and GEMINI_ENABLE_USERSCRIPTS override', t => {
 });
 
 test('VM execution isolates scopes, supports trailing comments, cleanups, runtime and syntax errors', async t => {
-  const {env} = makeTempEnv(t);
+  const {env, builtinDir} = makeTempEnv(t);
   const mgr = userscripts._createManagerForTests({
     env,
+    builtinDir,
     console: {log() {}, warn() {}, error() {}},
   });
   const dir = mgr.userscriptsDir();
@@ -229,7 +232,7 @@ test('VM execution isolates scopes, supports trailing comments, cleanups, runtim
 });
 
 test('Electron lifecycle and Settings IPC handlers enforce auth, target filter, and reload', async t => {
-  const {env} = makeTempEnv(t);
+  const {env, builtinDir} = makeTempEnv(t);
   const appEmitter = new EventEmitter();
   appEmitter.getLocale = () => 'zh_CN';
 
@@ -246,6 +249,7 @@ test('Electron lifecycle and Settings IPC handlers enforce auth, target filter, 
 
   const mgr = userscripts._createManagerForTests({
     env,
+    builtinDir,
     electron: mockElectron,
     console: {log() {}, warn() {}, error() {}},
   });
@@ -324,7 +328,7 @@ test('Electron lifecycle and Settings IPC handlers enforce auth, target filter, 
 });
 
 test('autoReload config default, live runtime status aggregation, read/open/delete IPCs', async t => {
-  const {env} = makeTempEnv(t);
+  const {env, builtinDir} = makeTempEnv(t);
   const appEmitter = new EventEmitter();
   appEmitter.getLocale = () => 'en_US';
   const openedPaths = [];
@@ -340,6 +344,7 @@ test('autoReload config default, live runtime status aggregation, read/open/dele
 
   const mgr = userscripts._createManagerForTests({
     env,
+    builtinDir,
     electron: mockElectron,
     console: {log() {}, warn() {}, error() {}},
   });
@@ -415,12 +420,13 @@ test('autoReload config default, live runtime status aggregation, read/open/dele
 });
 
 test('fs.watch auto-reload reloads modified scripts and stops when disabled', async t => {
-  const {env} = makeTempEnv(t);
+  const {env, builtinDir} = makeTempEnv(t);
   const appEmitter = new EventEmitter();
   const mockElectron = {app: appEmitter, shell: {async openPath() { return ''; }}};
 
   const mgr = userscripts._createManagerForTests({
     env,
+    builtinDir,
     electron: mockElectron,
     console: {log() {}, warn() {}, error() {}},
   });
@@ -454,4 +460,211 @@ test('fs.watch auto-reload reloads modified scripts and stops when disabled', as
   fs.writeFileSync(scriptPath, 'window.__ver = 3;\n', 'utf8');
   await new Promise(r => setTimeout(r, 450));
   assert.equal(wc._window.__ver, 2);
+});
+
+test('built-in scripts discovery, isolation from same-named user scripts, and read/protect IPCs', async t => {
+  const {root, env} = makeTempEnv(t);
+  const builtinDir = path.join(root, 'builtins');
+  fs.mkdirSync(builtinDir, {recursive: true});
+  fs.writeFileSync(
+    path.join(builtinDir, 'wide-chat.js'),
+    '// @name Built-in Wide\nwindow.__builtinRan = (window.__builtinRan || 0) + 1;\n',
+    'utf8'
+  );
+
+  const appEmitter = new EventEmitter();
+  const mockElectron = {app: appEmitter, shell: {async openPath() { return ''; }}};
+  const mgr = userscripts._createManagerForTests({
+    env,
+    builtinDir,
+    electron: mockElectron,
+    console: {log() {}, warn() {}, error() {}},
+  });
+  t.after(() => mgr.stopWatcher());
+
+  const userDir = mgr.userscriptsDir();
+  fs.mkdirSync(userDir, {recursive: true});
+  fs.writeFileSync(
+    path.join(userDir, 'wide-chat.js'),
+    '// @name User Wide\nwindow.__userRan = (window.__userRan || 0) + 1;\n',
+    'utf8'
+  );
+
+  mgr.init(mockElectron);
+  const wc = makeVmWebContents('https://gemini.google.com/app');
+  appEmitter.emit('web-contents-created', {}, wc);
+
+  const handlers = new Map();
+  mgr.registerSettingsIpc({handleIpc(ch, fn) { handlers.set(ch, fn); }}, () => true);
+
+  // Built-in is disabled by default even when master toggle turns on
+  let state = await handlers.get('settings:set-userscripts-config')({}, {enabled: true, autoReload: false});
+  const builtinItem = state.scripts.find(s => s.id === 'builtin:wide-chat.js');
+  const userItem = state.scripts.find(s => s.id === 'wide-chat.js');
+  assert.equal(builtinItem.builtin, true);
+  assert.equal(builtinItem.enabled, false);
+  assert.equal(builtinItem.runtimeStatus, 'disabled');
+  assert.equal(userItem.builtin, false);
+  assert.equal(userItem.enabled, true);
+  assert.equal(userItem.runtimeStatus, 'active');
+  assert.equal(wc._window.__builtinRan, undefined);
+  assert.equal(wc._window.__userRan, 1);
+
+  // Enable built-in -> both run cleanly without ID collision
+  state = await handlers.get('settings:set-userscripts-config')(
+    {},
+    {toggleScript: {id: 'builtin:wide-chat.js', filename: 'wide-chat.js', enabled: true}}
+  );
+  assert.equal(state.scripts.find(s => s.id === 'builtin:wide-chat.js').runtimeStatus, 'active');
+  assert.equal(wc._window.__builtinRan, 1);
+  assert.equal(wc._window.__userRan, 2);
+
+  // Built-in allows read, rejects open/delete
+  const readBuiltin = await handlers.get('settings:read-userscript')({}, 'builtin:wide-chat.js');
+  assert.equal(readBuiltin.ok, true);
+  assert.equal(readBuiltin.builtin, true);
+  assert.match(readBuiltin.content, /__builtinRan/);
+
+  const openBuiltin = await handlers.get('settings:open-userscript-file')({}, 'builtin:wide-chat.js');
+  assert.equal(openBuiltin.ok, false);
+  const delBuiltin = await handlers.get('settings:delete-userscript')({}, 'builtin:wide-chat.js');
+  assert.equal(delBuiltin.ok, false);
+  assert.equal(fs.existsSync(path.join(builtinDir, 'wide-chat.js')), true);
+});
+
+test('script i18n headers and runtime geminiUserscript.locale / t() helper', async t => {
+  const {env, builtinDir} = makeTempEnv(t);
+  const src = [
+    '// @name Default Name',
+    '// @name:zh-CN 中文名称',
+    '// @name:zh-TW 繁體名稱',
+    '// @description Default Desc',
+    '// @description:zh-CN 中文说明',
+    'window.__i18nResult = {',
+    '  locale: geminiUserscript.locale,',
+    '  label: geminiUserscript.t({"zh_CN": "确定", "zh-TW": "確定", "en": "OK"}, "Fallback"),',
+    '  fallback: geminiUserscript.t({"ja": "はい"}, "DefaultLabel"),',
+    '};',
+  ].join('\n');
+
+  assert.equal(userscripts.parseScriptMetadata(src, 'x.js', 'zh_CN').name, '中文名称');
+  assert.equal(userscripts.parseScriptMetadata(src, 'x.js', 'zh_CN').description, '中文说明');
+  assert.equal(userscripts.parseScriptMetadata(src, 'x.js', 'zh_TW').name, '繁體名稱');
+  assert.equal(userscripts.parseScriptMetadata(src, 'x.js', 'zh_TW').description, 'Default Desc');
+  assert.equal(userscripts.parseScriptMetadata(src, 'x.js', 'en').name, 'Default Name');
+
+  const appEmitter = new EventEmitter();
+  appEmitter.getLocale = () => 'zh-CN';
+  const mgr = userscripts._createManagerForTests({
+    env,
+    builtinDir,
+    electron: {app: appEmitter, shell: {async openPath() { return ''; }}},
+    console: {log() {}, warn() {}, error() {}},
+  });
+  const dir = mgr.userscriptsDir();
+  fs.mkdirSync(dir, {recursive: true});
+  fs.writeFileSync(path.join(dir, 'i18n.js'), src, 'utf8');
+  mgr.saveConfig({enabled: true, autoReload: false, disabledScripts: []});
+
+  const wc = makeVmWebContents('https://gemini.google.com/app');
+  await mgr.injectIntoWebContents(wc);
+  assert.deepEqual(
+    {...wc._window.__i18nResult},
+    {locale: 'zh_CN', label: '确定', fallback: 'DefaultLabel'}
+  );
+});
+
+test('showDevToolsMenu default false, change listener, and GEMINI_SHOW_DEVTOOLS env override', t => {
+  const {root, builtinDir} = makeTempEnv(t);
+  const env = {XDG_CONFIG_HOME: root};
+  const mgr = userscripts._createManagerForTests({env, builtinDir});
+
+  assert.equal(mgr.isDevToolsMenuEnabled(), false);
+
+  const observed = [];
+  const off = mgr.onDevToolsMenuChanged(val => observed.push(val));
+
+  mgr.applyConfigPatch({showDevToolsMenu: true});
+  assert.equal(mgr.isDevToolsMenuEnabled(), true);
+  assert.deepEqual(observed, [true]);
+
+  mgr.applyConfigPatch({showDevToolsMenu: false});
+  assert.equal(mgr.isDevToolsMenuEnabled(), false);
+  assert.deepEqual(observed, [true, false]);
+  off();
+
+  env.GEMINI_SHOW_DEVTOOLS = '1';
+  assert.equal(mgr.isDevToolsMenuEnabled(), true);
+  assert.equal(mgr.getConfig().devToolsEnvForced, true);
+});
+
+test('configureCdp handles CLI switch, setting-based random port 0, DevToolsActivePort, and restartRequired', async t => {
+  // 1. CLI override mode
+  {
+    const {root, builtinDir, env} = makeTempEnv(t);
+    const mockApp = {
+      getPath: () => root,
+      commandLine: {
+        hasSwitch: name => name === 'remote-debugging-port',
+        getSwitchValue: name => (name === 'remote-debugging-port' ? '9224' : ''),
+        appendSwitch() { throw new Error('should not append when CLI switch present'); },
+      },
+    };
+    const mgr = userscripts._createManagerForTests({env, builtinDir, userDataDir: root, electron: {app: mockApp}});
+    const info = mgr.configureCdp();
+    assert.equal(info.active, true);
+    assert.equal(info.source, 'cli');
+    assert.equal(info.port, 9224);
+    assert.equal(info.url, 'http://127.0.0.1:9224');
+    assert.equal(info.restartRequired, false);
+  }
+
+  // 2. Setting-based random port + stale DevToolsActivePort removal + fresh file parsing
+  {
+    const {root, builtinDir, env} = makeTempEnv(t);
+    const activePortFile = path.join(root, 'DevToolsActivePort');
+    fs.writeFileSync(activePortFile, '12345\n/devtools/browser/stale\n', 'utf8');
+
+    const appended = [];
+    let resolveReady;
+    const readyPromise = new Promise(r => { resolveReady = r; });
+    const mockApp = {
+      getPath: () => root,
+      whenReady: () => readyPromise,
+      commandLine: {
+        hasSwitch: () => false,
+        getSwitchValue: () => '',
+        appendSwitch(k, v) { appended.push([k, v]); },
+      },
+    };
+
+    const mgr = userscripts._createManagerForTests({env, builtinDir, userDataDir: root, electron: {app: mockApp}});
+    mgr.applyConfigPatch({cdpEnabled: true});
+
+    const initialInfo = mgr.configureCdp();
+    assert.equal(fs.existsSync(activePortFile), false);
+    assert.deepEqual(appended, [
+      ['remote-debugging-port', '0'],
+      ['remote-debugging-address', '127.0.0.1'],
+    ]);
+    assert.equal(initialInfo.active, true);
+    assert.equal(initialInfo.source, 'setting');
+    assert.equal(initialInfo.port, 0);
+    assert.equal(initialInfo.restartRequired, false);
+
+    // Simulate Chromium writing fresh DevToolsActivePort after app ready
+    fs.writeFileSync(activePortFile, '41987\n/devtools/browser/abc-123\n', 'utf8');
+    resolveReady();
+    await new Promise(r => setTimeout(r, 30));
+
+    const updated = mgr.getCdpInfo();
+    assert.equal(updated.port, 41987);
+    assert.equal(updated.url, 'http://127.0.0.1:41987');
+    assert.equal(updated.wsUrl, 'ws://127.0.0.1:41987/devtools/browser/abc-123');
+    assert.equal(updated.restartRequired, false);
+
+    // Toggling off flags restartRequired = true
+    mgr.applyConfigPatch({cdpEnabled: false});
+    assert.equal(mgr.getCdpInfo().restartRequired, true);
+  }
 });

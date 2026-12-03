@@ -6,21 +6,25 @@ const os = require('node:os');
 const path = require('node:path');
 
 const MAX_SCRIPT_BYTES = 2 * 1024 * 1024;
-const METADATA_SCAN_LINES = 30;
+const METADATA_SCAN_LINES = 40;
 const VALID_TARGETS = new Set(['all', 'main', 'minichat']);
 
 const MESSAGES = {
   en: {
     tab_label: 'Scripts',
     tab_title: 'Scripts',
-    tab_desc: 'Manage local custom userscripts injected into Gemini pages.',
+    tab_desc: 'Manage built-in and custom userscripts, plus developer debugging options.',
     section_title: 'Custom scripts',
     master_label: 'Enable custom userscripts',
-    master_desc: 'Inject local .js files into Gemini pages. Only enable scripts you trust.',
+    master_desc: 'Inject enabled scripts into Gemini pages. Only enable custom scripts you trust.',
     master_env_forced: 'Forced on by GEMINI_ENABLE_USERSCRIPTS environment variable.',
     auto_reload_label: 'Auto-reload on file changes',
     auto_reload_desc: 'Watch the scripts folder and reload matching pages automatically when .js files change.',
-    list_title: 'Userscripts folder',
+    builtin_title: 'Built-in scripts',
+    builtin_desc: 'Bundled scripts included with Gemini Desktop. Disabled by default; enable as needed.',
+    builtin_badge: 'Built-in',
+    builtin_empty: 'No built-in scripts found.',
+    list_title: 'Custom userscripts',
     btn_open_folder: 'Open folder',
     btn_reload: 'Reload',
     btn_view: 'View',
@@ -28,14 +32,27 @@ const MESSAGES = {
     btn_open_file: 'Open',
     btn_delete: 'Delete',
     btn_confirm_delete: 'Confirm delete?',
+    btn_copy: 'Copy',
+    btn_copied: 'Copied',
     btn_done: 'Done',
-    empty_list: 'No .js scripts found. Drop .js files into the folder and click Reload.',
+    empty_list: 'No custom .js scripts found. Drop .js files into the folder and click Reload.',
     target_main: 'main',
     target_minichat: 'minichat',
     status_active: 'Active',
     status_error: 'Error',
     status_idle: 'Idle',
     status_disabled: 'Disabled',
+    devtools_section_title: 'Developer tools',
+    devtools_menu_label: 'Show developer tools menu',
+    devtools_menu_desc: 'Show "Inspect Element" and "Open DevTools" in the tray and right-click menus (including MiniChat).',
+    devtools_env_forced: 'Forced on by GEMINI_SHOW_DEVTOOLS environment variable.',
+    cdp_label: 'Enable local CDP debugging (random port)',
+    cdp_desc: 'Bind Chrome DevTools Protocol to a random 127.0.0.1 port so AI tools can inspect pages and develop scripts.',
+    cdp_env_forced: 'Forced on by GEMINI_ENABLE_CDP environment variable.',
+    cdp_restart_required: 'Restart Gemini to apply the CDP setting change.',
+    cdp_active_endpoint: 'Listening on $1',
+    cdp_active_pending: 'CDP enabled; waiting for active port...',
+    cdp_inactive: 'CDP is currently inactive.',
     error_prefix: 'Error: ',
     reload_done: 'Reloaded ($1 view(s)).',
     open_folder_failed: 'Failed to open folder: $1',
@@ -46,14 +63,18 @@ const MESSAGES = {
   zh_CN: {
     tab_label: '脚本',
     tab_title: '脚本',
-    tab_desc: '管理注入到 Gemini 页面的本地自定义用户脚本。',
+    tab_desc: '管理注入到 Gemini 页面的内置与自定义脚本，以及开发者调试选项。',
     section_title: '自定义脚本',
-    master_label: '启用自定义用户脚本',
-    master_desc: '将本地 .js 脚本注入 Gemini 页面。请仅启用您信任的脚本。',
+    master_label: '启用用户脚本系统',
+    master_desc: '将已启用的脚本注入 Gemini 页面。自定义脚本请仅启用您信任的代码。',
     master_env_forced: '已通过环境变量 GEMINI_ENABLE_USERSCRIPTS 强制启用。',
     auto_reload_label: '监听文件改动自动热重载',
-    auto_reload_desc: '当脚本目录中的 .js 文件发生变化时，自动重新加载匹配页面中的脚本。',
-    list_title: '脚本目录',
+    auto_reload_desc: '当自定义脚本目录中的 .js 文件发生变化时，自动重新加载匹配页面中的脚本。',
+    builtin_title: '内置脚本',
+    builtin_desc: '随应用附带的内置脚本，默认关闭，可按需手动开启。',
+    builtin_badge: '内置',
+    builtin_empty: '暂无内置脚本。',
+    list_title: '自定义脚本目录',
     btn_open_folder: '打开目录',
     btn_reload: '重载脚本',
     btn_view: '查看',
@@ -61,14 +82,27 @@ const MESSAGES = {
     btn_open_file: '打开',
     btn_delete: '删除',
     btn_confirm_delete: '确认删除？',
+    btn_copy: '复制',
+    btn_copied: '已复制',
     btn_done: '完成',
-    empty_list: '未找到 .js 脚本。将 .js 文件放入该目录后点击“重载脚本”。',
+    empty_list: '未找到自定义 .js 脚本。将 .js 文件放入该目录后点击“重载脚本”。',
     target_main: '主窗口',
     target_minichat: '迷你聊天',
     status_active: '已生效',
     status_error: '报错',
     status_idle: '待命中',
     status_disabled: '已禁用',
+    devtools_section_title: '开发者工具',
+    devtools_menu_label: '显示开发者工具菜单',
+    devtools_menu_desc: '在系统托盘和所有页面右键菜单（含迷你窗口）中显示“检查元素”与“打开开发者工具”。',
+    devtools_env_forced: '已通过环境变量 GEMINI_SHOW_DEVTOOLS 强制启用。',
+    cdp_label: '启用本地 CDP 调试（随机端口）',
+    cdp_desc: '仅在 127.0.0.1 上随机绑定 Chrome DevTools Protocol 端口，供 AI 连接调试页面与开发脚本。',
+    cdp_env_forced: '已通过环境变量 GEMINI_ENABLE_CDP 强制启用。',
+    cdp_restart_required: '重启 Gemini 后生效。',
+    cdp_active_endpoint: '当前监听地址：$1',
+    cdp_active_pending: 'CDP 已启用，正在等待端口分配…',
+    cdp_inactive: 'CDP 当前未开启。',
     error_prefix: '错误：',
     reload_done: '已重载（$1 个视图）。',
     open_folder_failed: '打开目录失败：$1',
@@ -79,14 +113,18 @@ const MESSAGES = {
   zh_TW: {
     tab_label: '腳本',
     tab_title: '腳本',
-    tab_desc: '管理注入至 Gemini 頁面的本機自訂使用者腳本。',
+    tab_desc: '管理注入至 Gemini 頁面的內建與自訂腳本，以及開發人員除錯選項。',
     section_title: '自訂腳本',
-    master_label: '啟用自訂使用者腳本',
-    master_desc: '將本機 .js 腳本注入 Gemini 頁面。請僅啟用您信任的腳本。',
+    master_label: '啟用使用者腳本系統',
+    master_desc: '將已啟用的腳本注入 Gemini 頁面。自訂腳本請僅啟用您信任的程式碼。',
     master_env_forced: '已透過環境變數 GEMINI_ENABLE_USERSCRIPTS 強制啟用。',
     auto_reload_label: '監聽檔案變更自動熱重載',
-    auto_reload_desc: '當腳本目錄中的 .js 檔案發生變化時，自動重新載入對應頁面中的腳本。',
-    list_title: '腳本目錄',
+    auto_reload_desc: '當自訂腳本目錄中的 .js 檔案發生變化時，自動重新載入對應頁面中的腳本。',
+    builtin_title: '內建腳本',
+    builtin_desc: '隨應用程式附帶的內建腳本，預設關閉，可依需求手動開啟。',
+    builtin_badge: '內建',
+    builtin_empty: '尚無內建腳本。',
+    list_title: '自訂腳本目錄',
     btn_open_folder: '開啟目錄',
     btn_reload: '重新載入',
     btn_view: '檢視',
@@ -94,14 +132,27 @@ const MESSAGES = {
     btn_open_file: '開啟',
     btn_delete: '刪除',
     btn_confirm_delete: '確定刪除？',
+    btn_copy: '複製',
+    btn_copied: '已複製',
     btn_done: '完成',
-    empty_list: '找不到 .js 腳本。將 .js 檔案放入該目錄後點擊「重新載入」。',
+    empty_list: '找不到自訂 .js 腳本。將 .js 檔案放入該目錄後點擊「重新載入」。',
     target_main: '主視窗',
     target_minichat: '迷你聊天',
     status_active: '已生效',
     status_error: '錯誤',
     status_idle: '待命中',
     status_disabled: '已停用',
+    devtools_section_title: '開發人員工具',
+    devtools_menu_label: '顯示開發人員工具選單',
+    devtools_menu_desc: '在系統匣與所有頁面右鍵選單（含迷你視窗）中顯示「檢查元素」與「開啟開發人員工具」。',
+    devtools_env_forced: '已透過環境變數 GEMINI_SHOW_DEVTOOLS 強制啟用。',
+    cdp_label: '啟用本機 CDP 除錯（隨機連接埠）',
+    cdp_desc: '僅在 127.0.0.1 上隨機綁定 Chrome DevTools Protocol 連接埠，供 AI 連線除錯頁面與開發腳本。',
+    cdp_env_forced: '已透過環境變數 GEMINI_ENABLE_CDP 強制啟用。',
+    cdp_restart_required: '重新啟動 Gemini 後生效。',
+    cdp_active_endpoint: '目前監聽位址：$1',
+    cdp_active_pending: 'CDP 已啟用，正在等待分配連接埠…',
+    cdp_inactive: 'CDP 目前未開啟。',
     error_prefix: '錯誤：',
     reload_done: '已重新載入（$1 個檢視）。',
     open_folder_failed: '開啟目錄失敗：$1',
@@ -142,6 +193,7 @@ const BOOTSTRAP_CODE = `(() => {
     for (const id of Object.keys(loaded)) {
       const entry = loaded[id];
       out[id] = {
+        id: entry.id || id,
         filename: entry.filename,
         name: entry.name,
         surface: entry.surface,
@@ -172,8 +224,10 @@ function normalizeLocale(raw) {
   if (!norm) return null;
   if (norm === 'zh' || norm === 'zh_cn' || norm === 'zh_sg' || norm.startsWith('zh_hans')) return 'zh_CN';
   if (norm === 'zh_tw' || norm === 'zh_hk' || norm === 'zh_mo' || norm.startsWith('zh_hant')) return 'zh_TW';
+  if (norm === 'ja' || norm.startsWith('ja_')) return 'ja';
+  if (norm === 'ko' || norm.startsWith('ko_')) return 'ko';
   if (norm === 'en' || norm.startsWith('en_')) return 'en';
-  return null;
+  return norm;
 }
 
 function isTruthyEnvValue(raw) {
@@ -201,49 +255,86 @@ function detectSurface(rawUrl) {
   }
 }
 
-function parseScriptMetadata(source, filename) {
-  const meta = {
-    name: filename,
-    description: '',
-    target: 'all',
-  };
-  if (typeof source !== 'string' || !source) return meta;
-  const lines = source.split(/\r?\n/, METADATA_SCAN_LINES);
-  for (const line of lines) {
-    const match = /^\s*\/\/\s*@(name|description|target)\s+(.+?)\s*$/.exec(line);
-    if (!match) continue;
-    const key = match[1];
-    const value = match[2].trim();
-    if (!value) continue;
-    if (key === 'name') {
-      meta.name = value;
-    } else if (key === 'description') {
-      meta.description = value;
-    } else if (key === 'target') {
-      const normalized = value.toLowerCase();
-      meta.target = VALID_TARGETS.has(normalized) ? normalized : 'all';
-    }
-  }
-  return meta;
+function lookupLocalizedValue(map, defaultValue, locale, fallbackValue) {
+  const norm = normalizeLocale(locale) || 'en';
+  const base = norm.split('_')[0];
+  if (map.has(norm)) return map.get(norm);
+  if (map.has(base)) return map.get(base);
+  if (defaultValue !== null) return defaultValue;
+  return fallbackValue;
 }
 
-function buildScriptCode(script, surface) {
-  const idLit = JSON.stringify(script.filename);
+function parseScriptMetadata(source, filename, locale = 'en') {
+  const names = new Map();
+  const descriptions = new Map();
+  let defaultName = null;
+  let defaultDescription = null;
+  let target = 'all';
+
+  if (typeof source === 'string' && source) {
+    const lines = source.split(/\r?\n/, METADATA_SCAN_LINES);
+    for (const line of lines) {
+      const match = /^\s*\/\/\s*@(name|description|target)(?::([A-Za-z0-9_-]+))?\s+(.+?)\s*$/.exec(line);
+      if (!match) continue;
+      const key = match[1];
+      const langRaw = match[2] || '';
+      const value = match[3].trim();
+      if (!value) continue;
+
+      if (key === 'target' && !langRaw) {
+        const normalized = value.toLowerCase();
+        target = VALID_TARGETS.has(normalized) ? normalized : 'all';
+        continue;
+      }
+
+      if (key === 'name') {
+        if (langRaw) {
+          const langNorm = normalizeLocale(langRaw);
+          if (langNorm) names.set(langNorm, value);
+        } else {
+          defaultName = value;
+        }
+      } else if (key === 'description') {
+        if (langRaw) {
+          const langNorm = normalizeLocale(langRaw);
+          if (langNorm) descriptions.set(langNorm, value);
+        } else {
+          defaultDescription = value;
+        }
+      }
+    }
+  }
+
+  return {
+    name: lookupLocalizedValue(names, defaultName, locale, filename),
+    description: lookupLocalizedValue(descriptions, defaultDescription, locale, ''),
+    target,
+  };
+}
+
+function buildScriptCode(script, surface, locale = 'en') {
+  const scriptId = script.id || script.filename;
+  const idLit = JSON.stringify(scriptId);
+  const filenameLit = JSON.stringify(script.filename);
   const nameLit = JSON.stringify(script.name || script.filename);
   const surfaceLit = JSON.stringify(surface || 'main');
-  const sourceUrl = encodeURIComponent(script.filename);
+  const localeLit = JSON.stringify(normalizeLocale(locale) || 'en');
+  const sourceUrl = encodeURIComponent(scriptId);
 
   return `(async () => {
   const __reg = window.__geminiUserscripts;
   const __id = ${idLit};
+  const __filename = ${filenameLit};
   const __name = ${nameLit};
   const __surface = ${surfaceLit};
+  const __locale = ${localeLit};
   if (__reg && typeof __reg.cleanupScript === 'function') {
     __reg.cleanupScript(__id);
   }
   const __cleanups = [];
   const __entry = {
-    filename: __id,
+    id: __id,
+    filename: __filename,
     name: __name,
     surface: __surface,
     status: 'running',
@@ -253,10 +344,21 @@ function buildScriptCode(script, surface) {
   if (__reg && __reg.loaded) {
     __reg.loaded[__id] = __entry;
   }
+  function __t(dict, fallback) {
+    if (!dict || typeof dict !== 'object') return fallback !== undefined ? String(fallback) : '';
+    const dash = __locale.replace(/_/g, '-');
+    const base = __locale.split('_')[0];
+    const hit = dict[__locale] ?? dict[dash] ?? dict[base] ?? dict.en;
+    if (hit !== undefined && hit !== null) return String(hit);
+    return fallback !== undefined && fallback !== null ? String(fallback) : '';
+  }
   const __ctx = Object.freeze({
-    filename: __id,
+    id: __id,
+    filename: __filename,
     name: __name,
     surface: __surface,
+    locale: __locale,
+    t: __t,
     onCleanup(fn) {
       if (typeof fn === 'function') {
         __cleanups.push(fn);
@@ -324,32 +426,44 @@ function createUserscriptsManager(deps = {}) {
     return path.join(configDir(), 'userscripts');
   }
 
+  function builtinUserscriptsDir() {
+    if (deps.builtinDir) return deps.builtinDir;
+    return path.join(__dirname, '..', 'userscripts');
+  }
+
   function userscriptsConfigFile() {
     return path.join(configDir(), 'userscripts.json');
+  }
+
+  function sanitizeFilenameList(rawList) {
+    const out = [];
+    if (!Array.isArray(rawList)) return out;
+    const seen = new Set();
+    for (const item of rawList) {
+      if (typeof item === 'string' && item && path.basename(item) === item && !seen.has(item)) {
+        seen.add(item);
+        out.push(item);
+      }
+    }
+    return out;
   }
 
   function normalizeConfig(parsed) {
     const cfg = {
       enabled: false,
       autoReload: true,
+      showDevToolsMenu: false,
+      cdpEnabled: false,
       disabledScripts: [],
+      enabledBuiltins: [],
     };
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      if (typeof parsed.enabled === 'boolean') {
-        cfg.enabled = parsed.enabled;
-      }
-      if (typeof parsed.autoReload === 'boolean') {
-        cfg.autoReload = parsed.autoReload;
-      }
-      if (Array.isArray(parsed.disabledScripts)) {
-        const seen = new Set();
-        for (const item of parsed.disabledScripts) {
-          if (typeof item === 'string' && item && path.basename(item) === item && !seen.has(item)) {
-            seen.add(item);
-            cfg.disabledScripts.push(item);
-          }
-        }
-      }
+      if (typeof parsed.enabled === 'boolean') cfg.enabled = parsed.enabled;
+      if (typeof parsed.autoReload === 'boolean') cfg.autoReload = parsed.autoReload;
+      if (typeof parsed.showDevToolsMenu === 'boolean') cfg.showDevToolsMenu = parsed.showDevToolsMenu;
+      if (typeof parsed.cdpEnabled === 'boolean') cfg.cdpEnabled = parsed.cdpEnabled;
+      cfg.disabledScripts = sanitizeFilenameList(parsed.disabledScripts);
+      cfg.enabledBuiltins = sanitizeFilenameList(parsed.enabledBuiltins);
     }
     return cfg;
   }
@@ -359,19 +473,28 @@ function createUserscriptsManager(deps = {}) {
       const raw = fs.readFileSync(userscriptsConfigFile(), 'utf8');
       return normalizeConfig(JSON.parse(raw));
     } catch {
-      return {enabled: false, autoReload: true, disabledScripts: []};
+      return normalizeConfig(null);
     }
   }
 
   function getConfig() {
     const raw = loadRawConfig();
     const envForced = isTruthyEnvValue(env.GEMINI_ENABLE_USERSCRIPTS);
+    const devToolsEnvForced = isTruthyEnvValue(env.GEMINI_SHOW_DEVTOOLS);
+    const cdpEnvForced = isTruthyEnvValue(env.GEMINI_ENABLE_CDP);
     return {
       enabled: envForced ? true : raw.enabled,
       savedEnabled: raw.enabled,
       autoReload: raw.autoReload,
+      showDevToolsMenu: devToolsEnvForced ? true : raw.showDevToolsMenu,
+      savedShowDevToolsMenu: raw.showDevToolsMenu,
+      cdpEnabled: cdpEnvForced ? true : raw.cdpEnabled,
+      savedCdpEnabled: raw.cdpEnabled,
       envForced,
+      devToolsEnvForced,
+      cdpEnvForced,
       disabledScripts: raw.disabledScripts,
+      enabledBuiltins: raw.enabledBuiltins,
     };
   }
 
@@ -388,11 +511,22 @@ function createUserscriptsManager(deps = {}) {
   const trackedContents = new Set();
   const injectSeq = new WeakMap();
   const lastErrors = new Map();
+  const devToolsMenuListeners = new Set();
   let initialized = false;
   let ipcRegistered = false;
   let dirWatcher = null;
   let watchTimer = null;
   const WATCH_DEBOUNCE_MS = 300;
+
+  let cdpConfigured = false;
+  let cdpRuntime = {
+    active: false,
+    source: null, // 'cli' | 'setting' | null
+    port: 0,
+    wsPath: '',
+    url: '',
+    wsUrl: '',
+  };
 
   function resolveLocale() {
     let raw = '';
@@ -406,19 +540,152 @@ function createUserscriptsManager(deps = {}) {
     return normalizeLocale(raw) || 'en';
   }
 
-  function getMessages() {
-    return {...(MESSAGES[resolveLocale()] || MESSAGES.en)};
+  function getMessages(locale = resolveLocale()) {
+    const uiLocale = locale === 'zh_CN' || locale === 'zh_TW' ? locale : 'en';
+    return {...(MESSAGES[uiLocale] || MESSAGES.en)};
   }
 
-  function readScriptsInternal(cfg = getConfig(), includeSource = false) {
-    const dir = userscriptsDir();
+  function isDevToolsMenuEnabled() {
+    return getConfig().showDevToolsMenu === true;
+  }
+
+  function onDevToolsMenuChanged(cb) {
+    if (typeof cb !== 'function') return () => {};
+    devToolsMenuListeners.add(cb);
+    return () => devToolsMenuListeners.delete(cb);
+  }
+
+  function notifyDevToolsMenuChanged(enabled) {
+    for (const cb of [...devToolsMenuListeners]) {
+      try {
+        cb(enabled);
+      } catch (err) {
+        logger.warn('[userscripts] DevTools menu listener failed:', err?.message || err);
+      }
+    }
+  }
+
+  function getUserDataPath() {
+    if (deps.userDataDir) return deps.userDataDir;
+    try {
+      const electron = getElectron();
+      return electron?.app?.getPath?.('userData') || '';
+    } catch {
+      return '';
+    }
+  }
+
+  function readDevToolsActivePort() {
+    const userData = getUserDataPath();
+    if (!userData) return null;
+    try {
+      const raw = fs.readFileSync(path.join(userData, 'DevToolsActivePort'), 'utf8');
+      const lines = raw.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+      const port = Number(lines[0]);
+      if (!Number.isInteger(port) || port <= 0 || port > 65535) return null;
+      const wsPath = lines[1] || '';
+      return {port, wsPath};
+    } catch {
+      return null;
+    }
+  }
+
+  function refreshCdpPortFromFile() {
+    if (!cdpRuntime.active || cdpRuntime.port > 0) return;
+    const parsed = readDevToolsActivePort();
+    if (!parsed) return;
+    cdpRuntime.port = parsed.port;
+    cdpRuntime.wsPath = parsed.wsPath;
+    cdpRuntime.url = `http://127.0.0.1:${parsed.port}`;
+    cdpRuntime.wsUrl = parsed.wsPath ? `ws://127.0.0.1:${parsed.port}${parsed.wsPath}` : '';
+  }
+
+  function scheduleDevToolsActivePortPoll() {
+    const deadline = Date.now() + 5000;
+    const tick = () => {
+      refreshCdpPortFromFile();
+      if (cdpRuntime.port > 0 || Date.now() >= deadline) return;
+      const t = setTimeout(tick, 100);
+      t.unref?.();
+    };
+    tick();
+  }
+
+  function configureCdp(electronMod) {
+    if (electronMod) cachedElectron = electronMod;
+    if (cdpConfigured) return getCdpInfo();
+    cdpConfigured = true;
+
+    const electron = getElectron();
+    const app = electron?.app;
+    if (!app || !app.commandLine) return getCdpInfo();
+
+    const hasCliPort = typeof app.commandLine.hasSwitch === 'function' && app.commandLine.hasSwitch('remote-debugging-port');
+    if (hasCliPort) {
+      const rawPort = String(app.commandLine.getSwitchValue?.('remote-debugging-port') || '').trim();
+      const port = /^\d+$/.test(rawPort) ? Number(rawPort) : 0;
+      cdpRuntime = {
+        active: true,
+        source: 'cli',
+        port,
+        wsPath: '',
+        url: port > 0 ? `http://127.0.0.1:${port}` : '',
+        wsUrl: '',
+      };
+      if (port === 0 && typeof app.whenReady === 'function') {
+        Promise.resolve(app.whenReady()).then(() => scheduleDevToolsActivePortPoll()).catch(() => {});
+      }
+      return getCdpInfo();
+    }
+
+    const cfg = getConfig();
+    if (!cfg.cdpEnabled) {
+      return getCdpInfo(cfg);
+    }
+
+    const userData = getUserDataPath();
+    if (userData) {
+      try { fs.rmSync(path.join(userData, 'DevToolsActivePort'), {force: true}); } catch {}
+    }
+
+    app.commandLine.appendSwitch('remote-debugging-port', '0');
+    app.commandLine.appendSwitch('remote-debugging-address', '127.0.0.1');
+    cdpRuntime = {
+      active: true,
+      source: 'setting',
+      port: 0,
+      wsPath: '',
+      url: '',
+      wsUrl: '',
+    };
+    if (typeof app.whenReady === 'function') {
+      Promise.resolve(app.whenReady()).then(() => scheduleDevToolsActivePortPoll()).catch(() => {});
+    }
+    return getCdpInfo(cfg);
+  }
+
+  function getCdpInfo(cfg = getConfig()) {
+    refreshCdpPortFromFile();
+    const restartRequired = cdpRuntime.source !== 'cli' && (cfg.cdpEnabled !== cdpRuntime.active);
+    return {
+      enabled: cfg.cdpEnabled,
+      envForced: cfg.cdpEnvForced,
+      active: cdpRuntime.active,
+      source: cdpRuntime.source,
+      port: cdpRuntime.port,
+      url: cdpRuntime.url,
+      wsUrl: cdpRuntime.wsUrl,
+      restartRequired,
+    };
+  }
+
+  function scanScriptsDir(dir, {builtin, enabledSet, disabledSet, includeSource, locale}) {
     let entries;
     try {
       entries = fs.readdirSync(dir, {withFileTypes: true});
     } catch {
       return [];
     }
-    const disabledSet = new Set(cfg.disabledScripts || []);
     const scripts = [];
     for (const entry of entries) {
       const filename = entry && entry.name;
@@ -438,23 +705,27 @@ function createUserscriptsManager(deps = {}) {
       }
       if (stat.size > MAX_SCRIPT_BYTES) continue;
 
+      const id = builtin ? `builtin:${filename}` : filename;
       let source;
       try {
         source = fs.readFileSync(fullPath, 'utf8');
       } catch (err) {
-        lastErrors.set(filename, err && err.message ? err.message : String(err));
+        lastErrors.set(id, err && err.message ? err.message : String(err));
         continue;
       }
-      const meta = parseScriptMetadata(source, filename);
+      const meta = parseScriptMetadata(source, filename, locale);
+      const enabled = builtin ? enabledSet.has(filename) : !disabledSet.has(filename);
       const item = {
+        id,
         filename,
+        builtin,
         name: meta.name,
         description: meta.description,
         target: meta.target,
-        enabled: !disabledSet.has(filename),
+        enabled,
         size: stat.size,
         mtimeMs: stat.mtimeMs,
-        lastError: lastErrors.get(filename) || null,
+        lastError: lastErrors.get(id) || null,
       };
       if (includeSource) {
         item.source = source;
@@ -465,22 +736,49 @@ function createUserscriptsManager(deps = {}) {
     return scripts;
   }
 
-  function listScripts(cfg = getConfig()) {
-    return readScriptsInternal(cfg, false);
+  function readScriptsInternal(cfg = getConfig(), includeSource = false, locale = resolveLocale()) {
+    const enabledSet = new Set(cfg.enabledBuiltins || []);
+    const disabledSet = new Set(cfg.disabledScripts || []);
+    const builtins = scanScriptsDir(builtinUserscriptsDir(), {
+      builtin: true,
+      enabledSet,
+      disabledSet,
+      includeSource,
+      locale,
+    });
+    const custom = scanScriptsDir(userscriptsDir(), {
+      builtin: false,
+      enabledSet,
+      disabledSet,
+      includeSource,
+      locale,
+    });
+    return [...builtins, ...custom];
+  }
+
+  function listScripts(cfg = getConfig(), locale = resolveLocale()) {
+    return readScriptsInternal(cfg, false, locale);
   }
 
   function getState() {
+    const locale = resolveLocale();
     const cfg = getConfig();
-    const scripts = listScripts(cfg);
+    const scripts = listScripts(cfg, locale);
     return {
       ok: true,
+      locale,
       enabled: cfg.enabled,
       savedEnabled: cfg.savedEnabled,
       autoReload: cfg.autoReload,
+      showDevToolsMenu: cfg.showDevToolsMenu,
+      devToolsEnvForced: cfg.devToolsEnvForced,
       envForced: cfg.envForced,
       disabledScripts: cfg.disabledScripts,
+      enabledBuiltins: cfg.enabledBuiltins,
       dir: userscriptsDir(),
-      messages: getMessages(),
+      builtinDir: builtinUserscriptsDir(),
+      cdp: getCdpInfo(cfg),
+      messages: getMessages(locale),
       scripts,
     };
   }
@@ -516,7 +814,8 @@ function createUserscriptsManager(deps = {}) {
     }));
 
     state.scripts = state.scripts.map(script => {
-      const runtimeViews = byScript.get(script.filename) || [];
+      const key = script.id || script.filename;
+      const runtimeViews = byScript.get(key) || [];
       let runtimeStatus = 'idle';
       let lastError = script.lastError || null;
       const errView = runtimeViews.find(v => v.status === 'error');
@@ -541,15 +840,22 @@ function createUserscriptsManager(deps = {}) {
     return state;
   }
 
-  function resolveScriptPath(filename) {
-    if (typeof filename !== 'string' || !filename) return null;
-    if (filename.startsWith('.')) return null;
-    if (!filename.endsWith('.js')) return null;
-    if (path.basename(filename) !== filename) return null;
-    const baseDir = path.resolve(userscriptsDir());
+  function resolveScriptTarget(idOrFilename) {
+    if (typeof idOrFilename !== 'string' || !idOrFilename) return null;
+    const isBuiltin = idOrFilename.startsWith('builtin:');
+    const filename = isBuiltin ? idOrFilename.slice('builtin:'.length) : idOrFilename;
+    if (!filename || filename.startsWith('.') || !filename.endsWith('.js') || path.basename(filename) !== filename) {
+      return null;
+    }
+    const baseDir = path.resolve(isBuiltin ? builtinUserscriptsDir() : userscriptsDir());
     const fullPath = path.resolve(baseDir, filename);
     if (path.dirname(fullPath) !== baseDir) return null;
-    return fullPath;
+    return {
+      id: isBuiltin ? `builtin:${filename}` : filename,
+      filename,
+      builtin: isBuiltin,
+      fullPath,
+    };
   }
 
   function isLiveAllowedWebContents(wc) {
@@ -585,14 +891,15 @@ function createUserscriptsManager(deps = {}) {
       return {ok: true, skipped: false, injected: 0};
     }
 
+    const locale = resolveLocale();
     const url = wc.getURL();
     const surface = detectSurface(url);
-    const allScripts = readScriptsInternal(cfg, true);
+    const allScripts = readScriptsInternal(cfg, true, locale);
     const activeScripts = allScripts.filter(s => s.enabled && (s.target === 'all' || s.target === surface));
 
     for (const s of allScripts) {
       if (!s.enabled) {
-        lastErrors.delete(s.filename);
+        lastErrors.delete(s.id || s.filename);
       }
     }
 
@@ -608,7 +915,7 @@ function createUserscriptsManager(deps = {}) {
     }
     if (isStale()) return {ok: true, skipped: true, injected: 0};
 
-    const activeIdsJson = JSON.stringify(activeScripts.map(s => s.filename));
+    const activeIdsJson = JSON.stringify(activeScripts.map(s => s.id || s.filename));
     const cleanupCode = forceReload
       ? '(() => { try { window.__geminiUserscripts?.cleanupAll?.(); } catch {} return true; })()'
       : `(() => {
@@ -631,19 +938,20 @@ function createUserscriptsManager(deps = {}) {
     let injected = 0;
     for (const script of activeScripts) {
       if (isStale()) break;
-      const code = buildScriptCode(script, surface);
+      const errKey = script.id || script.filename;
+      const code = buildScriptCode(script, surface, locale);
       try {
         const res = await wc.executeJavaScript(code);
         if (res && res.ok === false) {
-          lastErrors.set(script.filename, String(res.error || 'Unknown script error'));
+          lastErrors.set(errKey, String(res.error || 'Unknown script error'));
         } else {
-          lastErrors.delete(script.filename);
+          lastErrors.delete(errKey);
         }
         injected++;
       } catch (err) {
         const msg = err && err.message ? String(err.message) : String(err);
-        lastErrors.set(script.filename, msg);
-        logger.warn(`[userscripts] Failed to execute ${script.filename}:`, msg);
+        lastErrors.set(errKey, msg);
+        logger.warn(`[userscripts] Failed to execute ${errKey}:`, msg);
       }
     }
     return {ok: true, skipped: false, injected};
@@ -751,30 +1059,40 @@ function createUserscriptsManager(deps = {}) {
   }
 
   function applyConfigPatch(patch) {
+    const prevEffectiveDevTools = isDevToolsMenuEnabled();
     const next = loadRawConfig();
     if (patch && typeof patch === 'object') {
-      if (typeof patch.enabled === 'boolean') {
-        next.enabled = patch.enabled;
-      }
-      if (typeof patch.autoReload === 'boolean') {
-        next.autoReload = patch.autoReload;
-      }
+      if (typeof patch.enabled === 'boolean') next.enabled = patch.enabled;
+      if (typeof patch.autoReload === 'boolean') next.autoReload = patch.autoReload;
+      if (typeof patch.showDevToolsMenu === 'boolean') next.showDevToolsMenu = patch.showDevToolsMenu;
+      if (typeof patch.cdpEnabled === 'boolean') next.cdpEnabled = patch.cdpEnabled;
       if (patch.toggleScript && typeof patch.toggleScript === 'object') {
-        const fname = patch.toggleScript.filename;
+        const rawId = patch.toggleScript.id || patch.toggleScript.filename;
         const enableScript = patch.toggleScript.enabled === true;
-        if (typeof fname === 'string' && fname && path.basename(fname) === fname) {
-          const disabledSet = new Set(next.disabledScripts);
-          if (enableScript) {
-            disabledSet.delete(fname);
-          } else {
-            disabledSet.add(fname);
+        if (typeof rawId === 'string' && rawId) {
+          if (rawId.startsWith('builtin:')) {
+            const fname = rawId.slice('builtin:'.length);
+            if (fname && path.basename(fname) === fname) {
+              const set = new Set(next.enabledBuiltins);
+              if (enableScript) set.add(fname);
+              else set.delete(fname);
+              next.enabledBuiltins = [...set];
+            }
+          } else if (path.basename(rawId) === rawId) {
+            const set = new Set(next.disabledScripts);
+            if (enableScript) set.delete(rawId);
+            else set.add(rawId);
+            next.disabledScripts = [...set];
           }
-          next.disabledScripts = [...disabledSet];
         }
       }
     }
     saveConfig(next);
-    return getConfig();
+    const updated = getConfig();
+    if (updated.showDevToolsMenu !== prevEffectiveDevTools) {
+      notifyDevToolsMenuChanged(updated.showDevToolsMenu);
+    }
+    return updated;
   }
 
   function registerSettingsIpc(ipcHelper, isAuthorized) {
@@ -824,49 +1142,51 @@ function createUserscriptsManager(deps = {}) {
       }
     });
 
-    ipcHelper.handleIpc('settings:read-userscript', async (ev, filename) => {
+    ipcHelper.handleIpc('settings:read-userscript', async (ev, idOrFilename) => {
       if (!guard(ev)) return {ok: false, error: 'Unauthorized.'};
-      const fullPath = resolveScriptPath(filename);
-      if (!fullPath) return {ok: false, error: 'Invalid script filename.'};
+      const target = resolveScriptTarget(idOrFilename);
+      if (!target) return {ok: false, error: 'Invalid script identifier.'};
       try {
-        const stat = fs.statSync(fullPath);
+        const stat = fs.statSync(target.fullPath);
         if (!stat.isFile()) return {ok: false, error: 'Not a regular file.'};
         if (stat.size > MAX_SCRIPT_BYTES) return {ok: false, error: 'Script file exceeds size limit.'};
-        const content = fs.readFileSync(fullPath, 'utf8');
-        return {ok: true, filename, content, size: stat.size, mtimeMs: stat.mtimeMs};
+        const content = fs.readFileSync(target.fullPath, 'utf8');
+        return {ok: true, id: target.id, filename: target.filename, builtin: target.builtin, content, size: stat.size, mtimeMs: stat.mtimeMs};
       } catch (err) {
         return {ok: false, error: err && err.message ? err.message : String(err)};
       }
     });
 
-    ipcHelper.handleIpc('settings:open-userscript-file', async (ev, filename) => {
+    ipcHelper.handleIpc('settings:open-userscript-file', async (ev, idOrFilename) => {
       if (!guard(ev)) return {ok: false, error: 'Unauthorized.'};
-      const fullPath = resolveScriptPath(filename);
-      if (!fullPath) return {ok: false, error: 'Invalid script filename.'};
+      const target = resolveScriptTarget(idOrFilename);
+      if (!target) return {ok: false, error: 'Invalid script identifier.'};
+      if (target.builtin) return {ok: false, error: 'Built-in scripts cannot be modified or deleted.'};
       try {
-        const stat = fs.statSync(fullPath);
+        const stat = fs.statSync(target.fullPath);
         if (!stat.isFile()) return {ok: false, error: 'Not a regular file.'};
         const electron = getElectron();
-        const errText = await electron.shell.openPath(fullPath);
+        const errText = await electron.shell.openPath(target.fullPath);
         if (errText) {
-          return {ok: false, path: fullPath, error: errText};
+          return {ok: false, path: target.fullPath, error: errText};
         }
-        return {ok: true, path: fullPath};
+        return {ok: true, path: target.fullPath};
       } catch (err) {
-        return {ok: false, path: fullPath, error: err && err.message ? err.message : String(err)};
+        return {ok: false, path: target.fullPath, error: err && err.message ? err.message : String(err)};
       }
     });
 
-    ipcHelper.handleIpc('settings:delete-userscript', async (ev, filename) => {
+    ipcHelper.handleIpc('settings:delete-userscript', async (ev, idOrFilename) => {
       if (!guard(ev)) return {ok: false, error: 'Unauthorized.'};
-      const fullPath = resolveScriptPath(filename);
-      if (!fullPath) return {ok: false, error: 'Invalid script filename.'};
+      const target = resolveScriptTarget(idOrFilename);
+      if (!target) return {ok: false, error: 'Invalid script identifier.'};
+      if (target.builtin) return {ok: false, error: 'Built-in scripts cannot be modified or deleted.'};
       try {
-        fs.rmSync(fullPath, {force: true});
-        lastErrors.delete(filename);
+        fs.rmSync(target.fullPath, {force: true});
+        lastErrors.delete(target.id);
         const cfg = loadRawConfig();
-        if (cfg.disabledScripts.includes(filename)) {
-          cfg.disabledScripts = cfg.disabledScripts.filter(f => f !== filename);
+        if (cfg.disabledScripts.includes(target.filename)) {
+          cfg.disabledScripts = cfg.disabledScripts.filter(f => f !== target.filename);
           saveConfig(cfg);
         }
         await reloadAll({forceReload: true, cleanupWhenDisabled: true});
@@ -882,6 +1202,7 @@ function createUserscriptsManager(deps = {}) {
     MAX_SCRIPT_BYTES,
     configDir,
     userscriptsDir,
+    builtinUserscriptsDir,
     userscriptsConfigFile,
     isAllowedTargetUrl,
     detectSurface,
@@ -891,6 +1212,10 @@ function createUserscriptsManager(deps = {}) {
     getConfig,
     saveConfig,
     applyConfigPatch,
+    isDevToolsMenuEnabled,
+    onDevToolsMenuChanged,
+    configureCdp,
+    getCdpInfo,
     listScripts,
     getState,
     getLiveState,

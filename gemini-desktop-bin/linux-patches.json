@@ -1118,6 +1118,31 @@
     "rule": {
       "pattern": "$U === \"dev\" && $S.push({type: \"separator\"}, {label: $V(\"inspect_element\"), click: () => { $E.isDestroyed() || $E.inspectElement($T.x, $T.y) }})"
     },
-    "fix": "$S.push({type: \"separator\"}, {label: $V(\"inspect_element\"), click: () => { if (!$E.isDestroyed()) { $E.isDevToolsOpened() || $E.openDevTools({mode: \"detach\"}); $E.inspectElement($T.x, $T.y); } }}, {label: require(\"./linux.cjs\").trayDevToolsLabel(), click: () => { require(\"./linux.cjs\").openDevTools($E); }})"
+    "fix": "require(\"./linux.cjs\").isDevToolsMenuEnabled() && $S.push({type: \"separator\"}, {label: $V(\"inspect_element\"), click: () => { if (!$E.isDestroyed()) { $E.isDevToolsOpened() || $E.openDevTools({mode: \"detach\"}); $E.inspectElement($T.x, $T.y); } }}, {label: require(\"./linux.cjs\").trayDevToolsLabel(), click: () => { require(\"./linux.cjs\").openDevTools($E); }})"
+  },
+  {
+    "id": "linux-minichat-context-menu",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {
+      "pattern": "$T.webContents.on(\"render-process-gone\", ($E, $N) => { $RH($T, $N) })",
+      "inside": {
+        "kind": "function_declaration",
+        "has": {"pattern": "f.isMouseButtonDown", "stopBy": "end"},
+        "stopBy": "end"
+      }
+    },
+    "fix": "$T.webContents.on(\"render-process-gone\", ($E, $N) => { $RH($T, $N) }), require(\"./linux.cjs\").attachMinichatContextMenu($T, params => X5(params, $T.webContents, () => { $T.isDestroyed() || $T.webContents.isDestroyed() || $T.webContents.reloadIgnoringCache(); }), delta => { f.activeNativeDialogCount = Math.max(0, f.activeNativeDialogCount + delta); })"
+  },
+  {
+    "id": "linux-cdp-configure",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {
+      "pattern": "$APP.enableSandbox()"
+    },
+    "fix": "($APP.enableSandbox(), require(\"./linux-userscripts.cjs\").configureCdp())"
   }
 ]

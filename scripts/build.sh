@@ -181,6 +181,11 @@ stage_app() {
   install -Dm644 "${SRC_DIR}/linux-auth.cjs" "${app_dir}/src/linux-auth.cjs"
   install -Dm644 "${SRC_DIR}/linux-userscripts.cjs" "${app_dir}/src/linux-userscripts.cjs"
   install -Dm644 "${SRC_DIR}/linux-settings-userscripts.js" "${app_dir}/src/settings/linux-settings-userscripts.js"
+  local builtin
+  for builtin in "${REPO_ROOT}/userscripts/"*.js; do
+    [[ -f "$builtin" ]] || continue
+    install -Dm644 "$builtin" "${app_dir}/userscripts/$(basename "$builtin")"
+  done
 
   local cargo_target="${CACHE_DIR}/cargo-target"
   local go_cache="${CACHE_DIR}/go-cache"
@@ -211,6 +216,10 @@ stage_app() {
   node --check "${app_dir}/src/linux-auth.cjs"
   node --check "${app_dir}/src/linux-userscripts.cjs"
   node --check "${app_dir}/src/settings/linux-settings-userscripts.js"
+  for builtin in "${app_dir}/userscripts/"*.js; do
+    [[ -f "$builtin" ]] || continue
+    node --check "$builtin"
+  done
 }
 
 ensure_electron() {
@@ -434,6 +443,11 @@ cmd_test() {
   node --check "${SRC_DIR}/linux-auth.cjs"
   node --check "${SRC_DIR}/linux-userscripts.cjs"
   node --check "${SRC_DIR}/linux-settings-userscripts.js"
+  local builtin
+  for builtin in "${REPO_ROOT}/userscripts/"*.js; do
+    [[ -f "$builtin" ]] || continue
+    node --check "$builtin"
+  done
   node --test "${SRC_DIR}/linux-userscripts.test.cjs"
   ensure_go_deps
   echo "Running Go connector tests..."
