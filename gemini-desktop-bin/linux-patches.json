@@ -1055,6 +1055,17 @@
     "fix": "($WAS_OPEN || $VIEW) && $FOCUS($NE, {attachedContentWc: $Z, excludeView: $VIEW, shouldSkipDeferredFocus: () => $SE})"
   },
   {
+    "id": "linux-minichat-wait-cookie-exchange",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {
+      "kind": "function_declaration",
+      "pattern": "function $FN() { if ($SE || $DU) return !0; if ($ME()) { let $E = $WT(); return $E !== $G.SigninStatus.SIGNIN_STATUS_SIGNED_IN && $E !== $G.SigninStatus.SIGNIN_STATUS_NEEDS_ACCESS_TOKEN_REFRESH && $E !== $G.SigninStatus.SIGNIN_STATUS_REFRESHING_ACCESS_TOKEN && $E !== $G.SigninStatus.SIGNIN_STATUS_NEEDS_COOKIE_EXCHANGE } return $TR() === $S }"
+    },
+    "fix": "function $FN() { if ($SE || $DU) return !0; if ($ME()) { let $E = $WT(); if ($E === $G.SigninStatus.SIGNIN_STATUS_NEEDS_COOKIE_EXCHANGE) return !require(\"./linux-auth.cjs\").isProactiveCookieRefreshActive(); return $E !== $G.SigninStatus.SIGNIN_STATUS_SIGNED_IN && $E !== $G.SigninStatus.SIGNIN_STATUS_NEEDS_ACCESS_TOKEN_REFRESH && $E !== $G.SigninStatus.SIGNIN_STATUS_REFRESHING_ACCESS_TOKEN; } return $TR() === $S; }"
+  },
+  {
     "id": "linux-silent-cookie-refresh-no-reload",
     "language": "JavaScript",
     "files": ["src/main.js"],
@@ -1063,7 +1074,7 @@
       "kind": "arrow_function",
       "pattern": "async () => { let $R = $YR(\"startup_or_refresh\"); $OS = $R; let $S = Date.now(), $A = !1; for (let $L = 1; $L <= $SB; $L++) { $$$LOOP } if (!$I()) { if ($NU({trigger: $R, overlayVisible: $SE, ok: $A, stoppedOnPrecondition: !$A && $FU === $AB, lastCause: $DA, durationMs: Date.now() - $S}), !$A) { $LOG.warn(\"sign_in\", \"Cookie exchange failed after retry\"), $PT = $SE; return } $UU = !1, $Z && !$Z.isDestroyed() ? ($JR = !1, $SE && typeof $Z.on == \"function\" ? ($DB($Z), $HE(), $FT(), $II($Z)) : ($SE && $EA(), $CU(), $FT(), $II($Z))) : ($SE && $EA(), $CU(), $FT(), $JR = !0) } }"
     },
-    "fix": "async () => { let _bg = require(\"./linux-auth.cjs\").consumeProactiveCookieRefresh(), $R = $YR(\"startup_or_refresh\"); $OS = $R; let $S = Date.now(), $A = !1; for (let $L = 1; $L <= $SB; $L++) { $$$LOOP } if (!$I()) { if ($NU({trigger: $R, overlayVisible: $SE, ok: $A, stoppedOnPrecondition: !$A && $FU === $AB, lastCause: $DA, durationMs: Date.now() - $S}), !$A) { $LOG.warn(\"sign_in\", \"Cookie exchange failed after retry\"), $PT = $SE; return } let _silent = _bg && !$SE && $R === \"startup_or_refresh\"; $UU = !1; if ($Z && !$Z.isDestroyed()) { $JR = !1; if ($SE && typeof $Z.on == \"function\") { $DB($Z), $HE(), $FT(), $II($Z); } else { let _u = typeof $Z.getURL == \"function\" ? $Z.getURL() : \"\"; let _keep = _silent && Rt(_u) && !d8(_u); $SE && $EA(), $CU(), $FT(), _keep || $II($Z); } } else { $SE && $EA(), $CU(), $FT(), _silent || ($JR = !0); } } }"
+    "fix": "async () => { let _bg = require(\"./linux-auth.cjs\").consumeProactiveCookieRefresh(), $R = $YR(\"startup_or_refresh\"); $OS = $R; _bg || iF(); let $S = Date.now(), $A = !1; for (let $L = 1; $L <= $SB; $L++) { $$$LOOP } if (!$I()) { if ($NU({trigger: $R, overlayVisible: $SE, ok: $A, stoppedOnPrecondition: !$A && $FU === $AB, lastCause: $DA, durationMs: Date.now() - $S}), !$A) { $LOG.warn(\"sign_in\", \"Cookie exchange failed after retry\"), $PT = $SE; return } let _silent = _bg && !$SE && $R === \"startup_or_refresh\"; $UU = !1; if ($Z && !$Z.isDestroyed()) { $JR = !1; if ($SE && typeof $Z.on == \"function\") { $DB($Z), $HE(), $FT(), $II($Z); } else { let _u = typeof $Z.getURL == \"function\" ? $Z.getURL() : \"\"; let _keep = _silent && Rt(_u) && !d8(_u); $SE && $EA(), $CU(), $FT(), _keep || $II($Z); _silent && !be() && DO() === \"initial\" && Bi(); } } else { $SE && $EA(), $CU(), $FT(), _silent || ($JR = !0); _silent && !be() && DO() === \"initial\" && Bi(); } } }"
   },
   {
     "id": "linux-turn-lifecycle-republish-on-start",

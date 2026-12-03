@@ -128,6 +128,17 @@ let cookieRefreshTimer = null;
 let retryRefreshTimer = null;
 let retryAttempt = 0;
 let proactiveCookieRefreshPending = false;
+let proactiveCookieRefreshActive = false;
+
+function setProactiveCookieRefresh(active) {
+  const val = Boolean(active);
+  proactiveCookieRefreshPending = val;
+  proactiveCookieRefreshActive = val;
+}
+
+function isProactiveCookieRefreshActive() {
+  return proactiveCookieRefreshActive;
+}
 
 function consumeProactiveCookieRefresh() {
   const pending = proactiveCookieRefreshPending;
@@ -601,7 +612,7 @@ function scheduleProactiveTimers() {
       if (signinStatus !== SigninStatus.SIGNIN_STATUS_SIGNED_IN) return;
       cur.hasSigninCookies = false;
       cur.signinCookiesExpirationTimeMs = 0;
-      proactiveCookieRefreshPending = true;
+      setProactiveCookieRefresh(true);
       signinStatus = SigninStatus.SIGNIN_STATUS_NEEDS_COOKIE_EXCHANGE;
       stateVersion++;
       persistAccounts();
@@ -630,7 +641,7 @@ function scheduleRetryRefresh() {
 }
 
 function cleanupOnQuit() {
-  proactiveCookieRefreshPending = false;
+  setProactiveCookieRefresh(false);
   clearProactiveTimers();
   cancelPendingOAuthInternal({restoreStatus: false, notify: false});
 }
@@ -702,7 +713,7 @@ function refreshAccessTokenInternal(reason, {silentInit = false} = {}) {
           acct.signinCookiesExpirationTimeMs = 0;
           persistAccounts();
           if (activeUserAlias === targetAlias) {
-            proactiveCookieRefreshPending = false;
+            setProactiveCookieRefresh(false);
             clearProactiveTimers();
             signinStatus = SigninStatus.SIGNIN_STATUS_NEEDS_BROWSER_OAUTH;
             stateVersion++;
@@ -716,7 +727,7 @@ function refreshAccessTokenInternal(reason, {silentInit = false} = {}) {
             return false;
           }
           if (hasMissingRequiredScopes(acct)) {
-            proactiveCookieRefreshPending = false;
+            setProactiveCookieRefresh(false);
             clearProactiveTimers();
             signinStatus = SigninStatus.SIGNIN_STATUS_NEEDS_BROWSER_OAUTH;
             stateVersion++;
@@ -727,7 +738,7 @@ function refreshAccessTokenInternal(reason, {silentInit = false} = {}) {
           if (tokenStillValid) {
             const hadSigninCookies = Boolean(acct.hasSigninCookies);
             const cookiesValid = hadSigninCookies && Number(acct.signinCookiesExpirationTimeMs) > Date.now() + TOKEN_VALID_MARGIN_MS;
-            proactiveCookieRefreshPending = hadSigninCookies && !cookiesValid;
+            setProactiveCookieRefresh(hadSigninCookies && !cookiesValid);
             signinStatus = cookiesValid
               ? SigninStatus.SIGNIN_STATUS_SIGNED_IN
               : SigninStatus.SIGNIN_STATUS_NEEDS_COOKIE_EXCHANGE;
@@ -787,7 +798,7 @@ function refreshAccessTokenInternal(reason, {silentInit = false} = {}) {
         }
         if (hasMissingRequiredScopes(acct)) {
           console.info('[linux-auth] Detected missing required scopes after refresh; browser OAuth re-consent required');
-          proactiveCookieRefreshPending = false;
+          setProactiveCookieRefresh(false);
           clearProactiveTimers();
           signinStatus = SigninStatus.SIGNIN_STATUS_NEEDS_BROWSER_OAUTH;
           stateVersion++;
@@ -800,7 +811,7 @@ function refreshAccessTokenInternal(reason, {silentInit = false} = {}) {
           acct.hasSigninCookies = false;
           acct.signinCookiesExpirationTimeMs = 0;
         }
-        proactiveCookieRefreshPending = hadSigninCookies && !cookiesValid;
+        setProactiveCookieRefresh(hadSigninCookies && !cookiesValid);
         signinStatus = cookiesValid
           ? SigninStatus.SIGNIN_STATUS_SIGNED_IN
           : SigninStatus.SIGNIN_STATUS_NEEDS_COOKIE_EXCHANGE;
@@ -818,7 +829,7 @@ function refreshAccessTokenInternal(reason, {silentInit = false} = {}) {
           return false;
         }
         if (hasMissingRequiredScopes(acct)) {
-          proactiveCookieRefreshPending = false;
+          setProactiveCookieRefresh(false);
           clearProactiveTimers();
           signinStatus = SigninStatus.SIGNIN_STATUS_NEEDS_BROWSER_OAUTH;
           stateVersion++;
@@ -829,7 +840,7 @@ function refreshAccessTokenInternal(reason, {silentInit = false} = {}) {
         if (tokenStillValid) {
           const hadSigninCookies = Boolean(acct.hasSigninCookies);
           const cookiesValid = hadSigninCookies && Number(acct.signinCookiesExpirationTimeMs) > Date.now() + TOKEN_VALID_MARGIN_MS;
-          proactiveCookieRefreshPending = hadSigninCookies && !cookiesValid;
+          setProactiveCookieRefresh(hadSigninCookies && !cookiesValid);
           signinStatus = cookiesValid
             ? SigninStatus.SIGNIN_STATUS_SIGNED_IN
             : SigninStatus.SIGNIN_STATUS_NEEDS_COOKIE_EXCHANGE;
@@ -1114,7 +1125,7 @@ function runBrowserOAuthFlow({mode, userAlias, expectedGaiaId, loginHint, callba
           active.signinCookiesExpirationTimeMs = 0;
 
           retryAttempt = 0;
-          proactiveCookieRefreshPending = false;
+          setProactiveCookieRefresh(false);
           signinStatus = SigninStatus.SIGNIN_STATUS_NEEDS_COOKIE_EXCHANGE;
           stateVersion++;
           persistAccounts();
@@ -1143,7 +1154,7 @@ function runBrowserOAuthFlow({mode, userAlias, expectedGaiaId, loginHint, callba
 
             let notifyNeeded = false;
             if (existing.userAlias === activeUserAlias) {
-              proactiveCookieRefreshPending = false;
+              setProactiveCookieRefresh(false);
               const cookiesValid = Boolean(existing.hasSigninCookies) && Number(existing.signinCookiesExpirationTimeMs) > Date.now() + TOKEN_VALID_MARGIN_MS;
               signinStatus = cookiesValid
                 ? SigninStatus.SIGNIN_STATUS_SIGNED_IN
@@ -1194,7 +1205,7 @@ function runBrowserOAuthFlow({mode, userAlias, expectedGaiaId, loginHint, callba
           // First account: auto-activate and trigger cookie exchange
           activeUserAlias = userAlias;
           retryAttempt = 0;
-          proactiveCookieRefreshPending = false;
+          setProactiveCookieRefresh(false);
           signinStatus = SigninStatus.SIGNIN_STATUS_NEEDS_COOKIE_EXCHANGE;
           scheduleProactiveTimers();
           notifyNeeded = true;
@@ -1299,7 +1310,7 @@ const argoLib = {
     }
 
     initialized = true;
-    proactiveCookieRefreshPending = false;
+    setProactiveCookieRefresh(false);
     const {migrated} = loadAccountsFromDisk();
     stateVersion++;
 
@@ -1364,7 +1375,7 @@ const argoLib = {
         if (signinStatus === SigninStatus.SIGNIN_STATUS_AUTH_INITIALIZING) {
           if (refreshedOk && hasMissingRequiredScopes(cur)) {
             console.info('[linux-auth] Detected missing required scopes after refresh; browser OAuth re-consent required');
-            proactiveCookieRefreshPending = false;
+            setProactiveCookieRefresh(false);
             clearProactiveTimers();
             signinStatus = SigninStatus.SIGNIN_STATUS_NEEDS_BROWSER_OAUTH;
           } else if (refreshedOk) {
@@ -1561,7 +1572,7 @@ const argoLib = {
               persistAccounts();
             }
             if (activeUserAlias === targetAlias) {
-              proactiveCookieRefreshPending = false;
+              setProactiveCookieRefresh(false);
               clearProactiveTimers();
               signinStatus = SigninStatus.SIGNIN_STATUS_NEEDS_BROWSER_OAUTH;
               stateVersion++;
@@ -1602,7 +1613,7 @@ const argoLib = {
   },
 
   reportCookieExchangeComplete(expirationTimeMs) {
-    proactiveCookieRefreshPending = false;
+    setProactiveCookieRefresh(false);
     const active = findAccount(activeUserAlias);
     if (!active) return;
     const exp = Number(expirationTimeMs);
@@ -1623,7 +1634,7 @@ const argoLib = {
     cancelPendingOAuthInternal({restoreStatus: false, notify: false});
     clearProactiveTimers();
     retryAttempt = 0;
-    proactiveCookieRefreshPending = false;
+    setProactiveCookieRefresh(false);
 
     activeUserAlias = target.userAlias;
     target.hasSigninCookies = false;
@@ -1660,7 +1671,7 @@ const argoLib = {
     cancelPendingOAuthInternal({restoreStatus: false, notify: false});
     clearProactiveTimers();
     retryAttempt = 0;
-    proactiveCookieRefreshPending = false;
+    setProactiveCookieRefresh(false);
 
     if (activeUserAlias) {
       accounts = accounts.filter(a => a.userAlias !== activeUserAlias);
@@ -1688,7 +1699,7 @@ const argoLib = {
       cancelPendingOAuthInternal({restoreStatus: false, notify: false});
       clearProactiveTimers();
       retryAttempt = 0;
-      proactiveCookieRefreshPending = false;
+      setProactiveCookieRefresh(false);
       activeUserAlias = '';
       signinStatus = SigninStatus.SIGNIN_STATUS_NO_ACTIVE_ACCOUNT;
     }
@@ -1716,7 +1727,7 @@ const argoLib = {
     cancelPendingOAuthInternal({restoreStatus: false, notify: false});
     clearProactiveTimers();
     retryAttempt = 0;
-    proactiveCookieRefreshPending = false;
+    setProactiveCookieRefresh(false);
 
     accounts = [];
     activeUserAlias = '';
@@ -1875,6 +1886,7 @@ module.exports = {
   attachArgoLib,
   isNativeSignInEnabled,
   consumeProactiveCookieRefresh,
+  isProactiveCookieRefreshActive,
   initConnectorBridge,
   connectorAuthFields,
   authorizeTasks,
