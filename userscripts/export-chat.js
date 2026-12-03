@@ -7,8 +7,8 @@
 // @target main
 
 const PREFS_KEY = 'gemini-userscript:export-chat:prefs';
-const HOST_ID = 'gdu-export-host';
-const POPOVER_ID = 'gdu-export-popover';
+const MENU_ITEM_ID = 'gdu-export-menu-item';
+const MODAL_ID = 'gdu-export-modal';
 const TOAST_ID = 'gdu-export-toast';
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -23,15 +23,40 @@ const I18N = {
     zh_TW: '匯出對話',
     en: 'Export conversation',
   },
+  btn_close: {
+    zh_CN: '关闭',
+    zh_TW: '關閉',
+    en: 'Close',
+  },
+  btn_cancel: {
+    zh_CN: '取消',
+    zh_TW: '取消',
+    en: 'Cancel',
+  },
+  btn_export: {
+    zh_CN: '导出文件',
+    zh_TW: '匯出檔案',
+    en: 'Export file',
+  },
   untitled: {
     zh_CN: '未命名对话',
     zh_TW: '未命名對話',
     en: 'Untitled conversation',
   },
-  stats: {
-    zh_CN: '$1 轮对话 · $2 条消息',
-    zh_TW: '$1 輪對話 · $2 則訊息',
-    en: '$1 turns · $2 messages',
+  badge_turns: {
+    zh_CN: '$1 轮对话',
+    zh_TW: '$1 輪對話',
+    en: '$1 turns',
+  },
+  badge_messages: {
+    zh_CN: '$1 条消息',
+    zh_TW: '$1 則訊息',
+    en: '$1 messages',
+  },
+  badge_thoughts: {
+    zh_CN: '$1 条思考',
+    zh_TW: '$1 則思考',
+    en: '$1 thoughts',
   },
   empty_notice: {
     zh_CN: '当前页面暂无可导出的对话',
@@ -43,35 +68,85 @@ const I18N = {
     zh_TW: '長對話若有較早歷史未載入，請先捲動至頂部後再匯出',
     en: 'For long chats, scroll to the top first if older messages are not loaded',
   },
+  section_format: {
+    zh_CN: '导出格式',
+    zh_TW: '匯出格式',
+    en: 'Export format',
+  },
+  section_options: {
+    zh_CN: '导出选项',
+    zh_TW: '匯出選項',
+    en: 'Options',
+  },
+  fmt_md_title: {
+    zh_CN: 'Markdown',
+    zh_TW: 'Markdown',
+    en: 'Markdown',
+  },
+  fmt_md_desc: {
+    zh_CN: '保留代码、表格与公式 (.md)',
+    zh_TW: '保留程式碼、表格與公式 (.md)',
+    en: 'Code, tables & math (.md)',
+  },
+  fmt_json_title: {
+    zh_CN: 'JSON',
+    zh_TW: 'JSON',
+    en: 'JSON',
+  },
+  fmt_json_desc: {
+    zh_CN: '结构化数据便于二次处理 (.json)',
+    zh_TW: '結構化資料便於程式處理 (.json)',
+    en: 'Structured data (.json)',
+  },
+  fmt_txt_title: {
+    zh_CN: '纯文本',
+    zh_TW: '純文字',
+    en: 'Plain text',
+  },
+  fmt_txt_desc: {
+    zh_CN: '简洁易读的文本排版 (.txt)',
+    zh_TW: '簡潔易讀的文字排版 (.txt)',
+    en: 'Clean readable text (.txt)',
+  },
   opt_thoughts: {
     zh_CN: '包含思考过程',
     zh_TW: '包含思考過程',
     en: 'Include thinking process',
+  },
+  opt_thoughts_desc: {
+    zh_CN: '导出模型的推理摘要与执行步骤',
+    zh_TW: '匯出模型的推理摘要與執行步驟',
+    en: 'Include model reasoning summaries and steps',
   },
   opt_meta: {
     zh_CN: '包含元数据头',
     zh_TW: '包含中繼資料標頭',
     en: 'Include metadata header',
   },
-  act_download_md: {
-    zh_CN: '下载 Markdown (.md)',
-    zh_TW: '下載 Markdown (.md)',
-    en: 'Download Markdown (.md)',
+  opt_meta_desc: {
+    zh_CN: '在文件顶部附加标题、导出时间、链接与轮次',
+    zh_TW: '在檔案頂部附加標題、匯出時間、連結與輪次',
+    en: 'Include title, timestamp, URL, and turn count',
+  },
+  filename_label: {
+    zh_CN: '导出文件名',
+    zh_TW: '匯出檔案名稱',
+    en: 'Filename',
   },
   act_copy_md: {
     zh_CN: '复制 Markdown',
     zh_TW: '複製 Markdown',
     en: 'Copy Markdown',
   },
-  act_download_json: {
-    zh_CN: '下载 JSON (.json)',
-    zh_TW: '下載 JSON (.json)',
-    en: 'Download JSON (.json)',
+  act_copy_json: {
+    zh_CN: '复制 JSON',
+    zh_TW: '複製 JSON',
+    en: 'Copy JSON',
   },
-  act_download_txt: {
-    zh_CN: '下载纯文本 (.txt)',
-    zh_TW: '下載純文字 (.txt)',
-    en: 'Download Plain Text (.txt)',
+  act_copy_txt: {
+    zh_CN: '复制纯文本',
+    zh_TW: '複製純文字',
+    en: 'Copy text',
   },
   label_user: {
     zh_CN: '用户',
@@ -114,9 +189,9 @@ const I18N = {
     en: 'Exported $1',
   },
   toast_copied: {
-    zh_CN: '已复制 Markdown 到剪贴板',
-    zh_TW: '已複製 Markdown 至剪貼簿',
-    en: 'Copied Markdown to clipboard',
+    zh_CN: '已复制到剪贴板',
+    zh_TW: '已複製至剪貼簿',
+    en: 'Copied to clipboard',
   },
   toast_copy_failed: {
     zh_CN: '复制失败，请重试',
@@ -140,157 +215,437 @@ function tr(key, ...args) {
 }
 
 const CSS = `
-.gdu-export-host {
-  display: inline-flex;
+:root {
+  --gdu-export-font: "Google Sans Flex", "Google Sans", "Helvetica Neue", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+.gdu-export-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 38px;
+  padding: 8px;
+  border: none;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--gem-sys-color--on-surface, #1f1f1f);
+  font-family: var(--gdu-export-font);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 21px;
+  text-align: start;
+  cursor: pointer;
+  box-sizing: border-box;
+  outline: none;
+  transition: background-color 120ms cubic-bezier(0.2, 0, 0, 1);
+}
+.gdu-export-menu-item:hover,
+.gdu-export-menu-item:focus-visible {
+  background: color-mix(in srgb, var(--gem-sys-color--on-surface, #1f1f1f) 8%, transparent);
+}
+.gdu-export-menu-item:active {
+  background: color-mix(in srgb, var(--gem-sys-color--on-surface, #1f1f1f) 12%, transparent);
+}
+.gdu-export-menu-item svg {
+  width: 20px;
+  height: 20px;
+  fill: currentColor;
+  flex-shrink: 0;
+  pointer-events: none;
+}
+.gdu-export-menu-item span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@keyframes gduExportFadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes gduExportScaleUp {
+  from { opacity: 0; transform: scale(0.96) translateY(6px); }
+  to { opacity: 1; transform: scale(1) translateY(0); }
+}
+.gdu-export-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  display: flex;
   align-items: center;
   justify-content: center;
-  margin-inline-end: 4px;
-  vertical-align: middle;
+  padding: 24px;
+  background: rgba(0, 0, 0, 0.42);
+  backdrop-filter: blur(8px);
+  font-family: var(--gdu-export-font);
+  box-sizing: border-box;
+  animation: gduExportFadeIn 150ms cubic-bezier(0.05, 0.7, 0.1, 1);
 }
-.gdu-export-host.gdu-export-floating {
-  position: fixed;
-  right: 16px;
-  top: 64px;
-  z-index: 9999;
+body.dark-theme .gdu-export-backdrop {
+  background: rgba(0, 0, 0, 0.65);
+}
+.gdu-export-dialog {
+  width: min(520px, calc(100vw - 32px));
+  max-height: calc(100vh - 40px);
+  border-radius: 28px;
+  background: var(--gem-sys-color--surface, #ffffff);
+  color: var(--gem-sys-color--on-surface, #1f1f1f);
+  border: 1px solid color-mix(in srgb, var(--gem-sys-color--outline-variant, #c4c7c5) 75%, transparent);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.16), 0 4px 8px rgba(0, 0, 0, 0.08);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  box-sizing: border-box;
+  font-family: var(--gdu-export-font);
+  animation: gduExportScaleUp 220ms cubic-bezier(0.05, 0.7, 0.1, 1);
+}
+body.dark-theme .gdu-export-dialog {
+  background: var(--gem-sys-color--surface-container, #1e1f20);
+  border-color: color-mix(in srgb, var(--gem-sys-color--outline-variant, #444746) 80%, transparent);
+  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.48), 0 4px 10px rgba(0, 0, 0, 0.28);
+}
+.gdu-export-dialog * {
+  box-sizing: border-box;
+}
+.gdu-export-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 18px 24px 16px;
+  border-bottom: 1px solid color-mix(in srgb, var(--gem-sys-color--outline-variant, #c4c7c5) 45%, transparent);
+  flex-shrink: 0;
+}
+.gdu-export-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.gdu-export-title-wrap svg {
+  width: 22px;
+  height: 22px;
+  fill: var(--gem-sys-color--primary, #0b57d0);
+  flex-shrink: 0;
+}
+.gdu-export-title {
   margin: 0;
-  border-radius: 9999px;
-  background: var(--gem-sys-color--surface-container, #f0f4f9);
-  border: 1px solid var(--gem-sys-color--outline-variant, #c4c7c5);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.16);
+  font-size: 18px;
+  font-weight: 500;
+  line-height: 1.3;
+  color: var(--gem-sys-color--on-surface, #1f1f1f);
 }
-.gdu-export-btn {
-  width: 40px;
-  height: 40px;
+.gdu-export-close-btn {
+  width: 36px;
+  height: 36px;
   padding: 0;
   border: none;
   border-radius: 9999px;
   background: transparent;
-  color: var(--gem-sys-color--on-surface, #1f1f1f);
+  color: var(--gem-sys-color--on-surface-variant, #444746);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  transition: background-color 150ms ease;
-  outline: none;
+  flex-shrink: 0;
+  transition: background-color 150ms ease, color 150ms ease;
 }
-.gdu-export-btn:hover,
-.gdu-export-btn[aria-expanded="true"] {
+.gdu-export-close-btn:hover {
   background: color-mix(in srgb, var(--gem-sys-color--on-surface, #1f1f1f) 8%, transparent);
+  color: var(--gem-sys-color--on-surface, #1f1f1f);
 }
-.gdu-export-btn:focus-visible {
-  box-shadow: 0 0 0 2px var(--gem-sys-color--primary, #0b57d0);
-}
-.gdu-export-btn svg {
+.gdu-export-close-btn svg {
   width: 20px;
   height: 20px;
   fill: currentColor;
   pointer-events: none;
 }
-.gdu-export-popover {
-  position: fixed;
-  z-index: 10000;
-  width: 292px;
-  max-width: calc(100vw - 24px);
-  padding: 14px;
+.gdu-export-body {
+  padding: 20px 24px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.gdu-export-summary {
+  padding: 14px 16px;
   border-radius: 16px;
-  background: var(--gem-sys-color--surface-container, #f0f4f9);
-  color: var(--gem-sys-color--on-surface, #1f1f1f);
-  border: 1px solid var(--gem-sys-color--outline-variant, #c4c7c5);
-  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.18);
-  font-family: inherit;
-  font-size: 13px;
-  line-height: 1.45;
-  box-sizing: border-box;
+  background: var(--gem-sys-color--surface-container-low, #f8fafd);
+  border: 1px solid color-mix(in srgb, var(--gem-sys-color--outline-variant, #c4c7c5) 60%, transparent);
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
-.gdu-export-popover * {
-  box-sizing: border-box;
-}
-.gdu-export-head {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-.gdu-export-menu-title {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--gem-sys-color--on-surface, #1f1f1f);
+body.dark-theme .gdu-export-summary {
+  background: var(--gem-sys-color--surface-container-high, #282a2c);
 }
 .gdu-export-chat-title {
-  font-size: 12.5px;
+  font-size: 14px;
   font-weight: 500;
+  line-height: 1.4;
   color: var(--gem-sys-color--on-surface, #1f1f1f);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.gdu-export-stats {
-  font-size: 12px;
-  opacity: 0.78;
+.gdu-export-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.gdu-export-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 10px;
+  border-radius: 9999px;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.5;
+  background: var(--gem-sys-color--surface-container-high, #e9eef6);
+  color: var(--gem-sys-color--on-surface-variant, #444746);
+}
+body.dark-theme .gdu-export-badge {
+  background: var(--gem-sys-color--surface-container-highest, #333537);
 }
 .gdu-export-hint {
+  margin-top: 2px;
+  font-size: 12px;
+  line-height: 1.45;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--gem-sys-color--secondary-container, #c2e7ff) 50%, transparent);
+  color: var(--gem-sys-color--on-secondary-container, #004a77);
+}
+.gdu-export-section-label {
   font-size: 11.5px;
-  line-height: 1.4;
-  padding: 7px 9px;
-  border-radius: 10px;
-  background: var(--gem-sys-color--surface-container-high, #e9eef6);
+  font-weight: 600;
+  letter-spacing: 0.4px;
+  color: var(--gem-sys-color--primary, #0b57d0);
+  margin-bottom: -8px;
+  padding-inline-start: 2px;
+}
+.gdu-export-format-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+}
+.gdu-export-format-card {
+  padding: 12px 13px;
+  border-radius: 16px;
+  border: 1px solid color-mix(in srgb, var(--gem-sys-color--outline-variant, #c4c7c5) 75%, transparent);
+  background: var(--gem-sys-color--surface-container-low, #f8fafd);
   color: var(--gem-sys-color--on-surface, #1f1f1f);
-  opacity: 0.9;
+  text-align: start;
+  font-family: inherit;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  transition: border-color 150ms ease, background-color 150ms ease, transform 120ms ease;
+}
+body.dark-theme .gdu-export-format-card {
+  background: var(--gem-sys-color--surface-container-high, #282a2c);
+}
+.gdu-export-format-card:hover:not(:disabled) {
+  border-color: var(--gem-sys-color--primary, #0b57d0);
+}
+.gdu-export-format-card.gdu-export-selected {
+  border-color: var(--gem-sys-color--primary, #0b57d0);
+  background: color-mix(in srgb, var(--gem-sys-color--primary-container, #d3e3fd) 42%, var(--gem-sys-color--surface-container-low, #f8fafd));
+}
+body.dark-theme .gdu-export-format-card.gdu-export-selected {
+  background: color-mix(in srgb, var(--gem-sys-color--primary-container, #0842a0) 38%, var(--gem-sys-color--surface-container-high, #282a2c));
+}
+.gdu-export-format-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--gem-sys-color--on-surface, #1f1f1f);
+}
+.gdu-export-format-card.gdu-export-selected .gdu-export-format-name {
+  color: var(--gem-sys-color--primary, #0b57d0);
+}
+.gdu-export-format-desc {
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--gem-sys-color--on-surface-variant, #444746);
 }
 .gdu-export-options {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 6px 0;
-  border-top: 1px solid var(--gem-sys-color--outline-variant, #c4c7c5);
-  border-bottom: 1px solid var(--gem-sys-color--outline-variant, #c4c7c5);
+  gap: 10px;
 }
-.gdu-export-check {
+.gdu-export-setting-item {
+  background: var(--gem-sys-color--surface-container-low, #f8fafd);
+  border: 1px solid color-mix(in srgb, var(--gem-sys-color--outline-variant, #c4c7c5) 65%, transparent);
+  border-radius: 16px;
+  padding: 12px 16px;
   display: flex;
   align-items: center;
-  gap: 8px;
-  font-size: 12.5px;
+  justify-content: space-between;
+  gap: 16px;
   cursor: pointer;
   user-select: none;
 }
-.gdu-export-check input {
-  margin: 0;
-  width: 15px;
-  height: 15px;
-  accent-color: var(--gem-sys-color--primary, #0b57d0);
-  cursor: pointer;
+body.dark-theme .gdu-export-setting-item {
+  background: var(--gem-sys-color--surface-container-high, #282a2c);
 }
-.gdu-export-actions {
+.gdu-export-setting-text {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
 }
-.gdu-export-action-btn {
-  width: 100%;
-  padding: 8px 12px;
-  border-radius: 9999px;
-  border: 1px solid var(--gem-sys-color--outline-variant, #c4c7c5);
-  background: var(--gem-sys-color--surface-container-high, #e9eef6);
-  color: var(--gem-sys-color--on-surface, #1f1f1f);
-  font-family: inherit;
-  font-size: 12.5px;
+.gdu-export-setting-label {
+  font-size: 13.5px;
   font-weight: 500;
-  text-align: center;
+  color: var(--gem-sys-color--on-surface, #1f1f1f);
+}
+.gdu-export-setting-sublabel {
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--gem-sys-color--on-surface-variant, #444746);
+}
+.gdu-export-switch {
+  position: relative;
+  display: inline-block;
+  width: 44px;
+  height: 24px;
+  flex-shrink: 0;
+}
+.gdu-export-switch input {
+  opacity: 0;
+  width: 0;
+  height: 0;
+  margin: 0;
+  position: absolute;
+}
+.gdu-export-slider {
+  position: absolute;
+  inset: 0;
   cursor: pointer;
-  transition: filter 120ms ease, opacity 120ms ease;
+  border-radius: 9999px;
+  background: var(--gem-sys-color--surface-container-highest, #dde3ea);
+  border: 1px solid var(--gem-sys-color--outline-variant, #c4c7c5);
+  transition: background-color 150ms cubic-bezier(0.2, 0, 0, 1), border-color 150ms cubic-bezier(0.2, 0, 0, 1);
 }
-.gdu-export-action-btn:hover:not(:disabled) {
-  filter: brightness(0.95);
+.gdu-export-slider::before {
+  content: "";
+  position: absolute;
+  width: 16px;
+  height: 16px;
+  left: 3px;
+  bottom: 3px;
+  border-radius: 9999px;
+  background: var(--gem-sys-color--outline, #747775);
+  transition: transform 150ms cubic-bezier(0.2, 0, 0, 1), background-color 150ms cubic-bezier(0.2, 0, 0, 1);
 }
-.gdu-export-action-btn.gdu-export-primary {
+.gdu-export-switch input:checked + .gdu-export-slider {
   background: var(--gem-sys-color--primary, #0b57d0);
-  color: var(--gem-sys-color--on-primary, #ffffff);
   border-color: transparent;
 }
-.gdu-export-action-btn:disabled {
-  opacity: 0.45;
+.gdu-export-switch input:checked + .gdu-export-slider::before {
+  transform: translateX(20px);
+  background: var(--gem-sys-color--on-primary, #ffffff);
+}
+.gdu-export-filename-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 2px 2px 0;
+  font-size: 12px;
+  color: var(--gem-sys-color--on-surface-variant, #444746);
+}
+.gdu-export-filename-val {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  padding: 3px 9px;
+  border-radius: 8px;
+  background: var(--gem-sys-color--surface-container, #f0f4f9);
+  color: var(--gem-sys-color--on-surface, #1f1f1f);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 70%;
+}
+body.dark-theme .gdu-export-filename-val {
+  background: var(--gem-sys-color--surface-container-highest, #333537);
+}
+.gdu-export-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 24px 18px;
+  border-top: 1px solid color-mix(in srgb, var(--gem-sys-color--outline-variant, #c4c7c5) 45%, transparent);
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+.gdu-export-footer-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-inline-start: auto;
+}
+.gdu-export-btn-secondary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 16px;
+  border-radius: 9999px;
+  border: 1px solid var(--gem-sys-color--outline-variant, #c4c7c5);
+  background: transparent;
+  color: var(--gem-sys-color--primary, #0b57d0);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 150ms ease;
+}
+.gdu-export-btn-secondary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--gem-sys-color--primary, #0b57d0) 8%, transparent);
+}
+.gdu-export-btn-secondary svg {
+  width: 16px;
+  height: 16px;
+  fill: currentColor;
+  pointer-events: none;
+}
+.gdu-export-btn-text {
+  padding: 8px 16px;
+  border-radius: 9999px;
+  border: none;
+  background: transparent;
+  color: var(--gem-sys-color--on-surface-variant, #444746);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+.gdu-export-btn-text:hover {
+  background: color-mix(in srgb, var(--gem-sys-color--on-surface, #1f1f1f) 8%, transparent);
+  color: var(--gem-sys-color--on-surface, #1f1f1f);
+}
+.gdu-export-btn-primary {
+  padding: 9px 22px;
+  border-radius: 9999px;
+  border: none;
+  background: var(--gem-sys-color--primary, #0b57d0);
+  color: var(--gem-sys-color--on-primary, #ffffff);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: filter 150ms ease, opacity 150ms ease;
+}
+.gdu-export-btn-primary:hover:not(:disabled) {
+  filter: brightness(0.92);
+}
+.gdu-export-btn-secondary:disabled,
+.gdu-export-btn-primary:disabled {
+  opacity: 0.42;
   cursor: not-allowed;
 }
 .gdu-export-toast {
@@ -299,12 +654,12 @@ const CSS = `
   bottom: 24px;
   transform: translateX(-50%);
   z-index: 10001;
-  padding: 9px 16px;
+  padding: 10px 18px;
   border-radius: 9999px;
   background: var(--gem-sys-color--on-surface, #1f1f1f);
   color: var(--gem-sys-color--surface, #ffffff);
-  font-family: inherit;
-  font-size: 12.5px;
+  font-family: var(--gdu-export-font);
+  font-size: 13px;
   font-weight: 500;
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.24);
   pointer-events: none;
@@ -312,6 +667,21 @@ const CSS = `
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+@media (max-width: 500px) {
+  .gdu-export-format-grid {
+    grid-template-columns: 1fr;
+  }
+  .gdu-export-dialog {
+    border-radius: 22px;
+  }
+  .gdu-export-body {
+    padding: 16px 18px;
+  }
+  .gdu-export-header,
+  .gdu-export-footer {
+    padding-inline: 18px;
+  }
 }
 `;
 
@@ -364,13 +734,15 @@ const THOUGHT_NOISE_SELECTOR = [
 ].join(', ');
 
 function loadPrefs() {
-  const defaults = {includeThoughts: true, includeMeta: true};
+  const defaults = {format: 'md', includeThoughts: true, includeMeta: true};
   try {
     const raw = window.localStorage?.getItem(PREFS_KEY);
     if (!raw) return defaults;
     const parsed = JSON.parse(raw);
     if (parsed && typeof parsed === 'object') {
+      const fmt = parsed.format === 'json' || parsed.format === 'txt' ? parsed.format : 'md';
       return {
+        format: fmt,
         includeThoughts: typeof parsed.includeThoughts === 'boolean' ? parsed.includeThoughts : true,
         includeMeta: typeof parsed.includeMeta === 'boolean' ? parsed.includeMeta : true,
       };
@@ -382,6 +754,7 @@ function loadPrefs() {
 function savePrefs(prefs) {
   try {
     window.localStorage?.setItem(PREFS_KEY, JSON.stringify({
+      format: prefs.format === 'json' || prefs.format === 'txt' ? prefs.format : 'md',
       includeThoughts: Boolean(prefs.includeThoughts),
       includeMeta: Boolean(prefs.includeMeta),
     }));
@@ -1033,14 +1406,26 @@ async function copyToClipboard(text) {
   }
 }
 
-function createDownloadIcon() {
+function createSvgPath(d) {
   const svg = document.createElementNS(SVG_NS, 'svg');
   svg.setAttribute('viewBox', '0 0 24 24');
   svg.setAttribute('aria-hidden', 'true');
   const path = document.createElementNS(SVG_NS, 'path');
-  path.setAttribute('d', 'M5 20h14v-2H5v2zm7-18v11.17l3.59-3.58L17 11l-5 5-5-5 1.41-1.41L11 13.17V2h1z');
+  path.setAttribute('d', d);
   svg.appendChild(path);
   return svg;
+}
+
+function createDownloadIcon() {
+  return createSvgPath('M5 20h14v-2H5v2zm7-18v11.17l3.59-3.58L17 11l-5 5-5-5 1.41-1.41L11 13.17V2h1z');
+}
+
+function createCloseIcon() {
+  return createSvgPath('M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z');
+}
+
+function createCopyIcon() {
+  return createSvgPath('M16 1H4c-1.1 0-2 .9-2 2v14h2V3h12V1zm3 4H8c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h11c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm0 16H8V7h11v14z');
 }
 
 // Inject stylesheet
@@ -1064,12 +1449,9 @@ if (typeof CSSStyleSheet === 'function' && Array.isArray(document.adoptedStyleSh
 
 // Runtime state & resources to clean up on disable/reload
 let prefs = loadPrefs();
-let hostEl = null;
-let btnEl = null;
-let popoverEl = null;
+let modalEl = null;
 let toastEl = null;
 let toastTimer = null;
-let mountTimer = null;
 const revokeTimers = new Set();
 const objectUrls = new Set();
 
@@ -1123,104 +1505,246 @@ function downloadFile(content, filename, mime) {
   revokeTimers.add(t);
 }
 
-function closePopover() {
-  if (popoverEl) {
-    popoverEl.remove();
-    popoverEl = null;
-  }
-  if (btnEl) {
-    btnEl.setAttribute('aria-expanded', 'false');
+function closeModal() {
+  if (modalEl) {
+    modalEl.remove();
+    modalEl = null;
   }
 }
 
-function positionPopover(pop, anchor) {
-  const rect = typeof anchor.getBoundingClientRect === 'function'
-    ? anchor.getBoundingClientRect()
-    : {left: 0, right: 300, bottom: 48, top: 8};
-  const popWidth = 292;
-  const vw = window.innerWidth || 1024;
-  const vh = window.innerHeight || 768;
-  const left = Math.max(12, Math.min(rect.right - popWidth, vw - popWidth - 12));
-  const top = Math.max(12, Math.min(rect.bottom + 8, vh - 320));
-  pop.style.left = `${Math.round(left)}px`;
-  pop.style.top = `${Math.round(top)}px`;
-}
-
-function createCheckboxRow(labelText, checked, onChange) {
+function createSwitchRow(titleText, descText, checked, onChange) {
   const label = document.createElement('label');
-  label.className = 'gdu-export-check';
+  label.className = 'gdu-export-setting-item';
+
+  const textBox = document.createElement('div');
+  textBox.className = 'gdu-export-setting-text';
+  const lbl = document.createElement('div');
+  lbl.className = 'gdu-export-setting-label';
+  lbl.textContent = titleText;
+  const sub = document.createElement('div');
+  sub.className = 'gdu-export-setting-sublabel';
+  sub.textContent = descText;
+  textBox.appendChild(lbl);
+  textBox.appendChild(sub);
+
+  const sw = document.createElement('span');
+  sw.className = 'gdu-export-switch';
   const input = document.createElement('input');
   input.type = 'checkbox';
   input.checked = Boolean(checked);
   input.addEventListener('change', () => onChange(input.checked));
-  const span = document.createElement('span');
-  span.textContent = labelText;
-  label.appendChild(input);
-  label.appendChild(span);
-  return {label, input};
+  const slider = document.createElement('span');
+  slider.className = 'gdu-export-slider';
+  sw.appendChild(input);
+  sw.appendChild(slider);
+
+  label.appendChild(textBox);
+  label.appendChild(sw);
+  return {row: label, input};
 }
 
-function openPopover() {
-  closePopover();
+function buildPayload(data, activePrefs) {
+  if (activePrefs.format === 'json') {
+    return {
+      content: formatJson(data, activePrefs),
+      mime: 'application/json',
+      ext: 'json',
+    };
+  }
+  if (activePrefs.format === 'txt') {
+    return {
+      content: formatPlainText(data, activePrefs),
+      mime: 'text/plain',
+      ext: 'txt',
+    };
+  }
+  return {
+    content: formatMarkdown(data, activePrefs),
+    mime: 'text/markdown',
+    ext: 'md',
+  };
+}
+
+function openModal() {
+  closeModal();
   const root = document.body || document.documentElement;
-  if (!root || !btnEl) return;
+  if (!root) return;
 
   const data = collectConversation(document);
   const hasMessages = data.messageCount > 0;
+  const thoughtCount = data.messages.filter(m => Boolean(m.thoughts)).length;
 
-  const pop = document.createElement('div');
-  pop.id = POPOVER_ID;
-  pop.className = 'gdu-export-popover';
-  pop.setAttribute('role', 'dialog');
-  pop.setAttribute('aria-label', tr('menu_title'));
+  const backdrop = document.createElement('div');
+  backdrop.id = MODAL_ID;
+  backdrop.className = 'gdu-export-backdrop';
+  backdrop.setAttribute('role', 'dialog');
+  backdrop.setAttribute('aria-modal', 'true');
+  backdrop.setAttribute('aria-label', tr('menu_title'));
+  backdrop.addEventListener('click', ev => {
+    if (ev.target === backdrop) closeModal();
+  });
 
-  const head = document.createElement('div');
-  head.className = 'gdu-export-head';
+  const dialog = document.createElement('div');
+  dialog.className = 'gdu-export-dialog';
 
-  const menuTitle = document.createElement('div');
-  menuTitle.className = 'gdu-export-menu-title';
-  menuTitle.textContent = tr('menu_title');
+  // Header
+  const header = document.createElement('div');
+  header.className = 'gdu-export-header';
+
+  const titleWrap = document.createElement('div');
+  titleWrap.className = 'gdu-export-title-wrap';
+  titleWrap.appendChild(createDownloadIcon());
+  const titleEl = document.createElement('h2');
+  titleEl.className = 'gdu-export-title';
+  titleEl.textContent = tr('menu_title');
+  titleWrap.appendChild(titleEl);
+
+  const closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.className = 'gdu-export-close-btn';
+  closeBtn.setAttribute('aria-label', tr('btn_close'));
+  closeBtn.title = tr('btn_close');
+  closeBtn.appendChild(createCloseIcon());
+  closeBtn.addEventListener('click', closeModal);
+
+  header.appendChild(titleWrap);
+  header.appendChild(closeBtn);
+
+  // Body
+  const body = document.createElement('div');
+  body.className = 'gdu-export-body';
+
+  // Conversation summary card
+  const summary = document.createElement('div');
+  summary.className = 'gdu-export-summary';
 
   const chatTitle = document.createElement('div');
   chatTitle.className = 'gdu-export-chat-title';
   chatTitle.textContent = data.title;
   chatTitle.title = data.title;
+  summary.appendChild(chatTitle);
 
-  const stats = document.createElement('div');
-  stats.className = 'gdu-export-stats';
-  stats.textContent = hasMessages
-    ? tr('stats', data.turnCount, data.messageCount)
-    : tr('empty_notice');
-
-  head.appendChild(menuTitle);
-  head.appendChild(chatTitle);
-  head.appendChild(stats);
-  pop.appendChild(head);
+  const badges = document.createElement('div');
+  badges.className = 'gdu-export-badges';
+  if (hasMessages) {
+    const addBadge = text => {
+      const b = document.createElement('span');
+      b.className = 'gdu-export-badge';
+      b.textContent = text;
+      badges.appendChild(b);
+    };
+    addBadge(tr('badge_turns', data.turnCount));
+    addBadge(tr('badge_messages', data.messageCount));
+    if (thoughtCount > 0) {
+      addBadge(tr('badge_thoughts', thoughtCount));
+    }
+  } else {
+    const emptyBadge = document.createElement('span');
+    emptyBadge.className = 'gdu-export-badge';
+    emptyBadge.textContent = tr('empty_notice');
+    badges.appendChild(emptyBadge);
+  }
+  summary.appendChild(badges);
 
   const scroller = typeof document.querySelector === 'function' ? document.querySelector('infinite-scroller') : null;
   if (hasMessages && scroller && Number(scroller.scrollTop) > 80) {
     const hint = document.createElement('div');
     hint.className = 'gdu-export-hint';
     hint.textContent = tr('scroll_hint');
-    pop.appendChild(hint);
+    summary.appendChild(hint);
   }
+  body.appendChild(summary);
+
+  // Format selector cards
+  const fmtLabel = document.createElement('div');
+  fmtLabel.className = 'gdu-export-section-label';
+  fmtLabel.textContent = tr('section_format');
+  body.appendChild(fmtLabel);
+
+  const fmtGrid = document.createElement('div');
+  fmtGrid.className = 'gdu-export-format-grid';
+
+  const formatDefs = [
+    {id: 'md', titleKey: 'fmt_md_title', descKey: 'fmt_md_desc', copyKey: 'act_copy_md'},
+    {id: 'json', titleKey: 'fmt_json_title', descKey: 'fmt_json_desc', copyKey: 'act_copy_json'},
+    {id: 'txt', titleKey: 'fmt_txt_title', descKey: 'fmt_txt_desc', copyKey: 'act_copy_txt'},
+  ];
+
+  const filenameVal = document.createElement('span');
+  filenameVal.className = 'gdu-export-filename-val';
+
+  const copyBtn = document.createElement('button');
+  copyBtn.type = 'button';
+  copyBtn.className = 'gdu-export-btn-secondary';
+  copyBtn.disabled = !hasMessages;
+  copyBtn.appendChild(createCopyIcon());
+  const copyLabelSpan = document.createElement('span');
+  copyBtn.appendChild(copyLabelSpan);
+
+  const fmtButtons = [];
+  const syncFormatUi = () => {
+    for (const item of fmtButtons) {
+      if (item.id === prefs.format) {
+        item.btn.classList.add('gdu-export-selected');
+        item.btn.setAttribute('aria-pressed', 'true');
+      } else {
+        item.btn.classList.remove('gdu-export-selected');
+        item.btn.setAttribute('aria-pressed', 'false');
+      }
+    }
+    const def = formatDefs.find(f => f.id === prefs.format) || formatDefs[0];
+    copyLabelSpan.textContent = tr(def.copyKey);
+    const fname = buildFilename(data.title, def.id);
+    filenameVal.textContent = fname;
+    filenameVal.title = fname;
+  };
+
+  for (const def of formatDefs) {
+    const card = document.createElement('button');
+    card.type = 'button';
+    card.className = 'gdu-export-format-card';
+    card.setAttribute('data-format', def.id);
+    const nameEl = document.createElement('span');
+    nameEl.className = 'gdu-export-format-name';
+    nameEl.textContent = tr(def.titleKey);
+    const descEl = document.createElement('span');
+    descEl.className = 'gdu-export-format-desc';
+    descEl.textContent = tr(def.descKey);
+    card.appendChild(nameEl);
+    card.appendChild(descEl);
+    card.addEventListener('click', () => {
+      prefs = {...prefs, format: def.id};
+      savePrefs(prefs);
+      syncFormatUi();
+    });
+    fmtButtons.push({id: def.id, btn: card});
+    fmtGrid.appendChild(card);
+  }
+  body.appendChild(fmtGrid);
+
+  // Options switches
+  const optLabel = document.createElement('div');
+  optLabel.className = 'gdu-export-section-label';
+  optLabel.textContent = tr('section_options');
+  body.appendChild(optLabel);
 
   const optsBox = document.createElement('div');
   optsBox.className = 'gdu-export-options';
-  const thoughtsRow = createCheckboxRow(tr('opt_thoughts'), prefs.includeThoughts, val => {
+  const thoughtsRow = createSwitchRow(tr('opt_thoughts'), tr('opt_thoughts_desc'), prefs.includeThoughts, val => {
     prefs = {...prefs, includeThoughts: val};
     savePrefs(prefs);
   });
-  const metaRow = createCheckboxRow(tr('opt_meta'), prefs.includeMeta, val => {
+  const metaRow = createSwitchRow(tr('opt_meta'), tr('opt_meta_desc'), prefs.includeMeta, val => {
     prefs = {...prefs, includeMeta: val};
     savePrefs(prefs);
   });
-  optsBox.appendChild(thoughtsRow.label);
-  optsBox.appendChild(metaRow.label);
-  pop.appendChild(optsBox);
+  optsBox.appendChild(thoughtsRow.row);
+  optsBox.appendChild(metaRow.row);
+  body.appendChild(optsBox);
 
   const getActivePrefs = () => {
     const next = {
+      format: prefs.format,
       includeThoughts: Boolean(thoughtsRow.input.checked),
       includeMeta: Boolean(metaRow.input.checked),
     };
@@ -1229,175 +1753,158 @@ function openPopover() {
     return next;
   };
 
-  const actions = document.createElement('div');
-  actions.className = 'gdu-export-actions';
+  // Filename preview
+  const filenameRow = document.createElement('div');
+  filenameRow.className = 'gdu-export-filename-row';
+  const filenameLbl = document.createElement('span');
+  filenameLbl.textContent = tr('filename_label');
+  filenameRow.appendChild(filenameLbl);
+  filenameRow.appendChild(filenameVal);
+  body.appendChild(filenameRow);
 
-  const makeAction = (label, isPrimary, handler) => {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.className = isPrimary ? 'gdu-export-action-btn gdu-export-primary' : 'gdu-export-action-btn';
-    b.textContent = label;
-    b.disabled = !hasMessages;
-    b.addEventListener('click', handler);
-    return b;
-  };
+  // Footer
+  const footer = document.createElement('div');
+  footer.className = 'gdu-export-footer';
 
-  actions.appendChild(makeAction(tr('act_download_md'), true, () => {
-    try {
-      const md = formatMarkdown(data, getActivePrefs());
-      const filename = buildFilename(data.title, 'md');
-      downloadFile(md, filename, 'text/markdown');
-      closePopover();
-      showToast(tr('toast_exported', filename));
-    } catch (err) {
-      showToast(tr('toast_export_failed', err && err.message ? err.message : String(err)));
-    }
-  }));
-
-  actions.appendChild(makeAction(tr('act_copy_md'), false, async () => {
-    const md = formatMarkdown(data, getActivePrefs());
-    const ok = await copyToClipboard(md);
-    closePopover();
+  copyBtn.addEventListener('click', async () => {
+    const payload = buildPayload(data, getActivePrefs());
+    const ok = await copyToClipboard(payload.content);
+    closeModal();
     showToast(ok ? tr('toast_copied') : tr('toast_copy_failed'));
-  }));
-
-  actions.appendChild(makeAction(tr('act_download_json'), false, () => {
-    try {
-      const json = formatJson(data, getActivePrefs());
-      const filename = buildFilename(data.title, 'json');
-      downloadFile(json, filename, 'application/json');
-      closePopover();
-      showToast(tr('toast_exported', filename));
-    } catch (err) {
-      showToast(tr('toast_export_failed', err && err.message ? err.message : String(err)));
-    }
-  }));
-
-  actions.appendChild(makeAction(tr('act_download_txt'), false, () => {
-    try {
-      const txt = formatPlainText(data, getActivePrefs());
-      const filename = buildFilename(data.title, 'txt');
-      downloadFile(txt, filename, 'text/plain');
-      closePopover();
-      showToast(tr('toast_exported', filename));
-    } catch (err) {
-      showToast(tr('toast_export_failed', err && err.message ? err.message : String(err)));
-    }
-  }));
-
-  pop.appendChild(actions);
-  root.appendChild(pop);
-  positionPopover(pop, btnEl);
-  popoverEl = pop;
-  btnEl.setAttribute('aria-expanded', 'true');
-}
-
-function ensureHostElement() {
-  if (hostEl && btnEl) return hostEl;
-  const host = document.createElement('div');
-  host.id = HOST_ID;
-  host.className = 'gdu-export-host';
-
-  const btn = document.createElement('button');
-  btn.type = 'button';
-  btn.className = 'gdu-export-btn';
-  btn.setAttribute('aria-label', tr('btn_title'));
-  btn.setAttribute('aria-expanded', 'false');
-  btn.title = tr('btn_title');
-  btn.appendChild(createDownloadIcon());
-  btn.addEventListener('click', ev => {
-    ev.stopPropagation();
-    if (popoverEl) closePopover();
-    else openPopover();
   });
 
-  host.appendChild(btn);
-  hostEl = host;
-  btnEl = btn;
-  return host;
-}
+  const footerRight = document.createElement('div');
+  footerRight.className = 'gdu-export-footer-right';
 
-function ensureMounted() {
-  const host = ensureHostElement();
-  const rightSection = typeof document.querySelector === 'function'
-    ? document.querySelector('top-bar-actions .right-section')
-    : null;
+  const cancelBtn = document.createElement('button');
+  cancelBtn.type = 'button';
+  cancelBtn.className = 'gdu-export-btn-text';
+  cancelBtn.textContent = tr('btn_cancel');
+  cancelBtn.addEventListener('click', closeModal);
 
-  if (rightSection) {
-    host.className = 'gdu-export-host';
-    if (host.parentElement !== rightSection) {
-      const firstContainer = typeof rightSection.querySelector === 'function'
-        ? rightSection.querySelector('.buttons-container')
-        : null;
-      if (firstContainer && typeof rightSection.insertBefore === 'function') {
-        rightSection.insertBefore(host, firstContainer);
-      } else {
-        rightSection.appendChild(host);
-      }
+  const exportBtn = document.createElement('button');
+  exportBtn.type = 'button';
+  exportBtn.className = 'gdu-export-btn-primary';
+  exportBtn.textContent = tr('btn_export');
+  exportBtn.disabled = !hasMessages;
+  exportBtn.addEventListener('click', () => {
+    try {
+      const payload = buildPayload(data, getActivePrefs());
+      const filename = buildFilename(data.title, payload.ext);
+      downloadFile(payload.content, filename, payload.mime);
+      closeModal();
+      showToast(tr('toast_exported', filename));
+    } catch (err) {
+      showToast(tr('toast_export_failed', err && err.message ? err.message : String(err)));
     }
-    return;
-  }
+  });
 
-  const fallbackRoot = document.body || document.documentElement;
-  if (fallbackRoot) {
-    host.className = 'gdu-export-host gdu-export-floating';
-    if (host.parentElement !== fallbackRoot) {
-      fallbackRoot.appendChild(host);
+  footerRight.appendChild(cancelBtn);
+  footerRight.appendChild(exportBtn);
+  footer.appendChild(copyBtn);
+  footer.appendChild(footerRight);
+
+  dialog.appendChild(header);
+  dialog.appendChild(body);
+  dialog.appendChild(footer);
+  backdrop.appendChild(dialog);
+  syncFormatUi();
+
+  root.appendChild(backdrop);
+  modalEl = backdrop;
+}
+
+function closeNativeConversationMenu(menu) {
+  try {
+    const popover = typeof menu.closest === 'function' ? menu.closest('.cdk-overlay-popover') : null;
+    const backdrop = (popover && typeof popover.querySelector === 'function' && popover.querySelector('.cdk-overlay-backdrop')) ||
+      (typeof document.querySelector === 'function' && document.querySelector('.cdk-overlay-backdrop'));
+    if (backdrop && typeof backdrop.click === 'function') {
+      backdrop.click();
+      return;
+    }
+  } catch {}
+
+  try {
+    const iconHost = typeof menu.closest === 'function' ? menu.closest('conversation-actions-icon') : null;
+    const triggerBtn = iconHost && typeof iconHost.querySelector === 'function' ? iconHost.querySelector('button') : null;
+    if (triggerBtn && typeof triggerBtn.click === 'function') {
+      triggerBtn.click();
+    }
+  } catch {}
+}
+
+function injectMenuItems() {
+  if (typeof document.querySelectorAll !== 'function') return;
+  const menus = document.querySelectorAll(
+    'conversation-actions-icon gem-menu.conversation-actions-gem-menu, top-bar-actions gem-menu[role="menu"]'
+  );
+  for (const menu of menus) {
+    if (typeof menu.querySelector === 'function' && menu.querySelector(`.${MENU_ITEM_ID}, #${MENU_ITEM_ID}`)) {
+      continue;
+    }
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.id = MENU_ITEM_ID;
+    item.className = MENU_ITEM_ID;
+    item.setAttribute('role', 'menuitem');
+    item.appendChild(createDownloadIcon());
+    const span = document.createElement('span');
+    span.textContent = tr('btn_title');
+    item.appendChild(span);
+    item.addEventListener('click', ev => {
+      ev.preventDefault?.();
+      ev.stopPropagation?.();
+      closeNativeConversationMenu(menu);
+      openModal();
+    });
+
+    const deleteItem = typeof menu.querySelector === 'function'
+      ? menu.querySelector('gem-menu-item[data-test-id="delete-button"]')
+      : null;
+    if (deleteItem && typeof menu.insertBefore === 'function') {
+      menu.insertBefore(item, deleteItem);
+    } else {
+      menu.appendChild(item);
     }
   }
 }
 
-function scheduleMount() {
-  if (mountTimer) return;
-  mountTimer = setTimeout(() => {
-    mountTimer = null;
-    ensureMounted();
-  }, 150);
+function removeInjectedMenuItems() {
+  if (typeof document.querySelectorAll !== 'function') return;
+  const items = document.querySelectorAll(`.${MENU_ITEM_ID}, #${MENU_ITEM_ID}`);
+  for (const item of items) {
+    item.remove();
+  }
 }
-
-const onDocClick = ev => {
-  if (!popoverEl) return;
-  const target = ev && ev.target;
-  if (popoverEl.contains?.(target) || hostEl?.contains?.(target)) return;
-  closePopover();
-};
 
 const onDocKeydown = ev => {
-  if (ev && ev.key === 'Escape' && popoverEl) {
+  if (ev && ev.key === 'Escape' && modalEl) {
     ev.preventDefault();
-    closePopover();
+    ev.stopPropagation();
+    closeModal();
   }
 };
 
-const onWinResize = () => {
-  if (popoverEl) closePopover();
-};
-
-document.addEventListener?.('click', onDocClick, true);
 document.addEventListener?.('keydown', onDocKeydown, true);
-window.addEventListener?.('resize', onWinResize);
 
-ensureMounted();
+injectMenuItems();
 
 let observer = null;
 const observeTarget = document.body || document.documentElement;
 if (typeof MutationObserver === 'function' && observeTarget) {
   observer = new MutationObserver(() => {
-    scheduleMount();
+    injectMenuItems();
   });
   observer.observe(observeTarget, {childList: true, subtree: true});
 }
 
-geminiUserscript.log('mounted conversation export control');
+geminiUserscript.log('mounted conversation export menu integration');
 
 return () => {
   if (observer) {
     observer.disconnect();
     observer = null;
-  }
-  if (mountTimer) {
-    clearTimeout(mountTimer);
-    mountTimer = null;
   }
   for (const t of revokeTimers) {
     clearTimeout(t);
@@ -1407,15 +1914,9 @@ return () => {
     try { URL.revokeObjectURL(url); } catch {}
   }
   objectUrls.clear();
-  document.removeEventListener?.('click', onDocClick, true);
   document.removeEventListener?.('keydown', onDocKeydown, true);
-  window.removeEventListener?.('resize', onWinResize);
-  closePopover();
+  removeInjectedMenuItems();
+  closeModal();
   clearToast();
-  if (hostEl) {
-    hostEl.remove();
-    hostEl = null;
-    btnEl = null;
-  }
   removeStyles();
 };

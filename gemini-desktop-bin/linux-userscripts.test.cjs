@@ -1265,10 +1265,28 @@ test('built-in export-chat.js mounts, exports md/json/txt, copies markdown, and 
     return el;
   };
 
-  // Build simulated Gemini page DOM
+  // Build simulated Gemini page DOM with conversation-actions-icon dropdown menu
+  const pinItem = h('gem-menu-item', {role: 'menuitem', 'data-test-id': 'pin-button'}, ['固定']);
+  const renameItem = h('gem-menu-item', {role: 'menuitem', 'data-test-id': 'rename-button'}, ['重命名']);
+  const deleteItem = h('gem-menu-item', {role: 'menuitem', 'data-test-id': 'delete-button'}, ['删除']);
+  const convGemMenu = h('gem-menu', {class: 'conversation-actions-gem-menu', role: 'menu'}, [
+    pinItem,
+    renameItem,
+    deleteItem,
+  ]);
+  let backdropClicks = 0;
+  const cdkBackdrop = h('div', {class: 'cdk-overlay-backdrop'});
+  cdkBackdrop.addEventListener('click', () => { backdropClicks++; });
+  const convActionsIcon = h('conversation-actions-icon', {}, [
+    h('button', {type: 'button'}),
+    h('div', {class: 'cdk-overlay-popover'}, [
+      cdkBackdrop,
+      h('div', {class: 'cdk-overlay-pane'}, [convGemMenu]),
+    ]),
+  ]);
   const topBar = h('top-bar-actions', {}, [
     h('div', {class: 'right-section'}, [
-      h('div', {class: 'buttons-container'}),
+      h('div', {class: 'buttons-container'}, [convActionsIcon]),
     ]),
   ]);
   const titleBar = h('div', {class: 'conversation-title-container'}, [
@@ -1414,21 +1432,35 @@ test('built-in export-chat.js mounts, exports md/json/txt, copies markdown, and 
   assert.equal(status['builtin:export-chat.js'].status, 'active');
   assert.equal(document.adoptedStyleSheets.length, 1);
 
-  const exportBtn = topBar.querySelector('.gdu-export-btn');
-  assert.ok(exportBtn, 'export button should be mounted in top-bar-actions');
+  // Old top-bar standalone button / floating host must not be mounted
+  assert.equal(topBar.querySelector('.gdu-export-btn'), null);
+  assert.equal(document.querySelector('#gdu-export-host'), null);
 
-  // Open popover
-  exportBtn.click();
-  const popover = document.getElementById ? null : document.querySelector('#gdu-export-popover');
-  assert.ok(popover, 'popover should open');
-  assert.match(popover.querySelector('.gdu-export-chat-title').textContent, /测试对话标题/);
-  assert.match(popover.querySelector('.gdu-export-stats').textContent, /2 轮对话 · 4 条消息/);
+  // Menu item is injected inside conversation-actions-gem-menu right before delete-button
+  const menuItem = convGemMenu.querySelector('#gdu-export-menu-item');
+  assert.ok(menuItem, 'export menu item should be injected into gem-menu');
+  const menuChildren = convGemMenu.children;
+  assert.equal(menuChildren.indexOf(menuItem), menuChildren.indexOf(deleteItem) - 1);
 
-  const actionBtns = popover.querySelectorAll('.gdu-export-action-btn');
-  assert.equal(actionBtns.length, 4);
+  // Click menu item -> closes native CDK menu and opens centered modal dialog
+  menuItem.click();
+  assert.equal(backdropClicks, 1);
+  const modal = document.querySelector('#gdu-export-modal');
+  assert.ok(modal, 'export modal should open');
+  assert.match(modal.querySelector('.gdu-export-chat-title').textContent, /测试对话标题/);
+  const badgesText = modal.querySelectorAll('.gdu-export-badge').map(b => b.textContent).join(' | ');
+  assert.match(badgesText, /2 轮对话/);
+  assert.match(badgesText, /4 条消息/);
+  assert.match(badgesText, /2 条思考/);
 
-  // 1. Download Markdown (with meta + thoughts including spark-thinking-steps)
-  actionBtns[0].click();
+  const fmtCards = modal.querySelectorAll('.gdu-export-format-card');
+  assert.equal(fmtCards.length, 3);
+  assert.equal(fmtCards[0].classList.contains('gdu-export-selected'), true);
+  assert.match(modal.querySelector('.gdu-export-filename-val').textContent, /\.md$/);
+
+  // 1. Default Markdown format: Export file & Copy
+  modal.querySelector('.gdu-export-btn-primary').click();
+  assert.equal(document.querySelector('#gdu-export-modal'), null);
   assert.equal(downloads.length, 1);
   assert.match(downloads[0].download, /^测试对话标题-\d{8}-\d{4}\.md$/);
   const md = downloads[0].content;
@@ -1445,16 +1477,19 @@ test('built-in export-chat.js mounts, exports md/json/txt, copies markdown, and 
   assert.match(md, /\| 情况 \| 复杂度 \|/);
   assert.match(md, /> 附件: notes\.txt/);
 
-  // 2. Copy Markdown
-  exportBtn.click();
-  document.querySelector('#gdu-export-popover').querySelectorAll('.gdu-export-action-btn')[1].click();
+  // Reopen & Copy Markdown
+  menuItem.click();
+  document.querySelector('#gdu-export-modal').querySelector('.gdu-export-btn-secondary').click();
   await new Promise(r => setTimeout(r, 10));
   const stripExportedAt = s => s.replace(/^- 导出时间: .+$/m, '- 导出时间: <ts>');
   assert.equal(stripExportedAt(clipboardText), stripExportedAt(md));
 
-  // 3. Download JSON (with meta + thoughts)
-  exportBtn.click();
-  document.querySelector('#gdu-export-popover').querySelectorAll('.gdu-export-action-btn')[2].click();
+  // 2. Switch to JSON card and export (with meta + thoughts)
+  menuItem.click();
+  let curModal = document.querySelector('#gdu-export-modal');
+  curModal.querySelectorAll('.gdu-export-format-card')[1].click();
+  assert.match(curModal.querySelector('.gdu-export-filename-val').textContent, /\.json$/);
+  curModal.querySelector('.gdu-export-btn-primary').click();
   assert.equal(downloads.length, 2);
   assert.match(downloads[1].download, /\.json$/);
   const parsedJson = JSON.parse(downloads[1].content);
@@ -1466,25 +1501,29 @@ test('built-in export-chat.js mounts, exports md/json/txt, copies markdown, and 
   assert.match(parsedJson.messages[3].thoughts, /完成了安全检查/);
   assert.match(parsedJson.messages[3].thoughts, /读取环境信息/);
 
-  // 4. Download Plain Text (with meta + thoughts)
-  exportBtn.click();
-  document.querySelector('#gdu-export-popover').querySelectorAll('.gdu-export-action-btn')[3].click();
+  // 3. Switch to Plain Text card and export (with meta + thoughts)
+  menuItem.click();
+  curModal = document.querySelector('#gdu-export-modal');
+  curModal.querySelectorAll('.gdu-export-format-card')[2].click();
+  assert.match(curModal.querySelector('.gdu-export-filename-val').textContent, /\.txt$/);
+  curModal.querySelector('.gdu-export-btn-primary').click();
   assert.equal(downloads.length, 3);
   assert.match(downloads[2].download, /\.txt$/);
   assert.match(downloads[2].content, /\[用户\]/);
   assert.match(downloads[2].content, /\[Gemini\]/);
   assert.match(downloads[2].content, /\[思考过程\]/);
 
-  // 5. Uncheck both "包含思考过程" and "包含元数据头", verify MD / JSON / TXT all omit them
-  exportBtn.click();
-  const popNoOpts = document.querySelector('#gdu-export-popover');
-  const checkboxes = popNoOpts.querySelectorAll('input');
+  // 4. Uncheck both switches, test MD / JSON / TXT all omit metadata & thoughts
+  menuItem.click();
+  curModal = document.querySelector('#gdu-export-modal');
+  const checkboxes = curModal.querySelectorAll('input');
   assert.equal(checkboxes.length, 2);
   checkboxes[0].click();
   checkboxes[1].click();
   assert.equal(checkboxes[0].checked, false);
   assert.equal(checkboxes[1].checked, false);
-  popNoOpts.querySelectorAll('.gdu-export-action-btn')[0].click();
+  curModal.querySelectorAll('.gdu-export-format-card')[0].click();
+  curModal.querySelector('.gdu-export-btn-primary').click();
   assert.equal(downloads.length, 4);
   assert.doesNotMatch(downloads[3].content, /# 测试对话标题/);
   assert.doesNotMatch(downloads[3].content, /导出时间:/);
@@ -1492,8 +1531,10 @@ test('built-in export-chat.js mounts, exports md/json/txt, copies markdown, and 
   assert.doesNotMatch(downloads[3].content, /先分析分区过程/);
   assert.doesNotMatch(downloads[3].content, /完成了安全检查/);
 
-  exportBtn.click();
-  document.querySelector('#gdu-export-popover').querySelectorAll('.gdu-export-action-btn')[2].click();
+  menuItem.click();
+  curModal = document.querySelector('#gdu-export-modal');
+  curModal.querySelectorAll('.gdu-export-format-card')[1].click();
+  curModal.querySelector('.gdu-export-btn-primary').click();
   assert.equal(downloads.length, 5);
   const parsedNoMetaJson = JSON.parse(downloads[4].content);
   assert.deepEqual(Object.keys(parsedNoMetaJson), ['messages']);
@@ -1501,17 +1542,26 @@ test('built-in export-chat.js mounts, exports md/json/txt, copies markdown, and 
   assert.equal('thoughts' in parsedNoMetaJson.messages[1], false);
   assert.equal('thoughts' in parsedNoMetaJson.messages[3], false);
 
-  exportBtn.click();
-  document.querySelector('#gdu-export-popover').querySelectorAll('.gdu-export-action-btn')[3].click();
+  menuItem.click();
+  curModal = document.querySelector('#gdu-export-modal');
+  curModal.querySelectorAll('.gdu-export-format-card')[2].click();
+  curModal.querySelector('.gdu-export-btn-primary').click();
   assert.equal(downloads.length, 6);
   assert.doesNotMatch(downloads[5].content, /导出时间:/);
   assert.doesNotMatch(downloads[5].content, /\[思考过程\]/);
   assert.doesNotMatch(downloads[5].content, /完成了安全检查/);
 
-  // Cleanup removes mounted host, popover, toast, styles, and observer
+  // Close button closes modal cleanly
+  menuItem.click();
+  assert.ok(document.querySelector('#gdu-export-modal'));
+  document.querySelector('#gdu-export-modal').querySelector('.gdu-export-close-btn').click();
+  assert.equal(document.querySelector('#gdu-export-modal'), null);
+
+  // Cleanup removes injected menu item, modal, toast, styles, and observer
+  menuItem.click();
   wc._window.__geminiUserscripts.cleanupAll();
-  assert.equal(topBar.querySelector('.gdu-export-host'), null);
-  assert.equal(document.querySelector('#gdu-export-popover'), null);
+  assert.equal(convGemMenu.querySelector('#gdu-export-menu-item'), null);
+  assert.equal(document.querySelector('#gdu-export-modal'), null);
   assert.equal(document.querySelector('#gdu-export-toast'), null);
   assert.equal(document.adoptedStyleSheets.length, 0);
   assert.equal(observerDisconnects, 1);
