@@ -12,12 +12,13 @@ CRX_URL ?=
 CRX_SHA256 ?=
 MSG ?=
 
-.PHONY: help dev test build build-arch build-deb build-rpm build-appimage bump publish publish-aur clean clean-all
+.PHONY: help dev test check-upstream build build-arch build-deb build-rpm build-appimage bump publish publish-aur clean clean-all
 
 help:
 	@echo "Gemini Desktop Linux workflow targets:"
 	@echo "  make dev             Stage debug build and launch Electron (CDP port: $(DEV_DEBUG_PORT))"
 	@echo "  make test            Run JS syntax check, Go tests, and cargo check"
+	@echo "  make check-upstream  Check for Windows Teamfood and Dogfood updates"
 	@echo "  make build           Build .pkg.tar.zst, .deb, .rpm, and AppImage into dist/"
 	@echo "  make build-arch      Build Arch Linux package (.pkg.tar.zst) into dist/"
 	@echo "  make build-deb       Build Debian/Ubuntu package (.deb) into dist/"
@@ -51,6 +52,9 @@ dev:
 
 test:
 	@bash scripts/build.sh test
+
+check-upstream:
+	@uv run python scripts/check_upstream.py
 
 build:
 	@ELECTRON_VERSION="$(ELECTRON_VERSION)" FROM_TAG="$(FROM_TAG)" bash scripts/build.sh all
