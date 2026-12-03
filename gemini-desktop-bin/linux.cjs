@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 'use strict';
 
-const {app, BaseWindow, Menu, Tray, desktopCapturer, globalShortcut, nativeImage, screen, shell, dialog} = require('electron');
+const {app, BaseWindow, Menu, Tray, desktopCapturer, globalShortcut, nativeImage, screen, shell, dialog, webContents} = require('electron');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -120,6 +120,58 @@ function accelerator(shortcut) {
 
 function mainWindow() {
   return BaseWindow.getAllWindows().find(win => !win.isDestroyed() && win.getTitle() === 'Gemini');
+}
+
+function isGeminiMainPageUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl.startsWith('https://gemini.google.com/')) return false;
+  try {
+    const pathname = new URL(rawUrl).pathname;
+    return !/^(\/u\/\d+)?\/mini(\/|$)/.test(pathname);
+  } catch {
+    return false;
+  }
+}
+
+function isInternalOverlayUrl(rawUrl) {
+  if (typeof rawUrl !== 'string') return false;
+  return /\/(?:settings|top_bar|back_bar|find_bar|permission_dialog|display_capture_dialog|crash_reporting_dialog|update_banner)\.html(?:[?#]|$)/.test(rawUrl);
+}
+
+function findMainWebContents() {
+  const win = mainWindow();
+  const children = win && !win.isDestroyed() ? (win.contentView?.children || []) : [];
+  const childWcs = children
+    .map(view => view?.webContents)
+    .filter(wc => wc && !wc.isDestroyed());
+
+  const fromChildGemini = childWcs.find(wc => isGeminiMainPageUrl(wc.getURL?.()));
+  if (fromChildGemini) return fromChildGemini;
+
+  const allWcs = (webContents?.getAllWebContents?.() || []).filter(wc =>
+    wc && !wc.isDestroyed() && wc.getType?.() !== 'devtools'
+  );
+  const fromAllMain = allWcs.find(wc => isGeminiMainPageUrl(wc.getURL?.()));
+  if (fromAllMain) return fromAllMain;
+
+  const fromAllGemini = allWcs.find(wc => String(wc.getURL?.() || '').startsWith('https://gemini.google.com/'));
+  if (fromAllGemini) return fromAllGemini;
+
+  return childWcs.find(wc => wc.getType?.() !== 'devtools' && !isInternalOverlayUrl(wc.getURL?.())) || null;
+}
+
+function openDevTools() {
+  const win = mainWindow();
+  if (!win || !win.isVisible?.() || win.isMinimized?.()) {
+    emit?.({cmd: 'SHOW'});
+  }
+  const wc = findMainWebContents();
+  if (!wc || wc.isDestroyed()) return false;
+  if (wc.isDevToolsOpened?.()) {
+    wc.devToolsWebContents?.focus?.();
+  } else {
+    wc.openDevTools({mode: 'detach'});
+  }
+  return true;
 }
 
 function closeToTray(event) {
@@ -494,6 +546,7 @@ function start(callback, getSetting, getTranslation) {
     {label: translate('tray_hide'), click: () => emit({cmd: 'HIDE'})},
     {type: 'separator'},
     {label: translate('tray_settings'), click: () => emit({cmd: 'OPEN_SETTINGS'})},
+    {label: trayDevToolsLabel(), click: () => openDevTools()},
     {label: translate('switch_account'), click: () => emit({cmd: 'SWITCH_ACCOUNT'})},
     {label: translate('sign_out'), click: () => emit({cmd: 'SIGN_OUT'})},
     {type: 'separator'},
@@ -803,6 +856,7 @@ const LINUX_SETTINGS_MESSAGES = {
     linux_oauth_failed_title: 'Authorization Failed',
     linux_oauth_failed_detail: 'Unable to authorize local tasks. Please try again from Gemini.',
     linux_desktop_settings_menu_item: 'Desktop settings',
+    linux_tray_devtools: 'Open DevTools',
     linux_capture_entire_screen: 'Entire screen',
     linux_capture_shared_source: 'Shared screen or window',
   },
@@ -833,6 +887,7 @@ const LINUX_SETTINGS_MESSAGES = {
     linux_oauth_failed_title: '授权失败',
     linux_oauth_failed_detail: '无法授权本地任务，请返回 Gemini 重试。',
     linux_desktop_settings_menu_item: '桌面版设置',
+    linux_tray_devtools: '打开开发者工具',
     linux_capture_entire_screen: '整个屏幕',
     linux_capture_shared_source: '共享的屏幕或窗口',
   },
@@ -863,6 +918,7 @@ const LINUX_SETTINGS_MESSAGES = {
     linux_oauth_failed_title: '授權失敗',
     linux_oauth_failed_detail: '無法授權本機任務，請返回 Gemini 重試。',
     linux_desktop_settings_menu_item: '桌面版設定',
+    linux_tray_devtools: '開啟開發人員工具',
     linux_capture_entire_screen: '整個螢幕',
     linux_capture_shared_source: '共用的螢幕或視窗',
   },
@@ -893,6 +949,7 @@ const LINUX_SETTINGS_MESSAGES = {
     linux_oauth_failed_title: '認証に失敗しました',
     linux_oauth_failed_detail: 'ローカル タスクを認証できませんでした。Gemini からもう一度お試しください。',
     linux_desktop_settings_menu_item: 'デスクトップ設定',
+    linux_tray_devtools: '開発者ツールを開く',
     linux_capture_entire_screen: '画面全体',
     linux_capture_shared_source: '共有画面またはウィンドウ',
   },
@@ -923,6 +980,7 @@ const LINUX_SETTINGS_MESSAGES = {
     linux_oauth_failed_title: '인증 실패',
     linux_oauth_failed_detail: '로컬 작업을 인증할 수 없습니다. Gemini에서 다시 시도하세요.',
     linux_desktop_settings_menu_item: '데스크톱 설정',
+    linux_tray_devtools: '개발자 도구 열기',
     linux_capture_entire_screen: '전체 화면',
     linux_capture_shared_source: '공유 화면 또는 창',
   },
@@ -950,6 +1008,11 @@ function desktopSettingsLabel(preferredLocale) {
   const locale = normalizeLocale(preferredLocale) || resolveLocale();
   const dict = LINUX_SETTINGS_MESSAGES[locale] || LINUX_SETTINGS_MESSAGES.en;
   return dict.linux_desktop_settings_menu_item;
+}
+
+function trayDevToolsLabel() {
+  const dict = LINUX_SETTINGS_MESSAGES[resolveLocale()] || LINUX_SETTINGS_MESSAGES.en;
+  return dict.linux_tray_devtools;
 }
 
 function settingsMessages() {
@@ -1455,6 +1518,7 @@ module.exports = {
   autostartStatus,
   updates,
   openSettings,
+  openDevTools,
   initConnectorAuth,
   authorizeTasks,
   refreshConnectorToken,
