@@ -922,3 +922,510 @@ test('disableAllScripts turns off custom and built-in scripts, clears crashGuard
   assert.equal(reloads, 1);
   assert.ok(trayRefreshes >= 2);
 });
+
+test('bundled built-in scripts have valid metadata, i18n, and syntax', () => {
+  const realBuiltinDir = path.join(__dirname, '..', 'userscripts');
+  const locales = ['en', 'zh_CN', 'zh_TW'];
+
+  for (const locale of locales) {
+    const mgr = userscripts._createManagerForTests({
+      builtinDir: realBuiltinDir,
+      electron: {app: {getLocale: () => locale}},
+    });
+    const builtins = mgr.listScripts().filter(s => s.builtin);
+    const filenames = builtins.map(s => s.filename);
+    assert.ok(filenames.includes('wide-chat.js'));
+    assert.ok(filenames.includes('export-chat.js'));
+
+    for (const s of builtins) {
+      assert.ok(s.name && s.name !== s.filename, `${s.filename} (${locale}) should have localized @name`);
+      assert.ok(s.description && s.description.length > 0, `${s.filename} (${locale}) should have @description`);
+      assert.ok(['all', 'main', 'minichat'].includes(s.target), `${s.filename} has valid @target`);
+      if (s.filename === 'export-chat.js') {
+        assert.equal(s.target, 'main');
+      }
+      const source = fs.readFileSync(path.join(realBuiltinDir, s.filename), 'utf8');
+      const wrapped = userscripts.buildScriptCode({...s, source}, 'main', locale);
+      assert.doesNotThrow(() => new vm.Script(wrapped), `${s.filename} wrapped code should compile`);
+    }
+  }
+});
+
+function createMiniDomStub() {
+  function splitSelectorList(sel) {
+    return String(sel || '').split(',').map(s => s.trim()).filter(Boolean);
+  }
+
+  function matchSimple(el, part) {
+    if (!el || el.nodeType !== 1) return false;
+    let rest = part.trim();
+    if (!rest) return false;
+
+    const attrMatches = [];
+    rest = rest.replace(/\[([^\]=]+)(?:="([^"]*)")?\]/g, (_m, k, v) => {
+      attrMatches.push([k.trim(), v]);
+      return '';
+    });
+
+    const classMatches = [];
+    rest = rest.replace(/\.([A-Za-z0-9_-]+)/g, (_m, cls) => {
+      classMatches.push(cls);
+      return '';
+    });
+
+    const idMatch = /#([A-Za-z0-9_-]+)/.exec(rest);
+    let targetId = null;
+    if (idMatch) {
+      targetId = idMatch[1];
+      rest = rest.replace(idMatch[0], '');
+    }
+
+    const tag = rest.trim().toLowerCase();
+    if (tag && tag !== '*' && el.tagName.toLowerCase() !== tag) return false;
+    if (targetId && el.id !== targetId) return false;
+    for (const cls of classMatches) {
+      if (!el.classList.contains(cls)) return false;
+    }
+    for (const [k, v] of attrMatches) {
+      const actual = el.getAttribute(k);
+      if (v === undefined) {
+        if (actual === null) return false;
+      } else if (actual !== v) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function matchSingleSelector(el, selector) {
+    const tokens = selector.trim().split(/\s+/);
+    if (tokens.length === 0) return false;
+    if (!matchSimple(el, tokens[tokens.length - 1])) return false;
+    let cur = el.parentElement;
+    for (let i = tokens.length - 2; i >= 0; i--) {
+      while (cur && !matchSimple(cur, tokens[i])) {
+        cur = cur.parentElement;
+      }
+      if (!cur) return false;
+      cur = cur.parentElement;
+    }
+    return true;
+  }
+
+  function matchesAny(el, selector) {
+    return splitSelectorList(selector).some(part => matchSingleSelector(el, part));
+  }
+
+  class MiniText {
+    constructor(text) {
+      this.nodeType = 3;
+      this.nodeValue = String(text);
+      this.parentNode = null;
+    }
+    get textContent() {
+      return this.nodeValue;
+    }
+    set textContent(v) {
+      this.nodeValue = String(v);
+    }
+    remove() {
+      if (this.parentNode) this.parentNode.removeChild(this);
+    }
+  }
+
+  class MiniElement {
+    constructor(tagName) {
+      this.nodeType = 1;
+      this.tagName = String(tagName).toUpperCase();
+      this.childNodes = [];
+      this.parentNode = null;
+      this.attrs = new Map();
+      this.listeners = new Map();
+      this.style = {};
+      this._className = '';
+      this._id = '';
+      this.checked = false;
+      this.disabled = false;
+      this.type = '';
+      this.value = '';
+      this.title = '';
+      this.href = '';
+      this.download = '';
+    }
+    get parentElement() {
+      return this.parentNode && this.parentNode.nodeType === 1 ? this.parentNode : null;
+    }
+    get children() {
+      return this.childNodes.filter(n => n.nodeType === 1);
+    }
+    get id() {
+      return this._id;
+    }
+    set id(v) {
+      this._id = String(v || '');
+      this.attrs.set('id', this._id);
+    }
+    get className() {
+      return this._className;
+    }
+    set className(v) {
+      this._className = String(v || '');
+      this.attrs.set('class', this._className);
+    }
+    get classList() {
+      const self = this;
+      const getSet = () => new Set(self._className.split(/\s+/).filter(Boolean));
+      return {
+        contains: cls => getSet().has(cls),
+        add: (...clss) => {
+          const s = getSet();
+          for (const c of clss) s.add(c);
+          self.className = [...s].join(' ');
+        },
+        remove: (...clss) => {
+          const s = getSet();
+          for (const c of clss) s.delete(c);
+          self.className = [...s].join(' ');
+        },
+      };
+    }
+    get textContent() {
+      return this.childNodes.map(n => n.textContent).join('');
+    }
+    set textContent(v) {
+      this.childNodes = [];
+      if (v !== null && v !== undefined && v !== '') {
+        this.appendChild(new MiniText(v));
+      }
+    }
+    setAttribute(k, v) {
+      const val = String(v);
+      this.attrs.set(k, val);
+      if (k === 'id') this._id = val;
+      if (k === 'class') this._className = val;
+    }
+    getAttribute(k) {
+      if (k === 'href' && this.href) return this.href;
+      return this.attrs.has(k) ? this.attrs.get(k) : null;
+    }
+    appendChild(node) {
+      if (node.parentNode) node.parentNode.removeChild(node);
+      node.parentNode = this;
+      this.childNodes.push(node);
+      return node;
+    }
+    insertBefore(node, ref) {
+      if (!ref) return this.appendChild(node);
+      if (node.parentNode) node.parentNode.removeChild(node);
+      const idx = this.childNodes.indexOf(ref);
+      node.parentNode = this;
+      if (idx === -1) this.childNodes.push(node);
+      else this.childNodes.splice(idx, 0, node);
+      return node;
+    }
+    removeChild(node) {
+      const idx = this.childNodes.indexOf(node);
+      if (idx !== -1) {
+        this.childNodes.splice(idx, 1);
+        node.parentNode = null;
+      }
+      return node;
+    }
+    remove() {
+      if (this.parentNode) this.parentNode.removeChild(this);
+    }
+    matches(sel) {
+      return matchesAny(this, sel);
+    }
+    closest(sel) {
+      let cur = this;
+      while (cur) {
+        if (matchesAny(cur, sel)) return cur;
+        cur = cur.parentElement;
+      }
+      return null;
+    }
+    contains(other) {
+      let cur = other;
+      while (cur) {
+        if (cur === this) return true;
+        cur = cur.parentNode;
+      }
+      return false;
+    }
+    querySelectorAll(sel) {
+      const out = [];
+      const walk = node => {
+        for (const ch of node.children) {
+          if (matchesAny(ch, sel)) out.push(ch);
+          walk(ch);
+        }
+      };
+      walk(this);
+      return out;
+    }
+    querySelector(sel) {
+      return this.querySelectorAll(sel)[0] || null;
+    }
+    addEventListener(type, fn) {
+      if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+      this.listeners.get(type).add(fn);
+    }
+    removeEventListener(type, fn) {
+      this.listeners.get(type)?.delete(fn);
+    }
+    dispatchEvent(ev) {
+      const evt = ev || {type: 'click', target: this, preventDefault() {}, stopPropagation() {}};
+      if (!evt.target) evt.target = this;
+      for (const fn of [...(this.listeners.get(evt.type) || [])]) {
+        fn.call(this, evt);
+      }
+    }
+    click() {
+      if (typeof this.onClickHook === 'function') this.onClickHook(this);
+      this.dispatchEvent({type: 'click', target: this, preventDefault() {}, stopPropagation() {}});
+    }
+    select() {}
+    getBoundingClientRect() {
+      return {left: 900, right: 1000, top: 8, bottom: 48, width: 40, height: 40};
+    }
+  }
+
+  const docListeners = new Map();
+  const rootEl = new MiniElement('html');
+  const headEl = new MiniElement('head');
+  const bodyEl = new MiniElement('body');
+  rootEl.appendChild(headEl);
+  rootEl.appendChild(bodyEl);
+
+  const document = {
+    title: 'Sample Math & Code Chat - Google Gemini',
+    documentElement: rootEl,
+    head: headEl,
+    body: bodyEl,
+    adoptedStyleSheets: [],
+    createElement: tag => new MiniElement(tag),
+    createElementNS: (_ns, tag) => new MiniElement(tag),
+    createTextNode: text => new MiniText(text),
+    querySelector: sel => rootEl.querySelector(sel),
+    querySelectorAll: sel => rootEl.querySelectorAll(sel),
+    addEventListener(type, fn) {
+      if (!docListeners.has(type)) docListeners.set(type, new Set());
+      docListeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) {
+      docListeners.get(type)?.delete(fn);
+    },
+    _listeners: docListeners,
+  };
+
+  return {document, MiniElement, MiniText};
+}
+
+test('built-in export-chat.js mounts, exports md/json/txt, copies markdown, and cleans up completely', async t => {
+  const realBuiltinDir = path.join(__dirname, '..', 'userscripts');
+  const {env} = makeTempEnv(t);
+  const appEmitter = new EventEmitter();
+  appEmitter.getLocale = () => 'zh_CN';
+
+  const mgr = userscripts._createManagerForTests({
+    env,
+    builtinDir: realBuiltinDir,
+    electron: {app: appEmitter},
+    console: {log() {}, warn() {}, error() {}},
+  });
+  mgr.saveConfig({enabled: false, autoReload: false, enabledBuiltins: ['export-chat.js']});
+
+  const wc = makeVmWebContents('https://gemini.google.com/app/test-chat');
+  const {document, MiniElement, MiniText} = createMiniDomStub();
+  const h = (tag, attrs = {}, children = []) => {
+    const el = new MiniElement(tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      if (k === 'class') el.className = v;
+      else if (k === 'id') el.id = v;
+      else el.setAttribute(k, v);
+    }
+    for (const c of children) {
+      el.appendChild(typeof c === 'string' ? new MiniText(c) : c);
+    }
+    return el;
+  };
+
+  // Build simulated Gemini page DOM
+  const topBar = h('top-bar-actions', {}, [
+    h('div', {class: 'right-section'}, [
+      h('div', {class: 'buttons-container'}),
+    ]),
+  ]);
+  const titleBar = h('div', {class: 'conversation-title-container'}, [
+    h('span', {class: 'conversation-title'}, ['测试对话标题']),
+  ]);
+  const conv = h('div', {class: 'conversation-container'}, [
+    h('user-query', {}, [
+      h('div', {class: 'query-text'}, [
+        h('p', {class: 'query-text-line'}, ['请写一个快速排序并解释复杂度']),
+      ]),
+      h('span', {'data-test-id': 'file-name'}, ['notes.txt']),
+    ]),
+    h('model-response', {}, [
+      h('model-thoughts', {}, [
+        h('div', {class: 'markdown'}, [
+          h('p', {}, ['先分析分区过程和平均时间复杂度。']),
+        ]),
+      ]),
+      h('message-content', {}, [
+        h('div', {class: 'markdown'}, [
+          h('h2', {}, ['算法实现']),
+          h('p', {}, [
+            '使用 ',
+            h('code', {}, ['pivot']),
+            ' 进行划分，行内公式 ',
+            h('span', {class: 'math-inline', 'data-math': 'O(n \\log n)'}, ['O(n log n)']),
+            '。',
+          ]),
+          h('div', {class: 'math-block', 'data-math': 'T(n) = 2T(n/2) + O(n)'}, ['T(n)']),
+          h('code-block', {}, [
+            h('div', {class: 'code-block-decoration'}, [h('span', {}, ['python'])]),
+            h('pre', {}, [h('code', {}, ['def sort():\n    # ```triple```\n    pass\n'])]),
+          ]),
+          h('table', {}, [
+            h('thead', {}, [h('tr', {}, [h('th', {}, ['情况']), h('th', {}, ['复杂度'])])]),
+            h('tbody', {}, [h('tr', {}, [h('td', {}, ['平均']), h('td', {}, ['O(n log n)'])])]),
+          ]),
+        ]),
+      ]),
+    ]),
+  ]);
+  document.body.appendChild(topBar);
+  document.body.appendChild(titleBar);
+  document.body.appendChild(conv);
+
+  const downloads = [];
+  const blobContents = new Map();
+  let blobSeq = 0;
+  let clipboardText = '';
+  let observerDisconnects = 0;
+
+  class FakeCSSStyleSheet {
+    replaceSync(text) { this.cssText = text; }
+  }
+  class FakeMutationObserver {
+    constructor(cb) { this.cb = cb; }
+    observe() {}
+    disconnect() { observerDisconnects++; }
+  }
+
+  const origCreateElement = document.createElement.bind(document);
+  document.createElement = tag => {
+    const el = origCreateElement(tag);
+    if (String(tag).toLowerCase() === 'a') {
+      el.onClickHook = a => {
+        downloads.push({download: a.download, content: blobContents.get(a.href)});
+      };
+    }
+    return el;
+  };
+
+  Object.assign(wc._ctx, {
+    document,
+    location: {href: 'https://gemini.google.com/app/test-chat'},
+    innerWidth: 1280,
+    innerHeight: 800,
+    CSSStyleSheet: FakeCSSStyleSheet,
+    MutationObserver: FakeMutationObserver,
+    Blob: class FakeBlob {
+      constructor(parts) { this._text = parts.join(''); }
+    },
+    URL: {
+      createObjectURL(blob) {
+        const u = `blob:test/${++blobSeq}`;
+        blobContents.set(u, blob._text);
+        return u;
+      },
+      revokeObjectURL(u) {
+        blobContents.delete(u);
+      },
+    },
+    navigator: {
+      clipboard: {
+        async writeText(text) { clipboardText = text; },
+      },
+    },
+    localStorage: {
+      _map: new Map(),
+      getItem(k) { return this._map.has(k) ? this._map.get(k) : null; },
+      setItem(k, v) { this._map.set(k, String(v)); },
+    },
+  });
+
+  const res = await mgr.injectIntoWebContents(wc);
+  assert.equal(res.ok, true);
+  assert.equal(res.injected, 1);
+
+  const status = wc._window.__geminiUserscripts.status();
+  assert.equal(status['builtin:export-chat.js'].status, 'active');
+  assert.equal(document.adoptedStyleSheets.length, 1);
+
+  const exportBtn = topBar.querySelector('.gdu-export-btn');
+  assert.ok(exportBtn, 'export button should be mounted in top-bar-actions');
+
+  // Open popover
+  exportBtn.click();
+  const popover = document.getElementById ? null : document.querySelector('#gdu-export-popover');
+  assert.ok(popover, 'popover should open');
+  assert.match(popover.querySelector('.gdu-export-chat-title').textContent, /测试对话标题/);
+  assert.match(popover.querySelector('.gdu-export-stats').textContent, /1 轮对话 · 2 条消息/);
+
+  const actionBtns = popover.querySelectorAll('.gdu-export-action-btn');
+  assert.equal(actionBtns.length, 4);
+
+  // 1. Download Markdown
+  actionBtns[0].click();
+  assert.equal(downloads.length, 1);
+  assert.match(downloads[0].download, /^测试对话标题-\d{8}-\d{4}\.md$/);
+  const md = downloads[0].content;
+  assert.match(md, /# 测试对话标题/);
+  assert.match(md, /<summary>思考过程<\/summary>/);
+  assert.match(md, /先分析分区过程/);
+  assert.match(md, /`pivot`/);
+  assert.match(md, /\$O\(n \\log n\)\$/);
+  assert.match(md, /\$\$\nT\(n\) = 2T\(n\/2\) \+ O\(n\)\n\$\$/);
+  assert.match(md, /````python\ndef sort\(\):/);
+  assert.match(md, /\| 情况 \| 复杂度 \|/);
+  assert.match(md, /> 附件: notes\.txt/);
+
+  // 2. Copy Markdown
+  exportBtn.click();
+  document.querySelector('#gdu-export-popover').querySelectorAll('.gdu-export-action-btn')[1].click();
+  await new Promise(r => setTimeout(r, 10));
+  const stripExportedAt = s => s.replace(/^- 导出时间: .+$/m, '- 导出时间: <ts>');
+  assert.equal(stripExportedAt(clipboardText), stripExportedAt(md));
+
+  // 3. Download JSON
+  exportBtn.click();
+  document.querySelector('#gdu-export-popover').querySelectorAll('.gdu-export-action-btn')[2].click();
+  assert.equal(downloads.length, 2);
+  assert.match(downloads[1].download, /\.json$/);
+  const parsedJson = JSON.parse(downloads[1].content);
+  assert.equal(parsedJson.title, '测试对话标题');
+  assert.equal(parsedJson.turnCount, 1);
+  assert.equal(parsedJson.messageCount, 2);
+  assert.equal(parsedJson.messages[0].attachments[0], 'notes.txt');
+  assert.match(parsedJson.messages[1].thoughts, /先分析分区过程/);
+
+  // 4. Download Plain Text
+  exportBtn.click();
+  document.querySelector('#gdu-export-popover').querySelectorAll('.gdu-export-action-btn')[3].click();
+  assert.equal(downloads.length, 3);
+  assert.match(downloads[2].download, /\.txt$/);
+  assert.match(downloads[2].content, /\[用户\]/);
+  assert.match(downloads[2].content, /\[Gemini\]/);
+
+  // Cleanup removes mounted host, popover, toast, styles, and observer
+  wc._window.__geminiUserscripts.cleanupAll();
+  assert.equal(topBar.querySelector('.gdu-export-host'), null);
+  assert.equal(document.querySelector('#gdu-export-popover'), null);
+  assert.equal(document.querySelector('#gdu-export-toast'), null);
+  assert.equal(document.adoptedStyleSheets.length, 0);
+  assert.equal(observerDisconnects, 1);
+});
