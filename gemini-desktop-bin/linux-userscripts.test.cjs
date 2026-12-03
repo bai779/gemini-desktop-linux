@@ -1192,6 +1192,10 @@ function createMiniDomStub() {
       }
     }
     click() {
+      if (this.tagName === 'INPUT' && this.type === 'checkbox') {
+        this.checked = !this.checked;
+        this.dispatchEvent({type: 'change', target: this, preventDefault() {}, stopPropagation() {}});
+      }
       if (typeof this.onClickHook === 'function') this.onClickHook(this);
       this.dispatchEvent({type: 'click', target: this, preventDefault() {}, stopPropagation() {}});
     }
@@ -1306,9 +1310,43 @@ test('built-in export-chat.js mounts, exports md/json/txt, copies markdown, and 
       ]),
     ]),
   ]);
+  const conv2 = h('div', {class: 'conversation-container'}, [
+    h('user-query', {}, [
+      h('div', {class: 'query-text'}, [
+        h('p', {class: 'query-text-line'}, ['继续检查步骤']),
+      ]),
+    ]),
+    h('model-response', {}, [
+      h('spark-thinking-steps', {}, [
+        h('div', {class: 'spark-thinking-container'}, [
+          h('div', {class: 'thinking-header clickable done'}, [
+            h('span', {class: 'gds-body-l'}, ['完成了安全检查']),
+            h('gem-icon', {class: 'chevron-icon'}, [h('mat-icon', {}, ['expand_more'])]),
+          ]),
+          h('div', {class: 'thinking-collapsible'}, [
+            h('div', {class: 'steps-list'}, [
+              h('div', {class: 'step-row'}, [
+                h('div', {class: 'step-marker'}, [h('gem-icon', {}, [h('mat-icon', {}, ['check'])])]),
+                h('div', {class: 'step-text'}, ['读取环境信息']),
+              ]),
+              h('div', {class: 'step-row'}, [
+                h('div', {class: 'step-text'}, ['已完成']),
+              ]),
+            ]),
+          ]),
+        ]),
+      ]),
+      h('message-content', {}, [
+        h('div', {class: 'markdown'}, [
+          h('p', {}, ['检查结果正常。']),
+        ]),
+      ]),
+    ]),
+  ]);
   document.body.appendChild(topBar);
   document.body.appendChild(titleBar);
   document.body.appendChild(conv);
+  document.body.appendChild(conv2);
 
   const downloads = [];
   const blobContents = new Map();
@@ -1384,12 +1422,12 @@ test('built-in export-chat.js mounts, exports md/json/txt, copies markdown, and 
   const popover = document.getElementById ? null : document.querySelector('#gdu-export-popover');
   assert.ok(popover, 'popover should open');
   assert.match(popover.querySelector('.gdu-export-chat-title').textContent, /测试对话标题/);
-  assert.match(popover.querySelector('.gdu-export-stats').textContent, /1 轮对话 · 2 条消息/);
+  assert.match(popover.querySelector('.gdu-export-stats').textContent, /2 轮对话 · 4 条消息/);
 
   const actionBtns = popover.querySelectorAll('.gdu-export-action-btn');
   assert.equal(actionBtns.length, 4);
 
-  // 1. Download Markdown
+  // 1. Download Markdown (with meta + thoughts including spark-thinking-steps)
   actionBtns[0].click();
   assert.equal(downloads.length, 1);
   assert.match(downloads[0].download, /^测试对话标题-\d{8}-\d{4}\.md$/);
@@ -1397,6 +1435,9 @@ test('built-in export-chat.js mounts, exports md/json/txt, copies markdown, and 
   assert.match(md, /# 测试对话标题/);
   assert.match(md, /<summary>思考过程<\/summary>/);
   assert.match(md, /先分析分区过程/);
+  assert.match(md, /\*\*完成了安全检查\*\*/);
+  assert.match(md, /- 读取环境信息/);
+  assert.doesNotMatch(md, /expand_more/);
   assert.match(md, /`pivot`/);
   assert.match(md, /\$O\(n \\log n\)\$/);
   assert.match(md, /\$\$\nT\(n\) = 2T\(n\/2\) \+ O\(n\)\n\$\$/);
@@ -1411,25 +1452,61 @@ test('built-in export-chat.js mounts, exports md/json/txt, copies markdown, and 
   const stripExportedAt = s => s.replace(/^- 导出时间: .+$/m, '- 导出时间: <ts>');
   assert.equal(stripExportedAt(clipboardText), stripExportedAt(md));
 
-  // 3. Download JSON
+  // 3. Download JSON (with meta + thoughts)
   exportBtn.click();
   document.querySelector('#gdu-export-popover').querySelectorAll('.gdu-export-action-btn')[2].click();
   assert.equal(downloads.length, 2);
   assert.match(downloads[1].download, /\.json$/);
   const parsedJson = JSON.parse(downloads[1].content);
   assert.equal(parsedJson.title, '测试对话标题');
-  assert.equal(parsedJson.turnCount, 1);
-  assert.equal(parsedJson.messageCount, 2);
+  assert.equal(parsedJson.turnCount, 2);
+  assert.equal(parsedJson.messageCount, 4);
   assert.equal(parsedJson.messages[0].attachments[0], 'notes.txt');
   assert.match(parsedJson.messages[1].thoughts, /先分析分区过程/);
+  assert.match(parsedJson.messages[3].thoughts, /完成了安全检查/);
+  assert.match(parsedJson.messages[3].thoughts, /读取环境信息/);
 
-  // 4. Download Plain Text
+  // 4. Download Plain Text (with meta + thoughts)
   exportBtn.click();
   document.querySelector('#gdu-export-popover').querySelectorAll('.gdu-export-action-btn')[3].click();
   assert.equal(downloads.length, 3);
   assert.match(downloads[2].download, /\.txt$/);
   assert.match(downloads[2].content, /\[用户\]/);
   assert.match(downloads[2].content, /\[Gemini\]/);
+  assert.match(downloads[2].content, /\[思考过程\]/);
+
+  // 5. Uncheck both "包含思考过程" and "包含元数据头", verify MD / JSON / TXT all omit them
+  exportBtn.click();
+  const popNoOpts = document.querySelector('#gdu-export-popover');
+  const checkboxes = popNoOpts.querySelectorAll('input');
+  assert.equal(checkboxes.length, 2);
+  checkboxes[0].click();
+  checkboxes[1].click();
+  assert.equal(checkboxes[0].checked, false);
+  assert.equal(checkboxes[1].checked, false);
+  popNoOpts.querySelectorAll('.gdu-export-action-btn')[0].click();
+  assert.equal(downloads.length, 4);
+  assert.doesNotMatch(downloads[3].content, /# 测试对话标题/);
+  assert.doesNotMatch(downloads[3].content, /导出时间:/);
+  assert.doesNotMatch(downloads[3].content, /<summary>思考过程<\/summary>/);
+  assert.doesNotMatch(downloads[3].content, /先分析分区过程/);
+  assert.doesNotMatch(downloads[3].content, /完成了安全检查/);
+
+  exportBtn.click();
+  document.querySelector('#gdu-export-popover').querySelectorAll('.gdu-export-action-btn')[2].click();
+  assert.equal(downloads.length, 5);
+  const parsedNoMetaJson = JSON.parse(downloads[4].content);
+  assert.deepEqual(Object.keys(parsedNoMetaJson), ['messages']);
+  assert.equal(parsedNoMetaJson.messages.length, 4);
+  assert.equal('thoughts' in parsedNoMetaJson.messages[1], false);
+  assert.equal('thoughts' in parsedNoMetaJson.messages[3], false);
+
+  exportBtn.click();
+  document.querySelector('#gdu-export-popover').querySelectorAll('.gdu-export-action-btn')[3].click();
+  assert.equal(downloads.length, 6);
+  assert.doesNotMatch(downloads[5].content, /导出时间:/);
+  assert.doesNotMatch(downloads[5].content, /\[思考过程\]/);
+  assert.doesNotMatch(downloads[5].content, /完成了安全检查/);
 
   // Cleanup removes mounted host, popover, toast, styles, and observer
   wc._window.__geminiUserscripts.cleanupAll();

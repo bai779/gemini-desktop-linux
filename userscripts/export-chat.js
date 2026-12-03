@@ -315,12 +315,23 @@ const CSS = `
 }
 `;
 
+const THOUGHT_SELECTOR = [
+  'spark-thinking-steps',
+  '.spark-thinking-container',
+  'model-thoughts',
+  '.thoughts-container',
+  '.thoughts-wrapper',
+  '.thoughts-content',
+  '[data-test-id="thoughts-content"]',
+].join(', ');
+
 const NOISE_SELECTOR = [
   'script',
   'style',
   'noscript',
   'button',
   'mat-icon',
+  'gem-icon',
   '.cdk-visually-hidden',
   '.sr-only',
   'tts-control',
@@ -330,9 +341,7 @@ const NOISE_SELECTOR = [
   '.code-block-decoration',
   '.buttons',
   'copy-button',
-  'model-thoughts',
-  '.thoughts-container',
-  '[data-test-id="thoughts-content"]',
+  THOUGHT_SELECTOR,
   'model-response-disclaimers',
 ].join(', ');
 
@@ -342,6 +351,9 @@ const THOUGHT_NOISE_SELECTOR = [
   'noscript',
   'button',
   'mat-icon',
+  'gem-icon',
+  '.step-marker',
+  '.chevron-icon',
   '.cdk-visually-hidden',
   '.sr-only',
   'tts-control',
@@ -708,35 +720,70 @@ function collectNonNested(root, selector, excludeSelector) {
   });
 }
 
+function extractSparkThinking(el) {
+  const parts = [];
+  const headerEl = typeof el.querySelector === 'function' ? el.querySelector('.thinking-header') : null;
+  if (headerEl) {
+    const headerText = normalizeMarkdown(nodeToMarkdown(headerEl, {allowThoughts: true})).replace(/\s+/g, ' ').trim();
+    if (headerText) parts.push(`**${headerText}**`);
+  }
+
+  const rows = typeof el.querySelectorAll === 'function' ? [...el.querySelectorAll('.step-row')] : [];
+  if (rows.length > 0) {
+    const lines = [];
+    for (const row of rows) {
+      const textParts = [];
+      const stepTextEl = typeof row.querySelector === 'function' ? row.querySelector('.step-text') : null;
+      const subagentEl = typeof row.querySelector === 'function' ? row.querySelector('.subagent-description') : null;
+      if (stepTextEl) {
+        const s = normalizeMarkdown(nodeToMarkdown(stepTextEl, {allowThoughts: true})).replace(/\s+/g, ' ').trim();
+        if (s) textParts.push(s);
+      }
+      if (subagentEl) {
+        const sub = normalizeMarkdown(nodeToMarkdown(subagentEl, {allowThoughts: true})).replace(/\s+/g, ' ').trim();
+        if (sub) textParts.push(sub);
+      }
+      if (textParts.length === 0) {
+        const fallback = normalizeMarkdown(nodeToMarkdown(row, {allowThoughts: true})).replace(/\s+/g, ' ').trim();
+        if (fallback) textParts.push(fallback);
+      }
+      const line = textParts.join(' — ').trim();
+      if (line) lines.push(`- ${line}`);
+    }
+    if (lines.length > 0) parts.push(lines.join('\n'));
+  } else if (typeof el.querySelector === 'function') {
+    const inner = el.querySelector('.markdown, message-content');
+    if (inner) {
+      const md = normalizeMarkdown(nodeToMarkdown(inner, {allowThoughts: true}));
+      if (md) parts.push(md);
+    }
+  }
+
+  return parts.join('\n\n').trim();
+}
+
 function extractModelMessage(el) {
   const thoughtParts = [];
-  const thoughtEls = collectNonNested(el, 'model-thoughts, .thoughts-container, [data-test-id="thoughts-content"]');
+  const thoughtEls = collectNonNested(el, THOUGHT_SELECTOR);
   for (const tEl of thoughtEls) {
+    if (matchesSelector(tEl, 'spark-thinking-steps, .spark-thinking-container')) {
+      const sparkMd = extractSparkThinking(tEl);
+      if (sparkMd) thoughtParts.push(sparkMd);
+      continue;
+    }
     const innerTarget = (typeof tEl.querySelector === 'function' &&
-      tEl.querySelector('.markdown, message-content')) || tEl;
+      tEl.querySelector('.thoughts-content, .markdown, message-content')) || tEl;
     const md = normalizeMarkdown(nodeToMarkdown(innerTarget, {allowThoughts: true}));
     if (md) thoughtParts.push(md);
   }
   const thoughts = thoughtParts.join('\n\n').trim();
 
-  let bodyEls = collectNonNested(
-    el,
-    'message-content .markdown',
-    'model-thoughts, .thoughts-container, [data-test-id="thoughts-content"]'
-  );
+  let bodyEls = collectNonNested(el, 'message-content .markdown', THOUGHT_SELECTOR);
   if (bodyEls.length === 0) {
-    bodyEls = collectNonNested(
-      el,
-      'message-content',
-      'model-thoughts, .thoughts-container, [data-test-id="thoughts-content"]'
-    );
+    bodyEls = collectNonNested(el, 'message-content', THOUGHT_SELECTOR);
   }
   if (bodyEls.length === 0) {
-    bodyEls = collectNonNested(
-      el,
-      '.response-container-content .markdown',
-      'model-thoughts, .thoughts-container, [data-test-id="thoughts-content"]'
-    );
+    bodyEls = collectNonNested(el, '.response-container-content .markdown', THOUGHT_SELECTOR);
   }
 
   const mdParts = [];
@@ -884,26 +931,30 @@ function formatMarkdown(data, opts = {}) {
 
 function formatJson(data, opts = {}) {
   const includeThoughts = opts.includeThoughts !== false;
-  const payload = {
-    title: data.title,
-    url: data.url,
-    exportedAt: data.exportedAt,
-    turnCount: data.turnCount,
-    messageCount: data.messageCount,
-    messages: data.messages.map(m => {
-      const entry = {
-        role: m.role,
-        content: m.markdown,
-      };
-      if (includeThoughts && m.thoughts) {
-        entry.thoughts = m.thoughts;
+  const includeMeta = opts.includeMeta !== false;
+  const messages = data.messages.map(m => {
+    const entry = {
+      role: m.role,
+      content: m.markdown,
+    };
+    if (includeThoughts && m.thoughts) {
+      entry.thoughts = m.thoughts;
+    }
+    if (m.attachments && m.attachments.length > 0) {
+      entry.attachments = m.attachments;
+    }
+    return entry;
+  });
+  const payload = includeMeta
+    ? {
+        title: data.title,
+        url: data.url,
+        exportedAt: data.exportedAt,
+        turnCount: data.turnCount,
+        messageCount: data.messageCount,
+        messages,
       }
-      if (m.attachments && m.attachments.length > 0) {
-        entry.attachments = m.attachments;
-      }
-      return entry;
-    }),
-  };
+    : {messages};
   return `${JSON.stringify(payload, null, 2)}\n`;
 }
 
@@ -1106,7 +1157,7 @@ function createCheckboxRow(labelText, checked, onChange) {
   span.textContent = labelText;
   label.appendChild(input);
   label.appendChild(span);
-  return label;
+  return {label, input};
 }
 
 function openPopover() {
@@ -1156,15 +1207,27 @@ function openPopover() {
 
   const optsBox = document.createElement('div');
   optsBox.className = 'gdu-export-options';
-  optsBox.appendChild(createCheckboxRow(tr('opt_thoughts'), prefs.includeThoughts, val => {
+  const thoughtsRow = createCheckboxRow(tr('opt_thoughts'), prefs.includeThoughts, val => {
     prefs = {...prefs, includeThoughts: val};
     savePrefs(prefs);
-  }));
-  optsBox.appendChild(createCheckboxRow(tr('opt_meta'), prefs.includeMeta, val => {
+  });
+  const metaRow = createCheckboxRow(tr('opt_meta'), prefs.includeMeta, val => {
     prefs = {...prefs, includeMeta: val};
     savePrefs(prefs);
-  }));
+  });
+  optsBox.appendChild(thoughtsRow.label);
+  optsBox.appendChild(metaRow.label);
   pop.appendChild(optsBox);
+
+  const getActivePrefs = () => {
+    const next = {
+      includeThoughts: Boolean(thoughtsRow.input.checked),
+      includeMeta: Boolean(metaRow.input.checked),
+    };
+    prefs = next;
+    savePrefs(next);
+    return next;
+  };
 
   const actions = document.createElement('div');
   actions.className = 'gdu-export-actions';
@@ -1181,7 +1244,7 @@ function openPopover() {
 
   actions.appendChild(makeAction(tr('act_download_md'), true, () => {
     try {
-      const md = formatMarkdown(data, prefs);
+      const md = formatMarkdown(data, getActivePrefs());
       const filename = buildFilename(data.title, 'md');
       downloadFile(md, filename, 'text/markdown');
       closePopover();
@@ -1192,7 +1255,7 @@ function openPopover() {
   }));
 
   actions.appendChild(makeAction(tr('act_copy_md'), false, async () => {
-    const md = formatMarkdown(data, prefs);
+    const md = formatMarkdown(data, getActivePrefs());
     const ok = await copyToClipboard(md);
     closePopover();
     showToast(ok ? tr('toast_copied') : tr('toast_copy_failed'));
@@ -1200,7 +1263,7 @@ function openPopover() {
 
   actions.appendChild(makeAction(tr('act_download_json'), false, () => {
     try {
-      const json = formatJson(data, prefs);
+      const json = formatJson(data, getActivePrefs());
       const filename = buildFilename(data.title, 'json');
       downloadFile(json, filename, 'application/json');
       closePopover();
@@ -1212,7 +1275,7 @@ function openPopover() {
 
   actions.appendChild(makeAction(tr('act_download_txt'), false, () => {
     try {
-      const txt = formatPlainText(data, prefs);
+      const txt = formatPlainText(data, getActivePrefs());
       const filename = buildFilename(data.title, 'txt');
       downloadFile(txt, filename, 'text/plain');
       closePopover();
