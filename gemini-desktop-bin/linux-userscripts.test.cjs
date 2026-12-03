@@ -1581,9 +1581,21 @@ test('built-in auto-allow-actions.js approves safe actions by policy, blocks des
   const codeBlock = h('code-block', {}, [codeAllowBtn]);
   chatWin.appendChild(codeBlock);
 
+  // 4. Input area toolbar with share-screen-button: widget should mount inline after share-screen-button
+  const shareScreenBtn = h('share-screen-button', {}, [h('button', {}, ['共享屏幕'])]);
+  const leadingActions = h('div', {class: 'leading-actions-wrapper'}, [
+    h('simplified-input-menu', {}),
+    h('connect-folder-button', {}, [h('button', {class: 'folder-chip'}, ['文件夹'])]),
+    shareScreenBtn,
+  ]);
+  const inputArea = h('div', {class: 'input-area-container'}, [
+    h('div', {class: 'text-input-field'}, [leadingActions]),
+  ]);
+
   document.body.appendChild(sideNav);
   document.body.appendChild(chatWin);
   document.body.appendChild(destructiveDialog);
+  document.body.appendChild(inputArea);
 
   let observerDisconnects = 0;
   class FakeCSSStyleSheet {
@@ -1637,7 +1649,13 @@ test('built-in auto-allow-actions.js approves safe actions by policy, blocks des
 
   // Widget & settings popover
   const widget = document.querySelector('#gdu-auto-allow-widget');
-  assert.ok(widget, 'floating widget should be mounted');
+  assert.ok(widget, 'inline widget should be mounted');
+  assert.equal(widget.parentElement, leadingActions);
+  assert.equal(widget.classList.contains('gdu-auto-allow-floating'), false);
+  const shareIdx = leadingActions.children.indexOf(shareScreenBtn);
+  const widgetIdx = leadingActions.children.indexOf(widget);
+  assert.equal(widgetIdx, shareIdx + 1, 'widget should be placed immediately after share-screen-button');
+
   const settingsBtn = widget.querySelector('.gdu-auto-allow-settings-btn');
   settingsBtn.click();
   const popover = document.querySelector('#gdu-auto-allow-popover');
@@ -1662,4 +1680,132 @@ test('built-in auto-allow-actions.js approves safe actions by policy, blocks des
   assert.equal(document.querySelector('#gdu-auto-allow-popover'), null);
   assert.equal(document.adoptedStyleSheets.length, 0);
   assert.equal(observerDisconnects, 1);
+});
+
+test('built-in auto-allow-actions.js falls back to floating on main, migrates inline on DOM mount, and stays inline-only on minichat', async t => {
+  const realBuiltinDir = path.join(__dirname, '..', 'userscripts');
+  const {env} = makeTempEnv(t);
+  const appEmitter = new EventEmitter();
+  appEmitter.getLocale = () => 'zh_CN';
+
+  const mgr = userscripts._createManagerForTests({
+    env,
+    builtinDir: realBuiltinDir,
+    electron: {app: appEmitter},
+    console: {log() {}, warn() {}, error() {}},
+  });
+  mgr.saveConfig({enabled: false, autoReload: false, enabledBuiltins: ['auto-allow-actions.js']});
+
+  const makeHelper = docCtx => {
+    const h = (tag, attrs = {}, children = []) => {
+      const el = new docCtx.MiniElement(tag);
+      for (const [k, v] of Object.entries(attrs)) {
+        if (k === 'class') el.className = v;
+        else if (k === 'id') el.id = v;
+        else el.setAttribute(k, v);
+      }
+      for (const c of children) {
+        el.appendChild(typeof c === 'string' ? new docCtx.MiniText(c) : c);
+      }
+      return el;
+    };
+    return h;
+  };
+
+  // 1. Main page without input area -> floating fallback, then migrates inline when toolbar arrives
+  {
+    const wc = makeVmWebContents('https://gemini.google.com/app');
+    const dom = createMiniDomStub();
+    const h = makeHelper(dom);
+    let activeObserver = null;
+    class FakeCSSStyleSheet { replaceSync() {} }
+    class FakeMutationObserver {
+      constructor(cb) { this.cb = cb; activeObserver = this; }
+      observe() {}
+      disconnect() {}
+    }
+    const storageMap = new Map();
+    Object.assign(wc._ctx, {
+      document: dom.document,
+      location: {href: 'https://gemini.google.com/app', pathname: '/app'},
+      innerWidth: 1280,
+      innerHeight: 800,
+      setInterval,
+      clearInterval,
+      CSSStyleSheet: FakeCSSStyleSheet,
+      MutationObserver: FakeMutationObserver,
+      getComputedStyle: () => ({display: 'inline-flex', visibility: 'visible', pointerEvents: 'auto', opacity: '1'}),
+      localStorage: {
+        getItem: k => (storageMap.has(k) ? storageMap.get(k) : null),
+        setItem: (k, v) => storageMap.set(k, String(v)),
+      },
+    });
+    wc._window.self = wc._window;
+    wc._window.top = wc._window;
+
+    await mgr.injectIntoWebContents(wc);
+    const widget = dom.document.querySelector('#gdu-auto-allow-widget');
+    assert.ok(widget);
+    assert.equal(widget.parentElement, dom.document.body);
+    assert.equal(widget.classList.contains('gdu-auto-allow-floating'), true);
+
+    // Dynamically render leading-actions-wrapper + share-screen-button
+    const shareBtn = h('share-screen-button', {}, [h('button', {}, ['共享屏幕'])]);
+    const leading = h('div', {class: 'leading-actions-wrapper'}, [shareBtn]);
+    dom.document.body.appendChild(h('div', {class: 'input-area-container'}, [leading]));
+    activeObserver.cb([{type: 'childList', target: dom.document.body, addedNodes: [leading]}]);
+
+    await new Promise(r => setTimeout(r, 200));
+    assert.equal(widget.parentElement, leading);
+    assert.equal(widget.classList.contains('gdu-auto-allow-floating'), false);
+    assert.equal(leading.children.indexOf(widget), leading.children.indexOf(shareBtn) + 1);
+    wc._window.__geminiUserscripts.cleanupAll();
+  }
+
+  // 2. Minichat surface: no floating fallback without toolbar, inline mounts when toolbar exists
+  {
+    const wc = makeVmWebContents('https://gemini.google.com/mini');
+    const dom = createMiniDomStub();
+    const h = makeHelper(dom);
+    let activeObserver = null;
+    class FakeCSSStyleSheet { replaceSync() {} }
+    class FakeMutationObserver {
+      constructor(cb) { this.cb = cb; activeObserver = this; }
+      observe() {}
+      disconnect() {}
+    }
+    const storageMap = new Map();
+    Object.assign(wc._ctx, {
+      document: dom.document,
+      location: {href: 'https://gemini.google.com/mini', pathname: '/mini'},
+      innerWidth: 542,
+      innerHeight: 502,
+      setInterval,
+      clearInterval,
+      CSSStyleSheet: FakeCSSStyleSheet,
+      MutationObserver: FakeMutationObserver,
+      getComputedStyle: () => ({display: 'inline-flex', visibility: 'visible', pointerEvents: 'auto', opacity: '1'}),
+      localStorage: {
+        getItem: k => (storageMap.has(k) ? storageMap.get(k) : null),
+        setItem: (k, v) => storageMap.set(k, String(v)),
+      },
+    });
+    wc._window.self = wc._window;
+    wc._window.top = wc._window;
+
+    await mgr.injectIntoWebContents(wc);
+    assert.equal(dom.document.querySelector('#gdu-auto-allow-widget'), null);
+
+    const shareBtn = h('share-screen-button', {}, [h('button', {}, ['共享屏幕'])]);
+    const leading = h('div', {class: 'leading-actions-wrapper'}, [shareBtn]);
+    dom.document.body.appendChild(h('div', {class: 'input-area-container'}, [leading]));
+    activeObserver.cb([{type: 'childList', target: dom.document.body, addedNodes: [leading]}]);
+
+    await new Promise(r => setTimeout(r, 200));
+    const widget = dom.document.querySelector('#gdu-auto-allow-widget');
+    assert.ok(widget);
+    assert.equal(widget.parentElement, leading);
+    assert.equal(widget.classList.contains('gdu-auto-allow-floating'), false);
+    wc._window.__geminiUserscripts.cleanupAll();
+  }
 });

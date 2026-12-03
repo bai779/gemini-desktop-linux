@@ -1,9 +1,9 @@
 // @name Auto Allow Actions
 // @name:zh-CN 自动允许全部操作
 // @name:zh-TW 自動允許全部操作
-// @description Automatically approve Gemini action prompts (browser actions, Workspace apps, task plans, Deep Research) with safety guards and a status toggle
-// @description:zh-CN 自动允许 Gemini 的操作授权与确认请求（自动浏览、Workspace 关联应用、任务方案、Deep Research 等），内置防误触保护与悬浮控制开关
-// @description:zh-TW 自動允許 Gemini 的操作授權與確認請求（自動瀏覽、Workspace 關聯應用、任務方案、Deep Research 等），內建防誤觸保護與懸浮控制開關
+// @description Automatically approve Gemini action prompts (browser actions, Workspace apps, task plans, Deep Research) with safety guards and a quick toggle
+// @description:zh-CN 自动允许 Gemini 的操作授权与确认请求（自动浏览、Workspace 关联应用、任务方案、Deep Research 等），内置防误触保护与快捷控制开关
+// @description:zh-TW 自動允許 Gemini 的操作授權與確認請求（自動瀏覽、Workspace 關聯應用、任務方案、Deep Research 等），內建防誤觸保護與快捷控制開關
 // @target all
 
 const CONFIG_KEY = 'gemini-userscript:auto-allow-actions:config';
@@ -26,14 +26,14 @@ const DEFAULT_CONFIG = {
 
 const I18N = {
   status_paused: {
-    zh_CN: '自动允许: 已暂停',
-    zh_TW: '自動允許: 已暫停',
-    en: 'Auto-allow: Paused',
+    zh_CN: '自动允许 · 已暂停',
+    zh_TW: '自動允許 · 已暫停',
+    en: 'Auto-allow · Paused',
   },
   status_active: {
-    zh_CN: '自动允许 [$1]$2',
-    zh_TW: '自動允許 [$1]$2',
-    en: 'Auto-allow [$1]$2',
+    zh_CN: '自动允许 · $1$2',
+    zh_TW: '自動允許 · $1$2',
+    en: 'Auto-allow · $1$2',
   },
   status_clicked: {
     zh_CN: '已允许: $1 ($2)',
@@ -133,82 +133,140 @@ function tr(key, ...args) {
 
 const CSS = `
 .gdu-auto-allow-widget {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  min-width: 0;
+  max-width: 240px;
+  height: 36px;
+  padding: 0;
+  border: none;
+  border-radius: var(--gem-sys-shape--corner-full, 9999px);
+  background-color: var(--lumi-sys-color--on-surface-low, var(--gem-sys-color--surface-container-high, rgba(0, 0, 0, 0.08)));
+  color: var(--lumi-sys-color--on-surface, var(--gem-sys-color--on-surface, #1f1f1f));
+  box-shadow: none;
+  overflow: hidden;
+  box-sizing: border-box;
+  font-family: "Google Sans Flex", "Google Sans Text", "Google Sans", "Helvetica Neue", inherit, sans-serif;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 20px;
+  transition: background-color 150ms ease, color 150ms ease, box-shadow 150ms ease;
+  user-select: none;
+}
+.gdu-auto-allow-widget.gdu-auto-allow-paused {
+  background-color: transparent;
+  box-shadow: inset 0 0 0 1px var(--lumi-sys-color--on-surface-low, var(--gem-sys-color--outline-variant, #c4c7c5));
+  color: var(--lumi-sys-color--on-surface-variant, var(--gem-sys-color--on-surface-variant, #444746));
+}
+.gdu-auto-allow-widget.gdu-auto-allow-flash {
+  background-color: var(--lumi-sys-color--positive-container, var(--gem-sys-color--green-low, #daf9d4));
+  color: var(--lumi-sys-color--on-positive-container, var(--gem-sys-color--green-primary, #006c35));
+  box-shadow: none;
+}
+.gdu-auto-allow-widget.gdu-auto-allow-floating {
   position: fixed;
   right: 18px;
   bottom: 18px;
   z-index: 9998;
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 4px 6px 4px 10px;
-  border-radius: 9999px;
-  background: var(--gem-sys-color--surface-container, #f0f4f9);
-  color: var(--gem-sys-color--on-surface, #1f1f1f);
-  border: 1px solid var(--gem-sys-color--outline-variant, #c4c7c5);
-  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.18);
-  font-family: inherit;
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 1.25;
-  opacity: 0.85;
-  transition: opacity 150ms ease, border-color 150ms ease;
-  user-select: none;
+  background-color: var(--lumi-sys-color--surface-bright, var(--gem-sys-color--surface-container, #f0f4f9));
+  border: 1px solid var(--lumi-sys-color--on-surface-low, var(--gem-sys-color--outline-variant, #c4c7c5));
+  box-shadow: var(--lumi-sys-elevation--level2, 0 3px 12px rgba(0, 0, 0, 0.16));
 }
-.gdu-auto-allow-widget:hover {
-  opacity: 1;
-}
-.gdu-auto-allow-widget.gdu-auto-allow-flash {
-  border-color: var(--gem-sys-color--primary, #0b57d0);
+.gdu-auto-allow-widget.gdu-auto-allow-floating.gdu-auto-allow-paused {
+  background-color: var(--lumi-sys-color--surface-bright, var(--gem-sys-color--surface-container, #f0f4f9));
+  box-shadow: var(--lumi-sys-elevation--level2, 0 3px 12px rgba(0, 0, 0, 0.16));
 }
 .gdu-auto-allow-main-btn {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  padding: 2px 4px 2px 0;
+  height: 100%;
+  min-width: 0;
+  padding: 0 6px 0 12px;
   border: none;
   background: transparent;
   color: inherit;
   font: inherit;
   cursor: pointer;
   outline: none;
+  transition: background-color 150ms ease;
+}
+.gdu-auto-allow-main-btn:hover {
+  background-color: var(--lumi-sys-color-states--hover-on-surface, color-mix(in srgb, var(--gem-sys-color--on-surface, #1f1f1f) 8%, transparent));
+}
+.gdu-auto-allow-main-btn:active {
+  background-color: var(--lumi-sys-color-states--pressed-on-surface, color-mix(in srgb, var(--gem-sys-color--on-surface, #1f1f1f) 12%, transparent));
+}
+.gdu-auto-allow-main-btn:focus-visible {
+  outline: 2px solid var(--gem-sys-color--primary, #0b57d0);
+  outline-offset: -2px;
 }
 .gdu-auto-allow-dot {
   width: 8px;
   height: 8px;
   border-radius: 9999px;
   flex-shrink: 0;
-  background: #34a853;
-  box-shadow: 0 0 6px rgba(52, 168, 83, 0.65);
+  box-sizing: border-box;
+  background: var(--lumi-sys-color--positive, var(--gem-sys-color--brand-green, #008052));
 }
 .gdu-auto-allow-widget.gdu-auto-allow-paused .gdu-auto-allow-dot {
-  background: var(--gem-sys-color--outline-variant, #9aa0a6);
-  box-shadow: none;
+  background: transparent;
+  border: 1.5px solid var(--lumi-sys-color--on-surface-variant, var(--gem-sys-color--outline, #747775));
+}
+.gdu-auto-allow-text {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
 }
 .gdu-auto-allow-settings-btn {
-  width: 24px;
-  height: 24px;
-  padding: 0;
+  width: 30px;
+  height: 100%;
+  padding: 0 4px 0 2px;
   border: none;
-  border-radius: 9999px;
   background: transparent;
-  color: var(--gem-sys-color--on-surface, #1f1f1f);
+  color: inherit;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
   outline: none;
+  flex-shrink: 0;
   opacity: 0.78;
+  transition: background-color 150ms ease, opacity 150ms ease;
 }
 .gdu-auto-allow-settings-btn:hover,
 .gdu-auto-allow-settings-btn[aria-expanded="true"] {
   opacity: 1;
-  background: color-mix(in srgb, var(--gem-sys-color--on-surface, #1f1f1f) 10%, transparent);
+  background-color: var(--lumi-sys-color-states--hover-on-surface, color-mix(in srgb, var(--gem-sys-color--on-surface, #1f1f1f) 8%, transparent));
+}
+.gdu-auto-allow-settings-btn:active {
+  background-color: var(--lumi-sys-color-states--pressed-on-surface, color-mix(in srgb, var(--gem-sys-color--on-surface, #1f1f1f) 12%, transparent));
+}
+.gdu-auto-allow-settings-btn:focus-visible {
+  outline: 2px solid var(--gem-sys-color--primary, #0b57d0);
+  outline-offset: -2px;
 }
 .gdu-auto-allow-settings-btn svg {
-  width: 15px;
-  height: 15px;
+  width: 18px;
+  height: 18px;
   fill: currentColor;
   pointer-events: none;
+  transition: transform 150ms ease;
+}
+.gdu-auto-allow-settings-btn[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+@container (max-width: 380px) {
+  .gdu-auto-allow-widget:not(.gdu-auto-allow-floating) {
+    max-width: 156px;
+  }
+  .gdu-auto-allow-widget:not(.gdu-auto-allow-floating) .gdu-auto-allow-main-btn {
+    padding-inline-start: 10px;
+    gap: 6px;
+  }
 }
 .gdu-auto-allow-popover {
   position: fixed;
@@ -216,12 +274,12 @@ const CSS = `
   width: 304px;
   max-width: calc(100vw - 24px);
   padding: 14px;
-  border-radius: 16px;
-  background: var(--gem-sys-color--surface-container, #f0f4f9);
-  color: var(--gem-sys-color--on-surface, #1f1f1f);
-  border: 1px solid var(--gem-sys-color--outline-variant, #c4c7c5);
-  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.22);
-  font-family: inherit;
+  border-radius: var(--gem-sys-shape--corner-large-increased, 20px);
+  background: var(--lumi-sys-color--surface-bright, var(--gem-sys-color--surface-container, #ffffff));
+  color: var(--lumi-sys-color--on-surface, var(--gem-sys-color--on-surface, #1f1f1f));
+  border: 1px solid var(--lumi-sys-color--on-surface-low, var(--gem-sys-color--outline-variant, #e1e3e1));
+  box-shadow: var(--lumi-sys-elevation--level2, 0 8px 28px rgba(0, 0, 0, 0.16));
+  font-family: "Google Sans Flex", "Google Sans Text", "Google Sans", "Helvetica Neue", inherit, sans-serif;
   font-size: 12.5px;
   line-height: 1.45;
   box-sizing: border-box;
@@ -239,7 +297,7 @@ const CSS = `
 .gdu-auto-allow-field-label {
   font-size: 12px;
   font-weight: 500;
-  opacity: 0.85;
+  color: var(--lumi-sys-color--on-surface-variant, var(--gem-sys-color--on-surface-variant, #444746));
   margin-bottom: 4px;
 }
 .gdu-auto-allow-segmented {
@@ -247,16 +305,16 @@ const CSS = `
   grid-template-columns: repeat(3, 1fr);
   gap: 4px;
   padding: 3px;
-  border-radius: 9999px;
-  background: var(--gem-sys-color--surface-container-high, #e9eef6);
-  border: 1px solid var(--gem-sys-color--outline-variant, #c4c7c5);
+  border-radius: var(--gem-sys-shape--corner-full, 9999px);
+  background: var(--lumi-sys-color--surface-dim, var(--gem-sys-color--surface-container-high, #f2f0f0));
+  border: none;
 }
 .gdu-auto-allow-seg-btn {
   padding: 5px 6px;
   border: none;
-  border-radius: 9999px;
+  border-radius: var(--gem-sys-shape--corner-full, 9999px);
   background: transparent;
-  color: var(--gem-sys-color--on-surface, #1f1f1f);
+  color: var(--lumi-sys-color--on-surface, var(--gem-sys-color--on-surface, #1f1f1f));
   font-family: inherit;
   font-size: 11.5px;
   font-weight: 500;
@@ -264,18 +322,23 @@ const CSS = `
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+.gdu-auto-allow-seg-btn:hover:not(.gdu-auto-allow-selected) {
+  background: var(--lumi-sys-color-states--hover-on-surface, color-mix(in srgb, var(--gem-sys-color--on-surface, #1f1f1f) 8%, transparent));
 }
 .gdu-auto-allow-seg-btn.gdu-auto-allow-selected {
-  background: var(--gem-sys-color--primary, #0b57d0);
-  color: var(--gem-sys-color--on-primary, #ffffff);
+  background: var(--lumi-sys-color-acc-color--accent-container, var(--gem-sys-color--primary-container, #dcf1ff));
+  color: var(--lumi-sys-color--on-surface, var(--gem-sys-color--on-primary-container, #0842a0));
+  font-weight: 600;
 }
 .gdu-auto-allow-checks {
   display: flex;
   flex-direction: column;
   gap: 6px;
   padding: 8px 0;
-  border-top: 1px solid var(--gem-sys-color--outline-variant, #c4c7c5);
-  border-bottom: 1px solid var(--gem-sys-color--outline-variant, #c4c7c5);
+  border-top: 1px solid var(--lumi-sys-color--on-surface-low, var(--gem-sys-color--outline-variant, #e1e3e1));
+  border-bottom: 1px solid var(--lumi-sys-color--on-surface-low, var(--gem-sys-color--outline-variant, #e1e3e1));
 }
 .gdu-auto-allow-check {
   display: flex;
@@ -296,13 +359,14 @@ const CSS = `
 .gdu-auto-allow-input {
   width: 100%;
   padding: 7px 10px;
-  border-radius: 10px;
-  border: 1px solid var(--gem-sys-color--outline-variant, #c4c7c5);
-  background: var(--gem-sys-color--surface-container-high, #e9eef6);
-  color: var(--gem-sys-color--on-surface, #1f1f1f);
+  border-radius: var(--gem-sys-shape--corner-medium, 12px);
+  border: 1px solid transparent;
+  background: var(--lumi-sys-color--surface-dim, var(--gem-sys-color--surface-container-high, #f2f0f0));
+  color: var(--lumi-sys-color--on-surface, var(--gem-sys-color--on-surface, #1f1f1f));
   font-family: inherit;
   font-size: 12px;
   outline: none;
+  transition: border-color 150ms ease;
 }
 .gdu-auto-allow-input:focus {
   border-color: var(--gem-sys-color--primary, #0b57d0);
@@ -410,6 +474,7 @@ let disposed = false;
 let config = loadConfig();
 let autoClickCount = 0;
 let scanTimer = null;
+let mountTimer = null;
 let intervalId = null;
 let flashTimer = null;
 let observer = null;
@@ -734,7 +799,8 @@ try {
 // Inject styles cleanly
 let removeStyles = () => {};
 const isTopWindow = typeof window.self === 'undefined' || typeof window.top === 'undefined' || window.self === window.top;
-const shouldShowWidget = isTopWindow && geminiUserscript.surface !== 'minichat';
+const shouldShowWidget = isTopWindow;
+const allowFloatingFallback = isTopWindow && geminiUserscript.surface !== 'minichat';
 
 if (shouldShowWidget) {
   if (typeof CSSStyleSheet === 'function' && Array.isArray(document.adoptedStyleSheets)) {
@@ -760,10 +826,7 @@ function createSettingsIcon() {
   svg.setAttribute('viewBox', '0 0 24 24');
   svg.setAttribute('aria-hidden', 'true');
   const path = document.createElementNS(SVG_NS, 'path');
-  path.setAttribute(
-    'd',
-    'M19.14 12.94c.04-.31.06-.63.06-.94s-.02-.63-.06-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96a7.03 7.03 0 0 0-1.62-.94l-.36-2.54a.48.48 0 0 0-.48-.41h-3.84a.48.48 0 0 0-.48.41l-.36 2.54a7.03 7.03 0 0 0-1.62.94l-2.39-.96a.49.49 0 0 0-.59.22L2.74 8.87a.48.48 0 0 0 .12.61l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.04.7 1.62.94l.36 2.54c.05.24.26.41.48.41h3.84c.24 0 .44-.17.48-.41l.36-2.54a7.03 7.03 0 0 0 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32a.48.48 0 0 0-.12-.61l-2.03-1.58zM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2z'
-  );
+  path.setAttribute('d', 'M7.41 8.59 12 13.17l4.59-4.58L18 10l-6 6-6-6z');
   svg.appendChild(path);
   return svg;
 }
@@ -829,13 +892,19 @@ function closePopover() {
 function positionPopover(pop, anchor) {
   const rect = typeof anchor.getBoundingClientRect === 'function'
     ? anchor.getBoundingClientRect()
-    : {right: 1000, top: 740};
-  const popWidth = 304;
-  const popHeightEstimate = 290;
+    : {left: 700, right: 900, top: 650, bottom: 686};
+  const popRect = typeof pop.getBoundingClientRect === 'function' ? pop.getBoundingClientRect() : null;
+  const popWidth = popRect && popRect.width > 0 ? popRect.width : 304;
+  const popHeight = popRect && popRect.height > 0 ? popRect.height : 296;
   const vw = window.innerWidth || 1024;
   const vh = window.innerHeight || 768;
-  const left = Math.max(12, Math.min(rect.right - popWidth, vw - popWidth - 12));
-  const top = Math.max(12, Math.min(rect.top - popHeightEstimate - 8, vh - popHeightEstimate - 12));
+  const isFloating = Boolean(anchor.classList?.contains('gdu-auto-allow-floating'));
+  const rawLeft = isFloating ? rect.right - popWidth : rect.left;
+  const left = Math.max(12, Math.min(rawLeft, vw - popWidth - 12));
+  const topAbove = rect.top - popHeight - 8;
+  const topBelow = rect.bottom + 8;
+  const rawTop = topAbove >= 12 ? topAbove : topBelow;
+  const top = Math.max(12, Math.min(rawTop, vh - popHeight - 12));
   pop.style.left = `${Math.round(left)}px`;
   pop.style.top = `${Math.round(top)}px`;
 }
@@ -946,9 +1015,36 @@ function openPopover() {
   widgetSettingsBtn.setAttribute('aria-expanded', 'true');
 }
 
-function ensureWidget() {
-  if (!shouldShowWidget || disposed || !document.body) return;
-  if (widgetRoot && isElementConnected(widgetRoot)) return;
+function getNextSibling(el) {
+  if (!el) return null;
+  if ('nextSibling' in el) return el.nextSibling;
+  const parent = el.parentNode;
+  if (!parent || !Array.isArray(parent.childNodes)) return null;
+  const idx = parent.childNodes.indexOf(el);
+  return idx >= 0 && idx + 1 < parent.childNodes.length ? parent.childNodes[idx + 1] : null;
+}
+
+function findInlineMountTarget() {
+  if (typeof document.querySelector !== 'function') return null;
+  const shareBtn =
+    document.querySelector('.leading-actions-wrapper share-screen-button') ||
+    document.querySelector('share-screen-button');
+  if (shareBtn && shareBtn.parentElement) {
+    return {mode: 'after', anchor: shareBtn, container: shareBtn.parentElement};
+  }
+  const folderBtn = document.querySelector('.leading-actions-wrapper connect-folder-button');
+  if (folderBtn && folderBtn.parentElement) {
+    return {mode: 'after', anchor: folderBtn, container: folderBtn.parentElement};
+  }
+  const leading = document.querySelector('.leading-actions-wrapper');
+  if (leading) {
+    return {mode: 'append', container: leading};
+  }
+  return null;
+}
+
+function ensureWidgetElement() {
+  if (widgetRoot) return widgetRoot;
 
   const existing = typeof document.getElementById === 'function'
     ? document.getElementById(WIDGET_ID)
@@ -1004,13 +1100,60 @@ function ensureWidget() {
 
   root.appendChild(mainBtn);
   root.appendChild(settingsBtn);
-  document.body.appendChild(root);
 
   widgetRoot = root;
   widgetMainBtn = mainBtn;
   widgetText = textSpan;
   widgetSettingsBtn = settingsBtn;
   updateWidgetUI();
+  return root;
+}
+
+function ensureWidget() {
+  if (mountTimer) {
+    clearTimeout(mountTimer);
+    pendingTimers.delete(mountTimer);
+    mountTimer = null;
+  }
+  if (!shouldShowWidget || disposed || !document.body) return;
+
+  const target = findInlineMountTarget();
+  if (target) {
+    const root = ensureWidgetElement();
+    root.classList.remove('gdu-auto-allow-floating');
+    if (target.mode === 'after') {
+      const expectedNext = getNextSibling(target.anchor);
+      if (root.parentElement !== target.container || expectedNext !== root) {
+        if (expectedNext && typeof target.container.insertBefore === 'function') {
+          target.container.insertBefore(root, expectedNext);
+        } else {
+          target.container.appendChild(root);
+        }
+      }
+    } else if (root.parentElement !== target.container) {
+      target.container.appendChild(root);
+    }
+    return;
+  }
+
+  if (allowFloatingFallback) {
+    const root = ensureWidgetElement();
+    root.classList.add('gdu-auto-allow-floating');
+    if (root.parentElement !== document.body) {
+      document.body.appendChild(root);
+    }
+  } else if (widgetRoot && isElementConnected(widgetRoot)) {
+    closePopover();
+    widgetRoot.remove();
+  }
+}
+
+function scheduleMount() {
+  if (!shouldShowWidget || disposed || mountTimer) return;
+  mountTimer = trackTimeout(() => {
+    mountTimer = null;
+    ensureWidget();
+  }, 150);
 }
 
 const onDocClick = ev => {
@@ -1046,14 +1189,21 @@ function start() {
 
   if (typeof MutationObserver === 'function') {
     observer = new MutationObserver(mutations => {
-      if (disposed || !config.enabled) return;
+      if (disposed) return;
+      let sawChildList = false;
+      let sawAttribute = false;
       for (let i = 0; i < mutations.length; i++) {
         const m = mutations[i];
-        if ((m.type === 'childList' && m.addedNodes && m.addedNodes.length > 0) || m.type === 'attributes') {
-          scheduleScan();
-          return;
+        const t = m.target;
+        if (t && (widgetRoot?.contains?.(t) || popoverEl?.contains?.(t))) continue;
+        if (m.type === 'childList' && m.addedNodes && m.addedNodes.length > 0) {
+          sawChildList = true;
+        } else if (m.type === 'attributes') {
+          sawAttribute = true;
         }
       }
+      if (sawChildList) scheduleMount();
+      if (config.enabled && (sawChildList || sawAttribute)) scheduleScan();
     });
     observer.observe(document.body, {
       childList: true,
@@ -1090,6 +1240,7 @@ return () => {
   }
   pendingTimers.clear();
   scanTimer = null;
+  mountTimer = null;
   flashTimer = null;
   try {
     if (rawConfirm && window.confirm === wrappedConfirm) {
