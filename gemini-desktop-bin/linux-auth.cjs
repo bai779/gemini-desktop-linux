@@ -31,6 +31,7 @@ const OAUTH_SCOPES_ARRAY = Object.freeze([
   'https://www.googleapis.com/auth/flexible-api',
   'https://www.googleapis.com/auth/drive',
 ]);
+// flexible-api is an FST authorization meta-scope and is not echoed back in tokenResp.scope.
 const REQUIRED_UPSTREAM_SCOPES = Object.freeze([
   'https://www.googleapis.com/auth/userinfo.email',
   'https://www.googleapis.com/auth/userinfo.profile',
@@ -38,7 +39,6 @@ const REQUIRED_UPSTREAM_SCOPES = Object.freeze([
   'https://www.googleapis.com/auth/experimentsandconfigs',
   'https://www.googleapis.com/auth/cclog',
   'https://www.googleapis.com/auth/supportcontent',
-  'https://www.googleapis.com/auth/flexible-api',
   'https://www.googleapis.com/auth/drive',
 ]);
 const OAUTH_DEFAULT_SCOPES = OAUTH_SCOPES_ARRAY.join(' ');
