@@ -28,7 +28,7 @@ yay -S gemini-desktop-linux-git   # 开发版（跟踪最新 main 分支）
 ## 桌面功能
 
 - 托盘菜单支持显示和隐藏窗口、打开设置、切换账号和退出。默认按 `Alt+G` 显示或隐藏窗口，快捷键可在设置里修改。
-- 支持 Mini Chat、开机自启和 `--hide` 静默启动。可用 `gemini-desktop --open-settings` 直接打开设置。
+- 支持 Mini Chat、开机自启和 `--hide` 静默启动。可用 `gemini-desktop --open-settings` 直接打开设置，或用 `--toggle` / `--toggle-minichat` 切换主窗口与 Mini Chat。
 - Wayland 全局快捷键依赖桌面环境的 `xdg-desktop-portal` 后端提供 `GlobalShortcuts`。窗口上下文和文本输入依赖目标应用的 AT-SPI 支持。X11 可回退到剪贴板和 XTEST，回退输入会覆盖当前剪贴板内容。
 - 实验性 **Speak to Window** 可用 `GEMINI_ENABLE_SPEAK_TO_WINDOW=true gemini-desktop` 启用，默认快捷键为 `Alt+Shift+D`。
 
@@ -77,13 +77,13 @@ make test
 <details>
 <summary>展开上游版本跟进验证流程与功能改动检查矩阵</summary>
 
-> 覆盖提交范围：`75953f2..e4bcea6`（共 69 个提交）
+> 覆盖提交范围：`75953f2..039f6ee`（共 72 个提交）
 
 ### 上游版本跟进验证流程
 
 1. **构建与补丁锚点校验**
    - 用 `make check-upstream` 查询 Google Omaha 提供的 Windows（`prod` / `teamfood` / `dogfood` / `dev`，各查 `x64` 和 `arm64`）与 macOS（`prod` / `teamfood` / `dogfood`，`arm64`）渠道版本，并分别与 `PKGBUILD` 的 `pkgver` 及本地 macOS 快照比较。该命令仅查询版本，发现更新后另行获取对应的 CRX3。
-   - 替换上游包后，先核对 [`gemini-desktop-bin/prepare.cjs`](gemini-desktop-bin/prepare.cjs) 中 `src/main.js` 的 SHA256 预期值与 [`gemini-desktop-bin/linux-patches.json`](gemini-desktop-bin/linux-patches.json) 全部 `ast-grep` 规则（当前 82 条）的 `expectedMatches` 数量是否仍精确匹配，并排查每条 `fix` 中的压缩标识符是否漂移。
+   - 替换上游包后，先核对 [`gemini-desktop-bin/prepare.cjs`](gemini-desktop-bin/prepare.cjs) 中 `src/main.js` 的 SHA256 预期值与 [`gemini-desktop-bin/linux-patches.json`](gemini-desktop-bin/linux-patches.json) 全部 `ast-grep` 规则（当前 84 条）的 `expectedMatches` 数量是否仍精确匹配，并排查每条 `fix` 中的压缩标识符是否漂移。
    - 运行 `make test` 验证 JS 语法（`prepare.cjs`、`linux.cjs`、`linux-auth.cjs`）、Go 连接器单测（`go test ./...`）及 Rust 原生模块（`cargo check --locked`）。
    - 运行 `DEV_PREPARE_ONLY=1 make dev` 完成 CRX3 解包、补丁应用与 N-API 模块编译加载校验（确认 `gemini_native.node` 的 `ping()` 返回 `gemini-native-linux`）。
 2. **协议与上游变更比对**
@@ -103,24 +103,24 @@ make test
   - 移除连接器源码符号链接，将 `PKGBUILD` 切换至 GitHub 源码源 `gemini-desktop-linux`，精简仓库跟踪目录并更新文档说明。
   - 上游 `1.25.1` Windows 产物内置 Electron `45.5.0`；鉴于 Arch `extra` 仓库当前最新稳定版仍为 `electron44`（`44.11.2-1`），Arch 包与内置 Electron 发行包暂继续使用 `44.11.2`。
 - **回归验证项**：
-  - `prepare.cjs` 能严格匹配并应用全部 82 条 `ast-grep` 补丁，无匹配漂移、漏改或残留旧版压缩标识符。
+  - `prepare.cjs` 能严格匹配并应用全部 84 条 `ast-grep` 补丁，无匹配漂移、漏改或残留旧版压缩标识符。
   - `gemini_native.node` 在系统 `electron44` 与内置 Electron 环境下均能正常加载，且运行 `1.25.1` 资源无 Electron 44/45 兼容报错。
   - 上游内置自动更新（检查、安装、定时器、通知及 staged update：`linux-check-updates` 等规则）保持禁用且不会弹窗报错。
 
 #### 2. 桌面窗口框架、顶栏布局、快捷键、窗口记忆与多语言本地化
 
-- **涉及提交**：`a654d12`、`718ce7d`、`20eace9`、`66e7419`、`8bf691e`、`97cd068`、`32124b2`、`561e9f3`、`0718db6`、`e4bcea6`
+- **涉及提交**：`a654d12`、`718ce7d`、`20eace9`、`66e7419`、`8bf691e`、`97cd068`、`32124b2`、`561e9f3`、`0718db6`、`e4bcea6`、`c4c126e`、`039f6ee`
 - **主要改动**：
   - 启用 Linux 原生窗口边框（`linux-native-window-frame`）并禁用 Windows titlebar overlay 更新（`linux-disable-titlebar-overlay-update`），提高 `BaseWindow` max listeners 上限（`linux-basewindow-max-listeners`）。
   - 修复顶栏与主视图/返回栏/登录页坐标重叠，并在原生边框下精简顶栏高度与布局（`linux-topbar-*`、`linux-mainview-bounds-layout`、`linux-backbar-bounds-layout`、`linux-signin-bounds-layout`、`97cd068`）；随后移除自定义顶栏、启用自动隐藏原生菜单，并在 Preferences 菜单注入“桌面版设置”入口（`32124b2`）。
-  - Wayland 全局快捷键、全屏共享与 Mini Chat 修复（`561e9f3`、`0718db6`）：在 `linux.cjs` 追加启用 `GlobalShortcutsPortalPreferredTrigger` 以支持 GNOME Wayland 注册；在 Wayland 会话下跳过基于窗口 `bounds` 的全屏快捷键抑制，避免平铺 WM 误吞快捷键与 AT-SPI 同步阻塞；新增 `--toggle`（`linux-second-instance-toggle` + `toggleMainWindow`）；支持 Wayland 全屏共享与窗口捕获回退，并修复 Mini Chat 重开时的界面卡死问题。
+  - Wayland 全局快捷键、全屏共享与 Mini Chat 修复（`561e9f3`、`0718db6`、`c4c126e`、`039f6ee`）：在 `linux.cjs` 追加启用 `GlobalShortcutsPortalPreferredTrigger` 以支持 GNOME Wayland 注册；在 Wayland 会话下跳过基于窗口 `bounds` 的全屏快捷键抑制，避免平铺 WM 误吞快捷键与 AT-SPI 同步阻塞；新增 `--toggle`（`linux-second-instance-toggle` + `toggleMainWindow`）与 `--toggle-minichat`（`linux-second-instance-toggle` + `linux-minichat-toggle-on-launch`）；支持 Wayland 全屏共享与窗口捕获回退，修复 Mini Chat 重开时的界面卡死问题，并在非静默 Cookie 交换期间令 Mini Chat 等待认证完成、在后台 Cookie 刷新后同步刷新处于初始状态的空闲 Mini Chat 药丸视图（`linux-minichat-wait-cookie-exchange`）。
   - 持久化并恢复主窗口与 Mini Chat 位置与尺寸，覆盖 move、resize、hide 到托盘、show 与多显示器工作区越界校正（`8bf691e`）。
   - 为 Linux 自定义 Tasks、命令沙箱、全文件系统访问、CDP 浏览器工具、脚本执行与 Antigravity MCP 设置项补充 `en`/`zh_CN`/`zh_TW`/`ja`/`ko` 本地化消息并同步覆盖 `src/_locales/*/messages.json` 文案（`20eace9`、`66e7419`）。
   - 跟进上游 `1.25.1`（`e4bcea6`）：`linux.cjs` `start()` 发射 `PIPE_CONNECTED` 辅助管道事件；`linux-settings-tasks-ui` 适配新版 `settings.js` 并与新增的 `#backup-alert-setting-item` / `FAILED_DRIVE_ROOT` 提示共存、在切换沙箱策略时同步更新前端缓存；上游 Speak to Window 迁移至 `S3_GRPC`（内置 `@grpc/grpc-js`）并移除 `context_collector`（`native.rs` 保留 `getForegroundAppInfo` 供 X11 全屏快捷键抑制使用）；上游 `src/_locales/*/messages.json` 新增 13 个备份与目录确认文案键（上游 `zh_CN`/`zh_TW` 暂保留英文回退文本）。
 - **回归验证项**：
   - 主窗口与 Mini Chat 拖动/缩放、关闭到托盘再唤起、完整重启后尺寸与位置准确恢复且不超出当前屏幕工作区；Mini Chat 多次关闭重开不卡死。
   - 顶栏无 Windows 伪窗口控制按钮残留，不遮挡网页顶部控件、返回条或登录视图。
-  - Wayland 桌面（KDE / GNOME / 平铺 WM）下全局快捷键、屏幕/窗口共享及 `gemini-desktop --toggle` 均正常生效。
+  - Wayland 桌面（KDE / GNOME / 平铺 WM）下全局快捷键、屏幕/窗口共享及 `gemini-desktop --toggle` / `--toggle-minichat` 均正常生效。
   - 窄窗口下设置页布局无截断重叠（`linux-narrow-settings-layout`），Tasks 设置页中新旧开关（含备份失败告警开关）显示与状态同步正常；切换中/英/日/韩等语言时 Linux 自定义设置项无缺失键或异常英文回退。
 
 #### 3. XDG 目录规范与 Electron `userData` 统一
@@ -137,13 +137,13 @@ make test
 
 #### 4. 原生浏览器 OAuth 登录（`argoLib`）与连接器鉴权联动
 
-- **涉及提交**：`7cb0da7`、`0186538`、`a7fc8f1`、`1dbed7a`、`4d8242e`、`e4bcea6`
+- **涉及提交**：`7cb0da7`、`0186538`、`a7fc8f1`、`1dbed7a`、`4d8242e`、`e4bcea6`、`039f6ee`
 - **主要改动**：
   - 新增 [`gemini-desktop-bin/linux-auth.cjs`](gemini-desktop-bin/linux-auth.cjs) 模拟上游 `argoLib` 原生认证模块，实现系统浏览器 OAuth 回调与 `scopedCredentialExchange`（配合 `linux-native-addon-argolib`、`linux-enable-native-signin-*` 补丁）。
   - 原生登录激活时，连接器自动复用对应账号的 OAuth 凭证（`linux-connector-auth-init`/`signout`/`pick-auto-auth`），并在设置页隐藏冗余的 Tasks 独立授权行（`1dbed7a`）。
   - 保留回退模式下的手动 Tasks 授权入口与未授权前已连接目录的自动迁移（`7cb0da7`）。
   - 连接器实现 OAuth 令牌过期前主动刷新及遇到未授权响应时的按需刷新，同时同步清理退出登录态（`0186538`）。
-  - 区分已登录会话的后台 Cookie 刷新与交互式登录。后台刷新时保留当前 Gemini 页面，主窗口关闭或隐藏时也不抢占焦点（`4d8242e`，`linux-silent-cookie-refresh-no-reload` 等补丁）。
+  - 区分已登录会话的后台 Cookie 刷新与交互式登录。后台刷新时保留当前 Gemini 页面，主窗口关闭或隐藏时也不抢占焦点（`4d8242e`，`linux-silent-cookie-refresh-no-reload` 等补丁）；后续补充 `isProactiveCookieRefreshActive` 状态跟踪，使 Mini Chat 仅在非静默 Cookie 交换时等待认证就绪，并在后台刷新完成后刷新空闲药丸视图（`039f6ee`、`linux-minichat-wait-cookie-exchange`）。
   - 跟进上游 `1.25.1`（`e4bcea6`）：在 `linux-auth.cjs` 与 `linux.cjs` 中新增 `https://www.googleapis.com/auth/drive` 作用域，并在 `linux-auth.cjs` 中对齐上游缺失作用域检测逻辑（`REQUIRED_UPSTREAM_SCOPES`），从 `1.24.6` 升级的旧账号在启动、切换账号或令牌刷新时若缺少 `drive` 作用域会自动转入 `SIGNIN_STATUS_NEEDS_BROWSER_OAUTH` 触发重新授权（自定义 `clientId` 跳过该检查）。上游 `gemini_native.node` 另新增内部 C++ `ProxyResolverImpl`，未新增 JS 可见的 `argoLib` 接口。
 - **回归验证项**：
   - 首次登录点击登录后跳转系统浏览器完成 OAuth，应用会话成功建立且重启保持登录。
@@ -214,7 +214,7 @@ make test
 <details>
 <summary>展开全部提交记录（按时间正序）</summary>
 
-> 提交范围：`75953f2..e4bcea6`（共 69 个提交）
+> 提交范围：`75953f2..039f6ee`（共 72 个提交）
 
 | 提交 | 日期 | 归属模块 | 改动摘要 |
 | --- | --- | --- | --- |
@@ -287,6 +287,9 @@ make test
 | `f4f675d` | 2026-12-03 | 上游版本检查 | 并行检查 macOS 与 Windows 上游版本 |
 | `672fa8c` | 2026-12-03 | 上游版本检查 | 新增 Windows Prod 与 Dev 上游渠道查询 |
 | `e4bcea6` | 2026-12-03 | 1.25.1 升级 | 升级至上游 `1.25.1`（Google Drive 工具、24 小时备份与告警控制、根目录拒绝、`drive` 作用域重授权、82 条补丁与 `SO_PEERCRED` PID 校验） |
+| `c39e322` | 2026-12-03 | 文档 | 更新中英文 README 以同步上游 `1.25.1` 改动 |
+| `c4c126e` | 2026-12-03 | 桌面窗口 / Mini Chat | 支持通过命令行 `--toggle-minichat` 切换 Mini Chat |
+| `039f6ee` | 2026-12-03 | Mini Chat / 鉴权 | 非静默 Cookie 交换期间等待认证就绪，并在后台刷新后同步刷新空闲 Mini Chat 药丸视图 |
 
 </details>
 

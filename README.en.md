@@ -28,7 +28,7 @@ After installation, launch **Gemini** from your application menu or run `gemini-
 ## Desktop Features
 
 - The tray menu supports showing/hiding the window, opening settings, switching accounts, and quitting. The default toggle shortcut is `Alt+G` and can be customized in Settings.
-- Supports Mini Chat, launch on startup, and silent startup with `--hide`. You can open Settings directly with `gemini-desktop --open-settings`.
+- Supports Mini Chat, launch on startup, and silent startup with `--hide`. You can open Settings directly with `gemini-desktop --open-settings`, or toggle the main window and Mini Chat with `--toggle` / `--toggle-minichat`.
 - Global shortcuts on Wayland rely on your desktop environment's `xdg-desktop-portal` backend providing `GlobalShortcuts`. Window context and text insertion rely on AT-SPI support in the target application. X11 can fall back to the clipboard and XTEST; fallback text insertion overwrites the current clipboard contents.
 - Experimental **Speak to Window** can be enabled with `GEMINI_ENABLE_SPEAK_TO_WINDOW=true gemini-desktop` (default shortcut: `Alt+Shift+D`).
 
@@ -77,13 +77,13 @@ The notes below summarize the Linux porting work and feature changes since `7595
 <details>
 <summary>Expand upstream update verification workflow and regression check matrix</summary>
 
-> Commit range covered: `75953f2..e4bcea6` (69 commits)
+> Commit range covered: `75953f2..039f6ee` (72 commits)
 
 ### Upstream Update Verification Workflow
 
 1. **Build & Patch Anchor Verification**
    - Run `make check-upstream` to query Google Omaha for Windows (`prod` / `teamfood` / `dogfood` / `dev` on `x64` and `arm64`) and macOS (`prod` / `teamfood` / `dogfood` on `arm64`) versions and compare them against `pkgver` in `PKGBUILD` and local macOS snapshots. If a newer version is available, obtain its CRX3 separately.
-   - After replacing the upstream bundle, verify that the expected `src/main.js` SHA256 in [`gemini-desktop-bin/prepare.cjs`](gemini-desktop-bin/prepare.cjs) and the `expectedMatches` counts for every `ast-grep` rule in [`gemini-desktop-bin/linux-patches.json`](gemini-desktop-bin/linux-patches.json) (currently 82 rules) still match exactly, and audit any minified identifiers inside `fix` strings for drift.
+   - After replacing the upstream bundle, verify that the expected `src/main.js` SHA256 in [`gemini-desktop-bin/prepare.cjs`](gemini-desktop-bin/prepare.cjs) and the `expectedMatches` counts for every `ast-grep` rule in [`gemini-desktop-bin/linux-patches.json`](gemini-desktop-bin/linux-patches.json) (currently 84 rules) still match exactly, and audit any minified identifiers inside `fix` strings for drift.
    - Run `make test` to verify JS syntax (`prepare.cjs`, `linux.cjs`, `linux-auth.cjs`), Go connector unit tests (`go test ./...`), and the Rust native module (`cargo check --locked`).
    - Run `DEV_PREPARE_ONLY=1 make dev` to complete CRX3 extraction, patch application, and N-API module compilation/load verification (confirming `gemini_native.node` `ping()` returns `gemini-native-linux`).
 2. **Protocol & Upstream Diff Inspection**
@@ -103,24 +103,24 @@ The notes below summarize the Linux porting work and feature changes since `7595
   - Removed connector source symlinks, switched `PKGBUILD` source to the GitHub `gemini-desktop-linux` repository, trimmed tracked directories, and updated documentation.
   - Upstream `1.25.1` Windows bundles Electron `45.5.0`; since Arch `extra` currently ships `electron44` (`44.11.2-1`) as the latest stable version, both the Arch package and bundled Linux packages remain on `44.11.2` for now.
 - **Regression checks**:
-  - `prepare.cjs` strictly matches and applies all 82 `ast-grep` patches without match drift, missed replacements, or stale minified identifiers.
+  - `prepare.cjs` strictly matches and applies all 84 `ast-grep` patches without match drift, missed replacements, or stale minified identifiers.
   - `gemini_native.node` loads cleanly under both system `electron44` and bundled Electron, and running `1.25.1` assets produces no Electron 44/45 compatibility errors.
   - Upstream built-in auto-updates (check, install, timer, notifications, and staged updates via `linux-check-updates` and related rules) remain disabled without error dialogs.
 
 #### 2. Window Frame, Top Bar Layout, Shortcuts, Window Persistence & Localization
 
-- **Commits**: `a654d12`, `718ce7d`, `20eace9`, `66e7419`, `8bf691e`, `97cd068`, `32124b2`, `561e9f3`, `0718db6`, `e4bcea6`
+- **Commits**: `a654d12`, `718ce7d`, `20eace9`, `66e7419`, `8bf691e`, `97cd068`, `32124b2`, `561e9f3`, `0718db6`, `e4bcea6`, `c4c126e`, `039f6ee`
 - **Key changes**:
   - Enabled native Linux window frames (`linux-native-window-frame`), disabled Windows titlebar overlay updates (`linux-disable-titlebar-overlay-update`), and raised the `BaseWindow` max listeners limit (`linux-basewindow-max-listeners`).
   - Fixed coordinate overlap between the top bar and the main view / back bar / sign-in page, trimming top bar height and layout under native frames (`linux-topbar-*`, `linux-mainview-bounds-layout`, `linux-backbar-bounds-layout`, `linux-signin-bounds-layout`, `97cd068`); subsequently removed the custom top bar, enabled auto-hiding the native menu bar, and injected a `Desktop settings` item into the Preferences menu (`32124b2`).
-  - Wayland global shortcuts, full-screen sharing & Mini Chat fixes (`561e9f3`, `0718db6`): enabled `GlobalShortcutsPortalPreferredTrigger` in `linux.cjs` for GNOME Wayland registration; skipped `bounds`-based full-screen shortcut suppression under Wayland sessions to prevent tiling WMs from swallowing shortcuts and avoid synchronous AT-SPI stalls; added `--toggle` (`linux-second-instance-toggle` + `toggleMainWindow`); added Wayland full-screen sharing and window capture fallbacks; fixed Mini Chat UI freeze upon reopening.
+  - Wayland global shortcuts, full-screen sharing & Mini Chat fixes (`561e9f3`, `0718db6`, `c4c126e`, `039f6ee`): enabled `GlobalShortcutsPortalPreferredTrigger` in `linux.cjs` for GNOME Wayland registration; skipped `bounds`-based full-screen shortcut suppression under Wayland sessions to prevent tiling WMs from swallowing shortcuts and avoid synchronous AT-SPI stalls; added `--toggle` (`linux-second-instance-toggle` + `toggleMainWindow`) and `--toggle-minichat` (`linux-second-instance-toggle` + `linux-minichat-toggle-on-launch`); added Wayland full-screen sharing and window capture fallbacks; fixed Mini Chat UI freeze upon reopening; and made Mini Chat wait for non-proactive cookie exchange while refreshing an idle initial-state Mini Chat pill after background auth sync (`linux-minichat-wait-cookie-exchange`).
   - Persisted and restored main window and Mini Chat bounds across move, resize, hide-to-tray, show, and multi-monitor work-area clamping (`8bf691e`).
   - Added `en`/`zh_CN`/`zh_TW`/`ja`/`ko` localized strings for Linux custom Tasks, command sandbox, full filesystem access, CDP browser tools, script execution, and Antigravity MCP settings, patched into `src/_locales/*/messages.json` (`20eace9`, `66e7419`).
   - Upstream `1.25.1` adaptation (`e4bcea6`): emitted `PIPE_CONNECTED` from `linux.cjs` `start()`; updated `linux-settings-tasks-ui` to coexist with `#backup-alert-setting-item` / `FAILED_DRIVE_ROOT` errors and sync the frontend cache on sandbox policy toggles; upstream Speak to Window migrated to `S3_GRPC` (bundling `@grpc/grpc-js`) and removed `context_collector` (`native.rs` retains `getForegroundAppInfo` for X11 full-screen shortcut suppression); upstream added 13 backup and folder-prompt keys to `src/_locales/*/messages.json` (currently English fallback in upstream `zh_CN`/`zh_TW`).
 - **Regression checks**:
   - Main window and Mini Chat accurately restore size and position within current display work areas after move/resize, hide-to-tray + restore, and full restart; reopening Mini Chat repeatedly does not freeze.
   - No leftover Windows pseudo window-control buttons in the top bar; top web controls, back bar, and sign-in view are unobstructed.
-  - Global shortcuts, screen/window sharing, and `gemini-desktop --toggle` work properly across Wayland desktops (KDE / GNOME / tiling WMs).
+  - Global shortcuts, screen/window sharing, and `gemini-desktop --toggle` / `--toggle-minichat` work properly across Wayland desktops (KDE / GNOME / tiling WMs).
   - Settings page layout does not clip or overlap in narrow windows (`linux-narrow-settings-layout`), and Tasks settings toggles (including the backup-failure alert toggle) render and stay in sync; switching between `en`, `zh_CN`, `zh_TW`, `ja`, and `ko` shows no missing keys or unintended English fallbacks for Linux custom settings.
 
 #### 3. XDG Directory Compliance & Unified Electron `userData`
@@ -137,13 +137,13 @@ The notes below summarize the Linux porting work and feature changes since `7595
 
 #### 4. Native Browser OAuth Sign-In (`argoLib`) & Connector Auth Integration
 
-- **Commits**: `7cb0da7`, `0186538`, `a7fc8f1`, `1dbed7a`, `4d8242e`, `e4bcea6`
+- **Commits**: `7cb0da7`, `0186538`, `a7fc8f1`, `1dbed7a`, `4d8242e`, `e4bcea6`, `039f6ee`
 - **Key changes**:
   - Added [`gemini-desktop-bin/linux-auth.cjs`](gemini-desktop-bin/linux-auth.cjs) to emulate upstream's `argoLib` native auth module, implementing system browser OAuth callbacks and `scopedCredentialExchange` (paired with `linux-native-addon-argolib` and `linux-enable-native-signin-*` patches).
   - When native sign-in is active, the connector automatically reuses the signed-in account's OAuth credentials (`linux-connector-auth-init`/`signout`/`pick-auto-auth`) and hides the redundant standalone Tasks authorization row in Settings (`1dbed7a`).
   - Preserved the manual Tasks authorization entry in fallback mode and automatic migration of folders connected prior to authorization (`7cb0da7`).
   - Implemented proactive OAuth token refresh before expiration and on-demand refresh upon unauthorized responses, along with synchronized sign-out cleanup (`0186538`).
-  - Separated background cookie refresh for signed-in sessions from interactive sign-in. Background refresh preserves the current Gemini page and leaves focus where it was, including when the main window is closed or hidden (`4d8242e`, `linux-silent-cookie-refresh-no-reload` and related patches).
+  - Separated background cookie refresh for signed-in sessions from interactive sign-in. Background refresh preserves the current Gemini page and leaves focus where it was, including when the main window is closed or hidden (`4d8242e`, `linux-silent-cookie-refresh-no-reload` and related patches); subsequently added `isProactiveCookieRefreshActive` tracking so Mini Chat waits for cookie exchange only during non-proactive auth and refreshes its idle pill after silent background cookie refresh (`039f6ee`, `linux-minichat-wait-cookie-exchange`).
   - Upstream `1.25.1` adaptation (`e4bcea6`): added `https://www.googleapis.com/auth/drive` scope to `linux-auth.cjs` and `linux.cjs`, and implemented missing-scope detection (`REQUIRED_UPSTREAM_SCOPES`) in `linux-auth.cjs` matching upstream so accounts upgraded from `1.24.6` without `drive` automatically transition to `SIGNIN_STATUS_NEEDS_BROWSER_OAUTH` on startup, account switch, or token refresh (skipped for custom `clientId` overrides). Upstream `gemini_native.node` also added internal C++ `ProxyResolverImpl` without adding JS-visible `argoLib` methods.
 - **Regression checks**:
   - Initial sign-in opens the system browser for OAuth, establishes the application session, and persists across restarts.
@@ -214,7 +214,7 @@ The notes below summarize the Linux porting work and feature changes since `7595
 <details>
 <summary>Expand full commit log (chronological)</summary>
 
-> Commit range: `75953f2..e4bcea6` (69 commits)
+> Commit range: `75953f2..039f6ee` (72 commits)
 
 | Commit | Date | Area | Summary |
 | --- | --- | --- | --- |
@@ -287,6 +287,9 @@ The notes below summarize the Linux porting work and feature changes since `7595
 | `f4f675d` | 2026-12-03 | Upstream Version Check | Check macOS upstream alongside Windows |
 | `672fa8c` | 2026-12-03 | Upstream Version Check | Include Windows Prod and Dev upstream channels |
 | `e4bcea6` | 2026-12-03 | 1.25.1 Upgrade | Upgrade to upstream `1.25.1` (Google Drive tools, 24h backups & alert control, drive-root rejection, `drive` scope re-auth, 82 patches & `SO_PEERCRED` PID check) |
+| `c39e322` | 2026-12-03 | Docs | Update READMEs for upstream `1.25.1` changes |
+| `c4c126e` | 2026-12-03 | Desktop Window / Mini Chat | Support toggling Mini Chat from the command line via `--toggle-minichat` |
+| `039f6ee` | 2026-12-03 | Mini Chat / Auth | Wait for cookie exchange on non-proactive auth and refresh the idle Mini Chat pill after auth sync |
 
 </details>
 
