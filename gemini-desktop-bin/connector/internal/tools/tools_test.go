@@ -590,3 +590,106 @@ func TestBackupAlertOwnerInfoAndDriveRoot(t *testing.T) {
 		t.Fatalf("expected BackupInfo false after ClearAccount dropped .owner")
 	}
 }
+
+func TestFileBackupsMasterToggle(t *testing.T) {
+	stateDir := t.TempDir()
+	workDir := t.TempDir()
+
+	policyStore, err := NewSandboxPolicyStore(filepath.Join(stateDir, "sandbox.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if policyStore.FileBackupsEnabled() {
+		t.Fatalf("expected FileBackups disabled by default")
+	}
+
+	store, err := NewFolderStore(stateDir, nil, nil, func() bool { return true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.SetPolicy(policyStore)
+	store.SetActiveAccount("acct-1", "User")
+	if _, _, err := store.AttachFolder("chat-1", workDir); err != nil {
+		t.Fatal(err)
+	}
+
+	statfsCalled := false
+	var outcomes []string
+	bm := &BackupManager{
+		Folders:  store,
+		Policy:   policyStore,
+		MaxBytes: 4, // smaller than target file
+		StatfsFn: func(string) (uint64, error) {
+			statfsCalled = true
+			return 0, nil // zero free space
+		},
+		OnOutcome: func(tool, outcome string, _ int64) {
+			outcomes = append(outcomes, tool+":"+outcome)
+		},
+	}
+	disp := NewDispatcher(Config{Folders: store, Backup: bm})
+	ec := ExecContext{ChatID: "chat-1", AccountKey: "acct-1"}
+
+	target := filepath.Join(workDir, "large.txt")
+	if err := os.WriteFile(target, []byte("0123456789abcdef"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// With FileBackups=false, SaveOriginal returns nil immediately: no backups dir created,
+	// no MaxBytes / Statfs checks, no error, and no BACKUP_OUTCOME emitted.
+	res := disp.Dispatch(context.Background(), ec, "write_to_file", map[string]any{
+		"target_file": target,
+		"content":     "overwritten-without-backup",
+		"overwrite":   true,
+	})
+	if res.Data["error"] != nil {
+		t.Fatalf("expected write_to_file to succeed when FileBackups=false, got %#v", res.Data)
+	}
+	if statfsCalled {
+		t.Fatalf("expected StatfsFn not to be called when FileBackups=false")
+	}
+	if len(outcomes) != 0 {
+		t.Fatalf("expected no OnOutcome emissions when FileBackups=false, got %v", outcomes)
+	}
+	backupsDir := filepath.Join(store.TasksBaseDir(), "acct-1", "chat-1", "backups")
+	if _, err := os.Stat(backupsDir); !os.IsNotExist(err) {
+		t.Fatalf("expected backups dir not to exist when FileBackups=false, stat err=%v", err)
+	}
+	if has, hrs, bdir := store.BackupInfo("chat-1"); has || hrs != 0 || bdir != "" {
+		t.Fatalf("expected BackupInfo=(false, 0, \"\") when FileBackups=false, got (%v, %d, %q)", has, hrs, bdir)
+	}
+
+	// Enable FileBackups: backup runs normally and creates backups/ + .orig + .owner.
+	tr := true
+	if _, err := policyStore.UpdateFileBackups(&tr); err != nil {
+		t.Fatal(err)
+	}
+	bm.MaxBytes = 1024
+	bm.StatfsFn = func(string) (uint64, error) { return 10 << 30, nil }
+
+	res2 := disp.Dispatch(context.Background(), ec, "write_to_file", map[string]any{
+		"target_file": target,
+		"content":     "overwritten-with-backup",
+		"overwrite":   true,
+	})
+	if res2.Data["error"] != nil {
+		t.Fatalf("expected write_to_file to succeed when FileBackups=true, got %#v", res2.Data)
+	}
+	if len(outcomes) != 1 || outcomes[0] != "write_to_file:saved" {
+		t.Fatalf("expected write_to_file:saved outcome when FileBackups=true, got %v", outcomes)
+	}
+	has, hrs, bdir := store.BackupInfo("chat-1")
+	if !has || hrs != DefaultBackupRetentionHours || bdir == "" {
+		t.Fatalf("expected BackupInfo present when FileBackups=true, got (%v, %d, %q)", has, hrs, bdir)
+	}
+
+	// Disable FileBackups again while backup files still exist on disk:
+	// BackupInfo must report (false, 0, "").
+	f := false
+	if _, err := policyStore.UpdateFileBackups(&f); err != nil {
+		t.Fatal(err)
+	}
+	if hasOff, hrsOff, bdirOff := store.BackupInfo("chat-1"); hasOff || hrsOff != 0 || bdirOff != "" {
+		t.Fatalf("expected BackupInfo=(false, 0, \"\") when FileBackups=false even with files on disk, got (%v, %d, %q)", hasOff, hrsOff, bdirOff)
+	}
+}

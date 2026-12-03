@@ -11,16 +11,19 @@ import (
 )
 
 // SandboxPolicy controls Linux command isolation, file tool path restrictions,
-// opt-in built-in CDP browser automation tools, and Antigravity MCP config sharing.
+// opt-in built-in CDP browser automation tools, Antigravity MCP config sharing,
+// and opt-in pre-edit file backups.
 type SandboxPolicy struct {
 	CommandSandbox     bool `json:"commandSandbox"`
 	RestrictFileTools  bool `json:"restrictFileTools"`
 	BrowserTools       bool `json:"browserTools"`
 	BrowserScriptTools bool `json:"browserScriptTools"`
 	UseAntigravityMcp  bool `json:"useAntigravityMcp"`
+	FileBackups        bool `json:"fileBackups"`
 }
 
-// DefaultSandboxPolicy returns the default policy matching upstream Windows 1.24.6 behavior.
+// DefaultSandboxPolicy returns the default policy matching upstream Windows 1.24.6 behavior
+// (with pre-edit file backups opt-in / off by default on Linux).
 func DefaultSandboxPolicy() SandboxPolicy {
 	return SandboxPolicy{
 		CommandSandbox:     true,
@@ -28,6 +31,7 @@ func DefaultSandboxPolicy() SandboxPolicy {
 		BrowserTools:       false,
 		BrowserScriptTools: false,
 		UseAntigravityMcp:  true,
+		FileBackups:        false,
 	}
 }
 
@@ -138,6 +142,7 @@ func (s *SandboxPolicyStore) applyFileBytesLocked(raw []byte, info os.FileInfo) 
 		BrowserTools       *bool `json:"browserTools"`
 		BrowserScriptTools *bool `json:"browserScriptTools"`
 		UseAntigravityMcp  *bool `json:"useAntigravityMcp"`
+		FileBackups        *bool `json:"fileBackups"`
 	}
 	if err := json.Unmarshal(raw, &loaded); err != nil {
 		// Preserve defaults/current policy if config is corrupt rather than blocking connector startup.
@@ -161,13 +166,17 @@ func (s *SandboxPolicyStore) applyFileBytesLocked(raw []byte, info os.FileInfo) 
 	if loaded.UseAntigravityMcp != nil {
 		next.UseAntigravityMcp = *loaded.UseAntigravityMcp
 	}
+	if loaded.FileBackups != nil {
+		next.FileBackups = *loaded.FileBackups
+	}
 	s.policy = next
 	s.lastExists = true
 	s.lastInfo = info
 }
 
 // Policy returns the effective SandboxPolicy including GEMINI_DISABLE_SANDBOX,
-// GEMINI_UNRESTRICTED_FILES, GEMINI_ENABLE_BROWSER_TOOLS, and GEMINI_ENABLE_BROWSER_SCRIPT_TOOLS overrides.
+// GEMINI_UNRESTRICTED_FILES, GEMINI_ENABLE_BROWSER_TOOLS, GEMINI_ENABLE_BROWSER_SCRIPT_TOOLS,
+// and GEMINI_ENABLE_FILE_BACKUPS overrides.
 func (s *SandboxPolicyStore) Policy() SandboxPolicy {
 	s.mu.Lock()
 	s.reloadIfChangedLocked()
@@ -188,6 +197,9 @@ func applyPolicyEnvOverrides(p SandboxPolicy) SandboxPolicy {
 	}
 	if isTruthyEnv("GEMINI_ENABLE_BROWSER_SCRIPT_TOOLS") {
 		p.BrowserScriptTools = true
+	}
+	if isTruthyEnv("GEMINI_ENABLE_FILE_BACKUPS") {
+		p.FileBackups = true
 	}
 	return p
 }
@@ -217,6 +229,30 @@ func (s *SandboxPolicyStore) BrowserScriptToolsEnabled() bool {
 // UseAntigravityMcp reports whether Antigravity's MCP config path should be used.
 func (s *SandboxPolicyStore) UseAntigravityMcp() bool {
 	return s.Policy().UseAntigravityMcp
+}
+
+// FileBackupsEnabled reports whether pre-edit file backups are enabled.
+func (s *SandboxPolicyStore) FileBackupsEnabled() bool {
+	return s.Policy().FileBackups
+}
+
+// UpdateFileBackups updates FileBackups, persists sandbox.json atomically, and returns
+// the resulting effective policy.
+func (s *SandboxPolicyStore) UpdateFileBackups(fileBackups *bool) (SandboxPolicy, error) {
+	if fileBackups == nil {
+		return s.Policy(), nil
+	}
+	s.mu.Lock()
+	s.reloadIfChangedLocked()
+	next := s.policy
+	next.FileBackups = *fileBackups
+	if err := s.saveLocked(next); err != nil {
+		s.mu.Unlock()
+		return SandboxPolicy{}, err
+	}
+	s.policy = next
+	s.mu.Unlock()
+	return applyPolicyEnvOverrides(next), nil
 }
 
 // UpdateMcp updates UseAntigravityMcp, persists sandbox.json atomically, and returns

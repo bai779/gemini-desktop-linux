@@ -51,6 +51,7 @@ func (e *BackupError) Unwrap() error { return e.Cause }
 // BackupManager saves original copies of files before editing.
 type BackupManager struct {
 	Folders      *FolderStore
+	Policy       *SandboxPolicyStore
 	OnOutcome    func(tool, outcome string, size int64)
 	MaxBytes     int64
 	MinFreeBytes uint64
@@ -76,6 +77,9 @@ func (b *BackupManager) logger() *log.Logger {
 // SaveOriginal backs up targetPath once per chat before any edit tool mutates it.
 func (b *BackupManager) SaveOriginal(toolName, acct, chat, targetPath string, ignoreFailure bool) error {
 	if b == nil || b.Folders == nil {
+		return nil
+	}
+	if b.Policy != nil && !b.Policy.FileBackupsEnabled() {
 		return nil
 	}
 	if strings.TrimSpace(acct) == "" {

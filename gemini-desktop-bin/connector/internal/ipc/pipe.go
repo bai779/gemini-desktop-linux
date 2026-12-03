@@ -42,6 +42,7 @@ type Message struct {
 	BrowserTools         *bool    `json:"browser_tools,omitempty"`
 	BrowserScriptTools   *bool    `json:"browser_script_tools,omitempty"`
 	UseAntigravityMcp    *bool    `json:"use_antigravity_mcp,omitempty"`
+	FileBackups          *bool    `json:"file_backups,omitempty"`
 }
 
 // FolderEntry represents a mounted folder item in REPLY.
@@ -72,6 +73,7 @@ type Reply struct {
 	BrowserTools         *bool         `json:"browser_tools,omitempty"`
 	BrowserScriptTools   *bool         `json:"browser_script_tools,omitempty"`
 	UseAntigravityMcp    *bool         `json:"use_antigravity_mcp,omitempty"`
+	FileBackups          *bool         `json:"file_backups,omitempty"`
 }
 
 // Event represents FOLDERS_CHANGED or TOKEN_REQUEST push events.
@@ -118,6 +120,8 @@ type Hooks struct {
 	OnSetBrowserPolicy func(browserTools, browserScriptTools *bool) (browserOn bool, scriptsOn bool, err error)
 	McpPolicy          func() bool
 	OnSetMcpPolicy     func(useAntigravityMcp *bool) (useAntigravity bool, err error)
+	BackupPolicy       func() bool
+	OnSetBackupPolicy  func(fileBackups *bool) (fileBackupsOn bool, err error)
 	Logger             *log.Logger
 }
 
@@ -480,7 +484,7 @@ func (s *Server) handleMessage(msg *Message) bool {
 	case "LIST_FOLDERS", "MOUNT_FOLDER", "ATTACH_FOLDER", "DETACH_FOLDER", "UNMOUNT_FOLDER", "SET_ALLOW_FOLDER_SEARCH", "SET_ALERT_ON_BACKUP_FAILURE", "GET_BACKUP_INFO":
 		s.handleFolderRequest(cmd, msg)
 	case "SET_SANDBOX_POLICY":
-		if s.hooks.OnSetSandboxPolicy == nil && s.hooks.OnSetBrowserPolicy == nil && s.hooks.OnSetMcpPolicy == nil {
+		if s.hooks.OnSetSandboxPolicy == nil && s.hooks.OnSetBrowserPolicy == nil && s.hooks.OnSetMcpPolicy == nil && s.hooks.OnSetBackupPolicy == nil {
 			s.sendReply(Reply{ID: msg.ID, OK: false, Error: "sandbox policy updates are not available"})
 			return false
 		}
@@ -512,8 +516,16 @@ func (s *Server) handleMessage(msg *Message) bool {
 			}
 			rep.UseAntigravityMcp = &useAntigravity
 		}
-		s.log.Printf("[connector] Session pipe: SET_SANDBOX_POLICY -> cmd=%v files=%v browser=%v scripts=%v use_antigravity_mcp=%v",
-			derefBool(rep.CommandSandbox), derefBool(rep.RestrictFileTools), derefBool(rep.BrowserTools), derefBool(rep.BrowserScriptTools), derefBool(rep.UseAntigravityMcp))
+		if s.hooks.OnSetBackupPolicy != nil {
+			fileBackupsOn, err := s.hooks.OnSetBackupPolicy(msg.FileBackups)
+			if err != nil {
+				s.sendReply(Reply{ID: msg.ID, OK: false, Error: err.Error()})
+				return false
+			}
+			rep.FileBackups = &fileBackupsOn
+		}
+		s.log.Printf("[connector] Session pipe: SET_SANDBOX_POLICY -> cmd=%v files=%v browser=%v scripts=%v use_antigravity_mcp=%v file_backups=%v",
+			derefBool(rep.CommandSandbox), derefBool(rep.RestrictFileTools), derefBool(rep.BrowserTools), derefBool(rep.BrowserScriptTools), derefBool(rep.UseAntigravityMcp), derefBool(rep.FileBackups))
 		s.sendReply(rep)
 	default:
 		s.log.Printf("[connector] Session pipe: ignoring unknown cmd %q.", msg.Cmd)
@@ -561,6 +573,10 @@ func (s *Server) handleFolderRequest(cmd string, msg *Message) {
 		if s.hooks.McpPolicy != nil {
 			uam := s.hooks.McpPolicy()
 			rep.UseAntigravityMcp = &uam
+		}
+		if s.hooks.BackupPolicy != nil {
+			fb := s.hooks.BackupPolicy()
+			rep.FileBackups = &fb
 		}
 		s.sendReply(rep)
 	case "MOUNT_FOLDER":

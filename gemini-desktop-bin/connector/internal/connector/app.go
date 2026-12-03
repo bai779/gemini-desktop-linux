@@ -155,6 +155,7 @@ func NewApp(opts Options) (*App, error) {
 
 	backupMgr := &tools.BackupManager{
 		Folders: folders,
+		Policy:  policyStore,
 		Logger:  logger,
 		OnOutcome: func(tool, outcome string, size int64) {
 			if ipcSrv != nil {
@@ -361,6 +362,19 @@ func NewApp(opts Options) (*App, error) {
 					app.mcp.SetConfigPath(resolveMcpConfigPath(opts, stateDir, next.UseAntigravityMcp))
 				}
 				return next.UseAntigravityMcp, nil
+			},
+			BackupPolicy: func() bool {
+				return app.sandboxPolicy.FileBackupsEnabled()
+			},
+			OnSetBackupPolicy: func(fileBackups *bool) (bool, error) {
+				next, err := app.sandboxPolicy.UpdateFileBackups(fileBackups)
+				if err != nil {
+					return false, err
+				}
+				app.policyMu.Lock()
+				app.lastPolicy.FileBackups = next.FileBackups
+				app.policyMu.Unlock()
+				return next.FileBackups, nil
 			},
 			Logger:       logger,
 			OnHello: func(deviceID string) {

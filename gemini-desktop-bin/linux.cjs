@@ -794,6 +794,8 @@ const LINUX_SETTINGS_MESSAGES = {
     linux_tasks_antigravity_mcp_label: 'Use Antigravity MCP configuration',
     linux_tasks_antigravity_mcp_desc_on: 'Currently using Antigravity config: ~/.gemini/config/mcp_config.json. Turn off to use ~/.config/gemini-desktop/mcp_config.json.',
     linux_tasks_antigravity_mcp_desc_off: 'Currently using default config: ~/.config/gemini-desktop/mcp_config.json. Turn on to use Antigravity (~/.gemini/config/mcp_config.json).',
+    linux_tasks_file_backups_label: 'Back up files before editing',
+    linux_tasks_file_backups_desc: 'Save a copy of existing files before Gemini file tools overwrite or edit them (kept for 24 hours). Off by default.',
     linux_tasks_connector_starting: 'Local connector is starting or unavailable.',
     linux_oauth_connected_title: 'Gemini Tasks Connected',
     linux_oauth_connected_detail: 'Authorization succeeded. You can close this browser tab and return to Gemini.',
@@ -822,6 +824,8 @@ const LINUX_SETTINGS_MESSAGES = {
     linux_tasks_antigravity_mcp_label: '接入 Antigravity MCP 配置',
     linux_tasks_antigravity_mcp_desc_on: '当前使用 Antigravity 配置：~/.gemini/config/mcp_config.json。关闭后将改用 ~/.config/gemini-desktop/mcp_config.json。',
     linux_tasks_antigravity_mcp_desc_off: '当前使用默认配置：~/.config/gemini-desktop/mcp_config.json。开启后将接入 ~/.gemini/config/mcp_config.json。',
+    linux_tasks_file_backups_label: '文件修改前备份',
+    linux_tasks_file_backups_desc: '在 Gemini 文件工具覆盖或编辑现有文件前保存副本（保留 24 小时）。默认关闭。',
     linux_tasks_connector_starting: '本地连接器正在启动或暂不可用。',
     linux_oauth_connected_title: 'Gemini 任务已连接',
     linux_oauth_connected_detail: '授权成功，你可以关闭此浏览器标签页并返回 Gemini。',
@@ -850,6 +854,8 @@ const LINUX_SETTINGS_MESSAGES = {
     linux_tasks_antigravity_mcp_label: '接入 Antigravity MCP 設定',
     linux_tasks_antigravity_mcp_desc_on: '目前使用 Antigravity 設定：~/.gemini/config/mcp_config.json。關閉後將改用 ~/.config/gemini-desktop/mcp_config.json。',
     linux_tasks_antigravity_mcp_desc_off: '目前使用預設設定：~/.config/gemini-desktop/mcp_config.json。開啟後將接入 ~/.gemini/config/mcp_config.json。',
+    linux_tasks_file_backups_label: '修改檔案前備份',
+    linux_tasks_file_backups_desc: '在 Gemini 檔案工具覆寫或編輯現有檔案前儲存副本（保留 24 小時）。預設關閉。',
     linux_tasks_connector_starting: '本機連接器正在啟動或暫時無法使用。',
     linux_oauth_connected_title: 'Gemini 任務已連線',
     linux_oauth_connected_detail: '授權成功，你可以關閉此瀏覽器分頁並返回 Gemini。',
@@ -878,6 +884,8 @@ const LINUX_SETTINGS_MESSAGES = {
     linux_tasks_antigravity_mcp_label: 'Antigravity MCP 設定を使用',
     linux_tasks_antigravity_mcp_desc_on: '現在 Antigravity 設定を使用中: ~/.gemini/config/mcp_config.json。オフにすると ~/.config/gemini-desktop/mcp_config.json を使用します。',
     linux_tasks_antigravity_mcp_desc_off: '現在デフォルト設定を使用中: ~/.config/gemini-desktop/mcp_config.json。オンにすると ~/.gemini/config/mcp_config.json を使用します。',
+    linux_tasks_file_backups_label: '編集前にファイルをバックアップ',
+    linux_tasks_file_backups_desc: 'Gemini のファイルツールが既存ファイルを上書きまたは編集する前にコピーを保存します（24 時間保持）。デフォルトではオフです。',
     linux_tasks_connector_starting: 'ローカル コネクタを起動中または利用できません。',
     linux_oauth_connected_title: 'Gemini タスクに接続しました',
     linux_oauth_connected_detail: '認証が完了しました。このタブを閉じて Gemini に戻ることができます。',
@@ -906,6 +914,8 @@ const LINUX_SETTINGS_MESSAGES = {
     linux_tasks_antigravity_mcp_label: 'Antigravity MCP 설정 사용',
     linux_tasks_antigravity_mcp_desc_on: '현재 Antigravity 설정 사용 중: ~/.gemini/config/mcp_config.json. 끄면 ~/.config/gemini-desktop/mcp_config.json을 사용합니다.',
     linux_tasks_antigravity_mcp_desc_off: '현재 기본 설정 사용 중: ~/.config/gemini-desktop/mcp_config.json. 켜면 ~/.gemini/config/mcp_config.json을 사용합니다.',
+    linux_tasks_file_backups_label: '편집 전 파일 백업',
+    linux_tasks_file_backups_desc: 'Gemini 파일 도구가 기존 파일을 덮어쓰거나 편집하기 전에 복사본을 저장합니다(24시간 보관). 기본값은 꺼짐입니다.',
     linux_tasks_connector_starting: '로컬 커넥터를 시작 중이거나 사용할 수 없습니다.',
     linux_oauth_connected_title: 'Gemini 작업이 연결됨',
     linux_oauth_connected_detail: '인증이 완료되었습니다. 이 브라우저 탭을 닫고 Gemini로 돌아가세요.',
@@ -962,6 +972,8 @@ function settingsMessages() {
     linux_tasks_antigravity_mcp_label: dict.linux_tasks_antigravity_mcp_label,
     linux_tasks_antigravity_mcp_desc_on: dict.linux_tasks_antigravity_mcp_desc_on,
     linux_tasks_antigravity_mcp_desc_off: dict.linux_tasks_antigravity_mcp_desc_off,
+    linux_tasks_file_backups_label: dict.linux_tasks_file_backups_label,
+    linux_tasks_file_backups_desc: dict.linux_tasks_file_backups_desc,
     linux_tasks_connector_starting: dict.linux_tasks_connector_starting,
   };
 }
@@ -1157,6 +1169,7 @@ function loadRawSandboxPolicy() {
     browserTools: false,
     browserScriptTools: false,
     useAntigravityMcp: true,
+    fileBackups: false,
   };
   try {
     const raw = fs.readFileSync(sandboxConfigFile(), 'utf8');
@@ -1167,6 +1180,7 @@ function loadRawSandboxPolicy() {
       if (typeof parsed.browserTools === 'boolean') policy.browserTools = parsed.browserTools;
       if (typeof parsed.browserScriptTools === 'boolean') policy.browserScriptTools = parsed.browserScriptTools;
       if (typeof parsed.useAntigravityMcp === 'boolean') policy.useAntigravityMcp = parsed.useAntigravityMcp;
+      if (typeof parsed.fileBackups === 'boolean') policy.fileBackups = parsed.fileBackups;
     }
   } catch {}
   return policy;
@@ -1178,6 +1192,7 @@ function getSandboxPolicy() {
   if (isTruthyEnv('GEMINI_UNRESTRICTED_FILES')) policy.restrictFileTools = false;
   if (isTruthyEnv('GEMINI_ENABLE_BROWSER_TOOLS')) policy.browserTools = true;
   if (isTruthyEnv('GEMINI_ENABLE_BROWSER_SCRIPT_TOOLS')) policy.browserScriptTools = true;
+  if (isTruthyEnv('GEMINI_ENABLE_FILE_BACKUPS')) policy.fileBackups = true;
   return policy;
 }
 
@@ -1189,6 +1204,7 @@ async function setSandboxPolicy(patch) {
     if (typeof patch.browserTools === 'boolean') next.browserTools = patch.browserTools;
     if (typeof patch.browserScriptTools === 'boolean') next.browserScriptTools = patch.browserScriptTools;
     if (typeof patch.useAntigravityMcp === 'boolean') next.useAntigravityMcp = patch.useAntigravityMcp;
+    if (typeof patch.fileBackups === 'boolean') next.fileBackups = patch.fileBackups;
   }
   const filename = sandboxConfigFile();
   try {
@@ -1223,6 +1239,7 @@ function connectorAuthFields() {
     browserTools: sandbox.browserTools,
     browserScriptTools: sandbox.browserScriptTools,
     useAntigravityMcp: sandbox.useAntigravityMcp,
+    fileBackups: sandbox.fileBackups,
   };
 }
 

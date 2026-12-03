@@ -366,6 +366,7 @@ func TestServerSandboxPolicyIPC(t *testing.T) {
 	browserTools := false
 	browserScripts := false
 	useAntigravityMcp := true
+	fileBackups := false
 
 	srv, err := Listen(sock, Hooks{
 		Folders:      newFakeFolders(),
@@ -403,6 +404,15 @@ func TestServerSandboxPolicyIPC(t *testing.T) {
 			}
 			return useAntigravityMcp, nil
 		},
+		BackupPolicy: func() bool {
+			return fileBackups
+		},
+		OnSetBackupPolicy: func(fb *bool) (bool, error) {
+			if fb != nil {
+				fileBackups = *fb
+			}
+			return fileBackups, nil
+		},
 	})
 	if err != nil {
 		t.Fatalf("Listen: %v", err)
@@ -438,13 +448,18 @@ func TestServerSandboxPolicyIPC(t *testing.T) {
 	}
 
 	repList := sendAndRecv(map[string]any{"id": "1", "cmd": "LIST_FOLDERS", "chat": ""})
-	if !repList.OK || repList.CommandSandbox == nil || !*repList.CommandSandbox || repList.RestrictFileTools == nil || !*repList.RestrictFileTools || repList.BrowserTools == nil || *repList.BrowserTools || repList.BrowserScriptTools == nil || *repList.BrowserScriptTools || repList.UseAntigravityMcp == nil || !*repList.UseAntigravityMcp {
+	if !repList.OK || repList.CommandSandbox == nil || !*repList.CommandSandbox || repList.RestrictFileTools == nil || !*repList.RestrictFileTools || repList.BrowserTools == nil || *repList.BrowserTools || repList.BrowserScriptTools == nil || *repList.BrowserScriptTools || repList.UseAntigravityMcp == nil || !*repList.UseAntigravityMcp || repList.FileBackups == nil || *repList.FileBackups {
 		t.Fatalf("unexpected LIST_FOLDERS sandbox policy: %#v", repList)
 	}
 
-	repSet := sendAndRecv(map[string]any{"id": "2", "cmd": "SET_SANDBOX_POLICY", "command_sandbox": false, "restrict_file_tools": false, "browser_tools": true, "browser_script_tools": true, "use_antigravity_mcp": false})
-	if !repSet.OK || repSet.CommandSandbox == nil || *repSet.CommandSandbox || repSet.RestrictFileTools == nil || *repSet.RestrictFileTools || repSet.BrowserTools == nil || !*repSet.BrowserTools || repSet.BrowserScriptTools == nil || !*repSet.BrowserScriptTools || repSet.UseAntigravityMcp == nil || *repSet.UseAntigravityMcp {
+	repSet := sendAndRecv(map[string]any{"id": "2", "cmd": "SET_SANDBOX_POLICY", "command_sandbox": false, "restrict_file_tools": false, "browser_tools": true, "browser_script_tools": true, "use_antigravity_mcp": false, "file_backups": true})
+	if !repSet.OK || repSet.CommandSandbox == nil || *repSet.CommandSandbox || repSet.RestrictFileTools == nil || *repSet.RestrictFileTools || repSet.BrowserTools == nil || !*repSet.BrowserTools || repSet.BrowserScriptTools == nil || !*repSet.BrowserScriptTools || repSet.UseAntigravityMcp == nil || *repSet.UseAntigravityMcp || repSet.FileBackups == nil || !*repSet.FileBackups {
 		t.Fatalf("unexpected SET_SANDBOX_POLICY reply: %#v", repSet)
+	}
+
+	repListAfter := sendAndRecv(map[string]any{"id": "2b", "cmd": "LIST_FOLDERS", "chat": ""})
+	if !repListAfter.OK || repListAfter.FileBackups == nil || !*repListAfter.FileBackups {
+		t.Fatalf("unexpected LIST_FOLDERS after SET_SANDBOX_POLICY: %#v", repListAfter)
 	}
 
 	_ = sendAndRecv(map[string]any{"id": "3", "cmd": "BYE"})

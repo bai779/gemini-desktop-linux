@@ -36,7 +36,7 @@ yay -S gemini-desktop-linux-git   # 开发版（跟踪最新 main 分支）
 
 当前已支持通过系统浏览器完成原生 OAuth 登录（包含 `drive` 作用域），连接器会自动复用该账号凭证；从 `1.24.6` 升级的已有账号会提示重新授权一次以补齐 Google Drive 权限。仅在未启用原生登录回退模式时，才需进入 **设置 → Tasks → 授权 Tasks** 在浏览器里完成单独授权，随后连接要交给任务访问的文件夹。连接器可自动刷新授权令牌，连接目录、搜索设置与备份失败告警设置按账号保存。
 
-- **文件与命令**支持目录浏览、查找、读写、内容替换、运行命令及查看命令状态；`view_file` / `read_file` 支持图片、PDF、Office 文档和音视频多模态附件（自动上传 Scotty 并在图片超限时自动降采样），`write_to_file` 支持通过 `DownloadUri` 下载聊天附件落盘。受支持的文件编辑会在写入前备份原文件，任务备份在最近一次备份后保留 24 小时，可在对话中打开对应备份目录，并可在设置中控制**备份失败时提醒**；连接文件夹时会拒绝根目录 `/` 并在选择用户主目录或其上层目录时弹出确认。设置中可分别控制命令沙箱和文件访问范围，默认限制文件工具访问已连接目录。
+- **文件与命令**支持目录浏览、查找、读写、内容替换、运行命令及查看命令状态；`view_file` / `read_file` 支持图片、PDF、Office 文档和音视频多模态附件（自动上传 Scotty 并在图片超限时自动降采样），`write_to_file` 支持通过 `DownloadUri` 下载聊天附件落盘。受支持的文件编辑会在写入前备份原文件（默认关闭，可在 **设置 → Tasks** 中开启**文件修改前备份**），任务备份在最近一次备份后保留 24 小时，可在对话中打开对应备份目录，并可在设置中控制**备份失败时提醒**；连接文件夹时会拒绝根目录 `/` 并在选择用户主目录或其上层目录时弹出确认。设置中可分别控制命令沙箱和文件访问范围，默认限制文件工具访问已连接目录。
 - **Google Drive** 支持 `download_from_drive`、`export_from_drive`（支持 `csv`/`docx`/`html`/`pdf`/`pptx`/`txt`/`xlsx` 导出）和 `upload_to_drive`（支持 28 种上传 MIME 类型与 12 种 Workspace 转换格式，单次传输上限 100 MiB，上传至共享文件夹或共享云端硬盘前需用户确认）。
 - **Python** 使用 PATH 中的 `python3` 执行 `run_python`，沿用本地命令的沙箱设置。
 - **本地 MCP** 基于官方 MCP Go SDK（`v1.9.0`），通过 stdio、Streamable HTTP 或 Legacy SSE 启动或连接已配置的服务，在 Tasks 中发现和调用它们的工具，并将工具返回的图片、音频和资源作为多模态附件传给模型。在 `${XDG_CONFIG_HOME:-~/.config}/gemini-desktop/mcp_config.json` 中配置 `mcpServers`（也可在 **设置 → Tasks** 中开启接入 Antigravity `~/.gemini/config/mcp_config.json`）。每个服务填写 `command`（或远程 `url`/`serverUrl`，可选 `type: "sse"`），可选填写 `args`、`env`、`cwd`、`headers` 等。

@@ -15,14 +15,17 @@ func TestSandboxPolicyDefaultsUpdateAndEnvOverrides(t *testing.T) {
 		t.Fatalf("NewSandboxPolicyStore: %v", err)
 	}
 	p := store.Policy()
-	if !p.CommandSandbox || !p.RestrictFileTools || p.BrowserTools || p.BrowserScriptTools || !p.UseAntigravityMcp {
-		t.Fatalf("expected defaults true/true/false/false/true, got %+v", p)
+	if !p.CommandSandbox || !p.RestrictFileTools || p.BrowserTools || p.BrowserScriptTools || !p.UseAntigravityMcp || p.FileBackups {
+		t.Fatalf("expected defaults true/true/false/false/true/false, got %+v", p)
 	}
 	if store.BrowserToolsEnabled() || store.BrowserScriptToolsEnabled() {
 		t.Fatalf("expected browser tools and scripts disabled by default")
 	}
 	if !store.UseAntigravityMcp() {
 		t.Fatalf("expected UseAntigravityMcp default true")
+	}
+	if store.FileBackupsEnabled() {
+		t.Fatalf("expected FileBackupsEnabled default false")
 	}
 
 	f := false
@@ -90,6 +93,27 @@ func TestSandboxPolicyDefaultsUpdateAndEnvOverrides(t *testing.T) {
 	if !reloaded2.UseAntigravityMcp() {
 		t.Fatalf("expected UseAntigravityMcp=true after UpdateMcp(true)")
 	}
+
+	if _, err := reloaded2.UpdateFileBackups(&tr); err != nil {
+		t.Fatalf("UpdateFileBackups(true): %v", err)
+	}
+	reloaded3, err := NewSandboxPolicyStore(cfgPath)
+	if err != nil {
+		t.Fatalf("reload3 SandboxPolicyStore: %v", err)
+	}
+	if !reloaded3.FileBackupsEnabled() {
+		t.Fatalf("expected persisted FileBackups=true across reload")
+	}
+	if _, err := reloaded3.UpdateFileBackups(&f); err != nil {
+		t.Fatalf("UpdateFileBackups(false): %v", err)
+	}
+	if reloaded3.FileBackupsEnabled() {
+		t.Fatalf("expected FileBackups=false after UpdateFileBackups(false)")
+	}
+	t.Setenv("GEMINI_ENABLE_FILE_BACKUPS", "true")
+	if !reloaded3.FileBackupsEnabled() {
+		t.Fatalf("expected GEMINI_ENABLE_FILE_BACKUPS env override to enable FileBackups")
+	}
 }
 
 func TestSandboxPolicyLegacyConfigKeepsAntigravityMcpDefault(t *testing.T) {
@@ -102,8 +126,8 @@ func TestSandboxPolicyLegacyConfigKeepsAntigravityMcpDefault(t *testing.T) {
 		t.Fatalf("NewSandboxPolicyStore: %v", err)
 	}
 	p := store.Policy()
-	if p.CommandSandbox || p.RestrictFileTools || !p.UseAntigravityMcp {
-		t.Fatalf("expected false/false/true for legacy config, got %+v", p)
+	if p.CommandSandbox || p.RestrictFileTools || !p.UseAntigravityMcp || p.FileBackups {
+		t.Fatalf("expected false/false/true/false for legacy config, got %+v", p)
 	}
 }
 
@@ -295,15 +319,15 @@ func TestSandboxPolicyHotReloadAndNoOverwrite(t *testing.T) {
 		t.Fatalf("expected hot-reload after same-size atomic replace, got %+v", p)
 	}
 
-	// External write sets browserTools=true, then connector performs a partial Update(commandSandbox=false).
-	// Partial Update must NOT overwrite external browserTools=true with stale memory.
-	writeAtomic(`{"commandSandbox":true,"restrictFileTools":true,"browserTools":true,"browserScriptTools":true,"useAntigravityMcp":false}`)
+	// External write sets browserTools=true and fileBackups=true, then connector performs a partial Update(commandSandbox=false).
+	// Partial Update must NOT overwrite external browserTools=true or fileBackups=true with stale memory.
+	writeAtomic(`{"commandSandbox":true,"restrictFileTools":true,"browserTools":true,"browserScriptTools":true,"useAntigravityMcp":false,"fileBackups":true}`)
 	f := false
 	updated, err := store.Update(&f, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if updated.CommandSandbox || !updated.BrowserTools || !updated.BrowserScriptTools || updated.UseAntigravityMcp {
+	if updated.CommandSandbox || !updated.BrowserTools || !updated.BrowserScriptTools || updated.UseAntigravityMcp || !updated.FileBackups {
 		t.Fatalf("partial Update overwrote external fields: %+v", updated)
 	}
 

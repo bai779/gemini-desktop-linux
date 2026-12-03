@@ -1787,6 +1787,7 @@ function connectorAuthFields() {
         browserTools: false,
         browserScriptTools: false,
         useAntigravityMcp: true,
+        fileBackups: false,
       };
   const tasksAuthorized = Boolean(
     bridgeHooks?.isAuthenticated?.() ||

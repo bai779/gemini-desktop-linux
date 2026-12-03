@@ -260,6 +260,12 @@ func (s *FolderStore) SetAlertOnBackupFailure(accountKey string, alert bool) (st
 
 // BackupInfo reports backup availability, retention hours (24h), and verified backup directory for chat.
 func (s *FolderStore) BackupInfo(chat string) (bool, int, string) {
+	s.mu.Lock()
+	p := s.policy
+	s.mu.Unlock()
+	if p != nil && !p.FileBackupsEnabled() {
+		return false, 0, ""
+	}
 	acct := s.ActiveAccount()
 	if acct == "" || strings.TrimSpace(chat) == "" {
 		return false, DefaultBackupRetentionHours, ""
