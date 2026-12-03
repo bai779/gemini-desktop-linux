@@ -28,6 +28,8 @@
     btn_copy: 'Copy',
     btn_copy_code: 'Copy code',
     btn_copied: 'Copied',
+    btn_wrap_on: 'Wrap: On',
+    btn_wrap_off: 'Wrap: Off',
     btn_disable_all: 'Disable all scripts',
     btn_resume_scripts: 'Resume scripts',
     btn_done: 'Done',
@@ -66,12 +68,29 @@
     delete_failed: 'Failed to delete script: $1',
   };
 
+  const VIEWER_WRAP_KEY = 'gemini-settings:userscripts-viewer-wrap';
+
+  function loadViewerWordWrap() {
+    try {
+      return window.localStorage?.getItem(VIEWER_WRAP_KEY) === '1';
+    } catch {
+      return false;
+    }
+  }
+
+  function saveViewerWordWrap(enabled) {
+    try {
+      window.localStorage?.setItem(VIEWER_WRAP_KEY, enabled ? '1' : '0');
+    } catch {}
+  }
+
   let refreshSeq = 0;
   let lastState = null;
   let statusNotice = null; // {text: string, isError: boolean} | null
   let copyTimer = null;
   let viewerCopyTimer = null;
   let activeViewer = null; // {script, content, size} | null
+  let viewerWordWrap = loadViewerWordWrap();
   const pendingDeletes = new Map(); // scriptId -> timeoutId
 
   function msg(state, key) {
@@ -137,8 +156,13 @@
 .userscript-badge-disabled{background:var(--md-sys-color-surface-container-high,#e9eef6);color:var(--text-tertiary)}
 .userscript-badge-target{background:var(--md-sys-color-primary-container,#d3e3fd);color:var(--md-sys-color-on-primary-container,#0842a0)}
 .userscript-badge-builtin{background:color-mix(in srgb,var(--primary-blue) 12%,transparent);color:var(--primary-blue)}
-.userscript-row-actions{display:flex;align-items:center;gap:6px;flex-shrink:0;flex-wrap:wrap}
+.userscripts-scroll-list{max-height:280px;overflow-y:auto;padding-inline-end:4px}
+.connected-folder-row.userscript-row{align-items:flex-start}
+.userscript-row-actions{display:flex;align-items:center;gap:6px;flex-shrink:0;flex-wrap:wrap;padding-top:2px}
 .userscript-row-actions .btn-action{padding:4px 10px;font-size:11px}
+.userscript-file-meta{font-size:11px;color:var(--text-tertiary);word-break:break-all;line-height:1.4}
+.userscript-desc{font-size:11.5px;color:var(--text-secondary);line-height:1.45;white-space:normal;overflow:visible;text-overflow:clip;word-break:break-word;overflow-wrap:anywhere;margin-top:2px}
+.btn-action.userscripts-wrap-active{background:var(--btn-primary-hover-bg,color-mix(in srgb,var(--primary-blue) 12%,transparent));font-weight:600}
 .userscripts-viewer-backdrop{position:fixed;inset:0;z-index:1000;background:var(--bg-backdrop,rgba(0,0,0,0.55));backdrop-filter:blur(6px);display:none;align-items:center;justify-content:center;padding:20px}
 .userscripts-viewer-dialog{width:min(760px,100%);height:min(540px,100%);max-width:calc(100vw - 24px);max-height:calc(100vh - 24px);background:var(--card-bg);border:1px solid var(--card-border);border-radius:var(--shape-corner-lg);box-shadow:var(--shadow-elevation-3);display:flex;flex-direction:column;overflow:hidden}
 .userscripts-viewer-header{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;padding:14px 18px;border-bottom:1px solid var(--divider-color);flex-shrink:0}
@@ -147,9 +171,15 @@
 .userscripts-viewer-title{font-size:14px;font-weight:600;color:var(--text-primary);word-break:break-word}
 .userscripts-viewer-meta{font-size:11.5px;color:var(--text-tertiary);word-break:break-all}
 .userscripts-viewer-actions{display:flex;align-items:center;gap:8px;flex-shrink:0;flex-wrap:wrap}
-.userscripts-viewer-body{flex:1;overflow:auto;display:flex;align-items:stretch;background:var(--preview-bg);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;line-height:1.55}
-.userscripts-viewer-gutter{margin:0;padding:12px 10px 12px 14px;text-align:right;color:var(--text-tertiary);border-inline-end:1px solid var(--divider-color);user-select:none;-webkit-user-select:none;white-space:pre;flex-shrink:0;font:inherit}
-.userscripts-viewer-code{margin:0;padding:12px 16px;flex:1;min-width:0;color:var(--text-primary);white-space:pre;user-select:text;-webkit-user-select:text;font:inherit}
+.userscripts-viewer-body{flex:1;overflow:auto;background:var(--preview-bg);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;line-height:1.55;padding:10px 0;--viewer-gutter-w:48px}
+.userscripts-viewer-table{display:table;table-layout:auto;width:max-content;min-width:100%;border-collapse:collapse}
+.userscripts-viewer-body.is-wrapped .userscripts-viewer-table{table-layout:fixed;width:100%}
+.userscripts-viewer-line{display:table-row}
+.userscripts-viewer-ln{display:table-cell;width:var(--viewer-gutter-w);min-width:var(--viewer-gutter-w);padding:0 10px 0 12px;text-align:right;vertical-align:top;color:var(--text-tertiary);border-inline-end:1px solid var(--divider-color);user-select:none;-webkit-user-select:none;white-space:pre;position:sticky;left:0;background:var(--preview-bg)}
+.userscripts-viewer-text{display:table-cell;padding:0 16px;vertical-align:top;color:var(--text-primary);white-space:pre;user-select:text;-webkit-user-select:text}
+.userscripts-viewer-text:empty::before{content:"\\00a0"}
+.userscripts-viewer-body.is-wrapped .userscripts-viewer-ln{position:static;width:var(--viewer-gutter-w)}
+.userscripts-viewer-body.is-wrapped .userscripts-viewer-text{white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word}
 .userscripts-cdp-endpoint-row{margin-top:6px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .userscripts-cdp-endpoint{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px;padding:3px 8px;border-radius:var(--shape-corner-sm);background:var(--preview-bg);border:1px solid var(--card-border);color:var(--text-primary);user-select:text;-webkit-user-select:text}
 .userscripts-cdp-endpoint-row .btn-action{padding:3px 10px;font-size:11px}
@@ -375,7 +405,7 @@
       builtinHeader.appendChild(builtinText);
 
       const builtinList = document.createElement('div');
-      builtinList.className = 'connected-folders-list';
+      builtinList.className = 'connected-folders-list userscripts-scroll-list';
       builtinList.id = 'userscripts-builtin-list';
 
       builtinCard.appendChild(builtinHeader);
@@ -502,7 +532,7 @@
       statusBox.style.display = 'none';
 
       const scriptsList = document.createElement('div');
-      scriptsList.className = 'connected-folders-list';
+      scriptsList.className = 'connected-folders-list userscripts-scroll-list';
       scriptsList.id = 'userscripts-list';
 
       card.appendChild(cardHeader);
@@ -675,6 +705,16 @@
     const actions = document.createElement('div');
     actions.className = 'userscripts-viewer-actions';
 
+    const wrapBtn = document.createElement('button');
+    wrapBtn.type = 'button';
+    wrapBtn.className = 'btn-action btn-primary';
+    wrapBtn.id = 'btn-viewer-wrap';
+    wrapBtn.addEventListener('click', () => {
+      viewerWordWrap = !viewerWordWrap;
+      saveViewerWordWrap(viewerWordWrap);
+      applyViewerWrapState();
+    });
+
     const copyBtn = document.createElement('button');
     copyBtn.type = 'button';
     copyBtn.className = 'btn-action btn-primary';
@@ -726,6 +766,7 @@
     closeBtn.id = 'btn-viewer-close';
     closeBtn.addEventListener('click', closeCodeViewer);
 
+    actions.appendChild(wrapBtn);
     actions.appendChild(copyBtn);
     actions.appendChild(openBtn);
     actions.appendChild(closeBtn);
@@ -737,17 +778,11 @@
     body.className = 'userscripts-viewer-body';
     body.id = 'userscripts-viewer-body';
 
-    const gutter = document.createElement('pre');
-    gutter.className = 'userscripts-viewer-gutter';
-    gutter.id = 'userscripts-viewer-gutter';
-    gutter.setAttribute('aria-hidden', 'true');
+    const table = document.createElement('div');
+    table.className = 'userscripts-viewer-table';
+    table.id = 'userscripts-viewer-table';
 
-    const codePre = document.createElement('pre');
-    codePre.className = 'userscripts-viewer-code';
-    codePre.id = 'userscripts-viewer-code';
-
-    body.appendChild(gutter);
-    body.appendChild(codePre);
+    body.appendChild(table);
 
     dialog.appendChild(header);
     dialog.appendChild(body);
@@ -765,12 +800,21 @@
     return modal;
   }
 
-  function renderCodeViewerContent() {
-    const modal = ensureViewerModal();
-    if (!activeViewer) {
-      modal.style.display = 'none';
-      return;
+  function applyViewerWrapState() {
+    const body = document.getElementById('userscripts-viewer-body');
+    const wrapBtn = document.getElementById('btn-viewer-wrap');
+    if (body) {
+      body.classList.toggle('is-wrapped', viewerWordWrap);
     }
+    if (wrapBtn) {
+      wrapBtn.textContent = msg(lastState, viewerWordWrap ? 'btn_wrap_on' : 'btn_wrap_off');
+      wrapBtn.setAttribute('aria-pressed', viewerWordWrap ? 'true' : 'false');
+      wrapBtn.classList.toggle('userscripts-wrap-active', viewerWordWrap);
+    }
+  }
+
+  function syncCodeViewerHeader() {
+    if (!activeViewer) return;
     const {script, content, size} = activeViewer;
     const titleEl = document.getElementById('userscripts-viewer-title');
     const badgeEl = document.getElementById('userscripts-viewer-builtin-badge');
@@ -778,9 +822,6 @@
     const copyBtn = document.getElementById('btn-viewer-copy');
     const openBtn = document.getElementById('btn-viewer-open');
     const closeBtn = document.getElementById('btn-viewer-close');
-    const gutter = document.getElementById('userscripts-viewer-gutter');
-    const codePre = document.getElementById('userscripts-viewer-code');
-    const body = document.getElementById('userscripts-viewer-body');
 
     if (titleEl) titleEl.textContent = script.name || script.filename;
     if (badgeEl) {
@@ -805,12 +846,46 @@
       openBtn.style.display = script.builtin ? 'none' : '';
     }
     if (closeBtn) closeBtn.textContent = msg(lastState, 'btn_close');
+    applyViewerWrapState();
+  }
 
-    const totalLines = Math.max(1, lineCount);
-    const lineNumbers = [];
-    for (let i = 1; i <= totalLines; i++) lineNumbers.push(String(i));
-    if (gutter) gutter.textContent = lineNumbers.join('\n');
-    if (codePre) codePre.textContent = content;
+  function renderCodeViewerContent() {
+    const modal = ensureViewerModal();
+    if (!activeViewer) {
+      modal.style.display = 'none';
+      return;
+    }
+    syncCodeViewerHeader();
+    const {content} = activeViewer;
+    const table = document.getElementById('userscripts-viewer-table');
+    const body = document.getElementById('userscripts-viewer-body');
+    const lines = content === '' ? [''] : content.split(/\r?\n/);
+
+    if (body) {
+      const gutterWidth = Math.max(48, String(lines.length).length * 9 + 24);
+      body.style.setProperty('--viewer-gutter-w', `${gutterWidth}px`);
+    }
+
+    if (table) {
+      while (table.firstChild) table.removeChild(table.firstChild);
+      const frag = document.createDocumentFragment();
+      for (let i = 0; i < lines.length; i++) {
+        const lineRow = document.createElement('div');
+        lineRow.className = 'userscripts-viewer-line';
+        const ln = document.createElement('div');
+        ln.className = 'userscripts-viewer-ln';
+        ln.setAttribute('aria-hidden', 'true');
+        ln.textContent = String(i + 1);
+        const text = document.createElement('div');
+        text.className = 'userscripts-viewer-text';
+        text.textContent = lines[i];
+        lineRow.appendChild(ln);
+        lineRow.appendChild(text);
+        frag.appendChild(lineRow);
+      }
+      table.appendChild(frag);
+    }
+
     modal.style.display = 'flex';
     if (body) {
       body.scrollTop = 0;
@@ -958,12 +1033,17 @@
 
       const sizeText = formatSize(script.size);
       const fileInfo = sizeText ? `${script.filename} (${sizeText})` : script.filename;
-      const metaText = script.description ? `${fileInfo} — ${script.description}` : fileInfo;
-      const metaEl = document.createElement('div');
-      metaEl.className = 'connected-folder-path';
-      metaEl.textContent = metaText;
-      metaEl.title = metaText;
-      info.appendChild(metaEl);
+      const fileEl = document.createElement('div');
+      fileEl.className = 'userscript-file-meta';
+      fileEl.textContent = fileInfo;
+      info.appendChild(fileEl);
+
+      if (script.description) {
+        const descEl = document.createElement('div');
+        descEl.className = 'userscript-desc';
+        descEl.textContent = script.description;
+        info.appendChild(descEl);
+      }
 
       if (script.lastError) {
         const errBox = document.createElement('div');
@@ -1221,7 +1301,7 @@
     if (activeViewer && activeViewer.script && !presentIds.has(activeViewer.script.id || activeViewer.script.filename)) {
       closeCodeViewer();
     } else if (activeViewer) {
-      renderCodeViewerContent();
+      syncCodeViewerHeader();
     }
 
     const builtinScripts = allScripts.filter(s => s.builtin === true);

@@ -938,15 +938,21 @@ test('bundled built-in scripts have valid metadata, i18n, and syntax', () => {
     assert.ok(filenames.includes('export-chat.js'));
     assert.ok(filenames.includes('auto-allow-actions.js'));
 
+    const messages = mgr.getState().messages;
+    assert.ok(messages.btn_wrap_on && messages.btn_wrap_on.length > 0, `${locale} should define btn_wrap_on`);
+    assert.ok(messages.btn_wrap_off && messages.btn_wrap_off.length > 0, `${locale} should define btn_wrap_off`);
+
     for (const s of builtins) {
       assert.ok(s.name && s.name !== s.filename, `${s.filename} (${locale}) should have localized @name`);
       assert.ok(s.description && s.description.length > 0, `${s.filename} (${locale}) should have @description`);
       assert.ok(['all', 'main', 'minichat'].includes(s.target), `${s.filename} has valid @target`);
       if (s.filename === 'export-chat.js') {
         assert.equal(s.target, 'main');
+        assert.match(s.description, /top-right menu|右上角/);
       }
       if (s.filename === 'auto-allow-actions.js') {
         assert.equal(s.target, 'all');
+        assert.match(s.description, /bottom-left toolbar|左下角/);
       }
       const source = fs.readFileSync(path.join(realBuiltinDir, s.filename), 'utf8');
       const wrapped = userscripts.buildScriptCode({...s, source}, 'main', locale);

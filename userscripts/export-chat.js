@@ -1,9 +1,9 @@
 // @name Export Conversation
 // @name:zh-CN 导出对话
 // @name:zh-TW 匯出對話
-// @description Export or copy the current Gemini conversation as Markdown, JSON, or plain text
-// @description:zh-CN 将当前 Gemini 对话导出或复制为 Markdown、JSON 或纯文本（支持代码块、表格、公式与思考过程）
-// @description:zh-TW 將目前 Gemini 對話匯出或複製為 Markdown、JSON 或純文字（支援程式碼區塊、表格、公式與思考過程）
+// @description Export or copy the current Gemini conversation as Markdown, JSON, or plain text. Trigger from the conversation top-right menu (⋮) → Export conversation.
+// @description:zh-CN 将当前 Gemini 对话导出或复制为 Markdown、JSON 或纯文本（支持代码块、表格、公式与思考过程）。入口位于对话右上角更多菜单（⋮）中。
+// @description:zh-TW 將目前 Gemini 對話匯出或複製為 Markdown、JSON 或純文字（支援程式碼區塊、表格、公式與思考過程）。入口位於對話右上角更多選單（⋮）中。
 // @target main
 
 const PREFS_KEY = 'gemini-userscript:export-chat:prefs';
