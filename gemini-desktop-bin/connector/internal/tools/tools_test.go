@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"gemini-connector/internal/proto"
 )
@@ -358,5 +359,82 @@ func TestFolderStoreMigratesDefaultPreAuthSettings(t *testing.T) {
 	}
 	if allowSearchAfter {
 		t.Fatalf("expected existing account allowFolderSearch=false not overwritten")
+	}
+}
+
+func TestCommandWaitDelayAndUTF8Truncation(t *testing.T) {
+	sb := NewSandbox()
+	sb.SetForceFallbackForTest(true)
+	cm := NewCommandManager(sb)
+	dir := t.TempDir()
+
+	// 1. Spawn a background grandchild keeping stdout open while the shell exits immediately.
+	start := time.Now()
+	out, err := cm.StartWithOptions("chat-wait", "(sleep 20 >/dev/null 2>&1 &); printf 'BUILD SUCCESSFUL\\n'", CommandStartOptions{
+		WorkingDir:   dir,
+		WritableDirs: []string{dir},
+		WaitMs:       15000,
+	})
+	if err != nil {
+		t.Fatalf("StartWithOptions: %v", err)
+	}
+	elapsed := time.Since(start)
+	// Also test holding stdout open explicitly via sh subshell.
+	out2, err := cm.StartWithOptions("chat-wait", "(sleep 20 &); printf 'BUILD SUCCESSFUL\\n'", CommandStartOptions{
+		WorkingDir:   dir,
+		WritableDirs: []string{dir},
+		WaitMs:       15000,
+	})
+	if err != nil {
+		t.Fatalf("StartWithOptions grandchild pipe: %v", err)
+	}
+	if out["status"] != "completed" {
+		t.Fatalf("expected completed, got %#v", out)
+	}
+	if out2["status"] != "completed" || out2["exit_code"] != 0 {
+		t.Fatalf("expected grandchild-pipe command completed with exit 0 within WaitDelay, got %#v (elapsed=%v)", out2, elapsed)
+	}
+	if elapsed > 6*time.Second {
+		t.Fatalf("command waited too long (%v)", elapsed)
+	}
+
+	// 2. outputBuffer must preserve valid UTF-8 across head/tail cap truncation and limit tail slicing.
+	ob := newOutputBuffer(64)
+	chineseChunk := strings.Repeat("中文日志进度条测试数据", 20)
+	if _, err := ob.Write([]byte(chineseChunk)); err != nil {
+		t.Fatal(err)
+	}
+	fullOut, fullTrunc := ob.String(0)
+	if !fullTrunc || !utf8.ValidString(fullOut) {
+		t.Fatalf("expected truncated valid UTF-8 output, trunc=%v valid=%v", fullTrunc, utf8.ValidString(fullOut))
+	}
+	for lim := 1; lim <= 40; lim++ {
+		tailOut, tailTrunc := ob.String(lim)
+		if !tailTrunc || !utf8.ValidString(tailOut) {
+			t.Fatalf("limit=%d produced invalid UTF-8: trunc=%v valid=%v out=%q", lim, tailTrunc, utf8.ValidString(tailOut), tailOut)
+		}
+	}
+
+	// 3. StatusWithContext unblocks immediately on context cancellation while process stays alive.
+	bgOut, err := cm.StartWithOptions("chat-ctx", "sleep 20", CommandStartOptions{
+		WorkingDir:   dir,
+		WritableDirs: []string{dir},
+		WaitMs:       100,
+	})
+	if err != nil {
+		t.Fatalf("StartWithOptions bg: %v", err)
+	}
+	cmdID, _ := bgOut["command_id"].(string)
+	defer cm.TerminateChat("chat-ctx")
+
+	sctx, scancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer scancel()
+	stStart := time.Now()
+	stOut, err := cm.StatusWithContext(sctx, "chat-ctx", cmdID, 30, 0)
+	if err != nil {
+		t.Fatalf("StatusWithContext: %v", err)
+	}
+	if stOut["status"] != "background" || time.Since(stStart) > time.Second {
+		t.Fatalf("expected StatusWithContext to unblock promptly on ctx cancel, got %#v in %v", stOut, time.Since(stStart))
 	}
 }

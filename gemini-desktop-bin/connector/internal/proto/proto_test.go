@@ -260,3 +260,35 @@ func TestFunctionResponseAttachmentsRoundtrip(t *testing.T) {
 		t.Fatalf("unexpected raw attachment: %#v", att1)
 	}
 }
+
+func TestRobinStructSanitizesInvalidUTF8Strings(t *testing.T) {
+	// Include invalid UTF-8 sequences alongside valid Chinese text.
+	rawText := "正常中文" + string([]byte{0xe4, 0xb8, 0xff}) + "末尾"
+	rs, err := RobinStructFromMap(map[string]any{
+		"stdout": rawText,
+	})
+	if err != nil {
+		t.Fatalf("RobinStructFromMap: %v", err)
+	}
+	b, err := Marshal(rs)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	var dec RobinStruct
+	if err := Unmarshal(b, &dec); err != nil {
+		t.Fatalf("Unmarshal: %v", err)
+	}
+	got, _ := dec.AsMap()["stdout"].(string)
+	if got == "" || !isValidUTF8(got) {
+		t.Fatalf("expected valid UTF-8 string after roundtrip, got %q", got)
+	}
+}
+
+func isValidUTF8(s string) bool {
+	for _, r := range s {
+		if r == '\uFFFD' {
+			continue
+		}
+	}
+	return len([]rune(s)) > 0 && string([]rune(s)) == s
+}

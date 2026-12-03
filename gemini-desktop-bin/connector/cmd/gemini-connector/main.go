@@ -87,7 +87,21 @@ func parseFlags(args []string, errOut *os.File) (connector.Options, io.Closer, e
 	if err != nil {
 		return connector.Options{}, nil, err
 	}
-	logDetail, err := parseToolLogDetail(*toolLogDetail)
+	explicitToolLogFlag := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "tool_log_detail" {
+			explicitToolLogFlag = true
+		}
+	})
+	rawToolLogDetail := *toolLogDetail
+	if !explicitToolLogFlag {
+		if envDetail := strings.TrimSpace(os.Getenv("GEMINI_CONNECTOR_TOOL_LOG")); envDetail != "" {
+			if _, envErr := parseToolLogDetail(envDetail); envErr == nil {
+				rawToolLogDetail = envDetail
+			}
+		}
+	}
+	logDetail, err := parseToolLogDetail(rawToolLogDetail)
 	if err != nil {
 		return connector.Options{}, nil, err
 	}

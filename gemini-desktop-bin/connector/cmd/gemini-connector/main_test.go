@@ -182,3 +182,33 @@ func TestLoggerDualWriteToStateDir(t *testing.T) {
 		t.Fatalf("connector.log missing logged line: %q", raw)
 	}
 }
+
+func TestToolLogDetailEnvOverrideAndPrecedence(t *testing.T) {
+	t.Setenv("GEMINI_CONNECTOR_TOOL_LOG", "names")
+	o1, lf1, err := parseFlags([]string{"--state_dir=" + t.TempDir()}, nil)
+	if lf1 != nil {
+		lf1.Close()
+	}
+	if err != nil || o1.ToolLogDetail != "names" {
+		t.Fatalf("env override expected names, got (%q, %v)", o1.ToolLogDetail, err)
+	}
+
+	// Explicit CLI flag overrides env var.
+	o2, lf2, err := parseFlags([]string{"--tool_log_detail=full", "--state_dir=" + t.TempDir()}, nil)
+	if lf2 != nil {
+		lf2.Close()
+	}
+	if err != nil || o2.ToolLogDetail != "full" {
+		t.Fatalf("CLI flag must override env var, got (%q, %v)", o2.ToolLogDetail, err)
+	}
+
+	// Invalid env var falls back gracefully to "off" without failing startup.
+	t.Setenv("GEMINI_CONNECTOR_TOOL_LOG", "bogus")
+	o3, lf3, err := parseFlags([]string{"--state_dir=" + t.TempDir()}, nil)
+	if lf3 != nil {
+		lf3.Close()
+	}
+	if err != nil || o3.ToolLogDetail != "off" {
+		t.Fatalf("invalid env var must fall back to off, got (%q, %v)", o3.ToolLogDetail, err)
+	}
+}

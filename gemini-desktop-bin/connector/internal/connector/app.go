@@ -381,7 +381,8 @@ func NewApp(opts Options) (*App, error) {
 				return ok
 			},
 			OnSetSessions: func(keys []string) {
-				// Reconcile under application root context once Run starts.
+				// Reconcile immediately under application root context when active,
+				// clearing any terminal failure latches for re-published follow-up turns.
 				sessMgr.mu.Lock()
 				seen := make(map[string]bool, len(keys))
 				clean := make([]string, 0, len(keys))
@@ -393,7 +394,12 @@ func NewApp(opts Options) (*App, error) {
 				}
 				sessMgr.desired = clean
 				sessMgr.generation++
+				clear(sessMgr.failed)
+				rctx := sessMgr.rootCtx
 				sessMgr.mu.Unlock()
+				if rctx != nil && rctx.Err() == nil {
+					sessMgr.Reconcile(rctx)
+				}
 			},
 		})
 		if err != nil {

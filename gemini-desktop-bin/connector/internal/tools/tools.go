@@ -112,11 +112,11 @@ func (d *Dispatcher) Dispatch(ctx context.Context, execCtx ExecContext, toolName
 	case "GrepSearch":
 		return d.handleGrepSearch(execCtx, args)
 	case "RunCommand":
-		return d.handleRunCommand(execCtx, args)
+		return d.handleRunCommand(ctx, execCtx, args)
 	case "CommandStatus":
-		return d.handleCommandStatus(execCtx, args)
+		return d.handleCommandStatus(ctx, execCtx, args)
 	case "SendCommandInput":
-		return d.handleSendCommandInput(execCtx, args)
+		return d.handleSendCommandInput(ctx, execCtx, args)
 	case "RunPython":
 		return d.handleRunPython(ctx, execCtx, args)
 	case "FindFolders":
@@ -1097,7 +1097,7 @@ func (d *Dispatcher) handleGrepSearch(execCtx ExecContext, args map[string]any) 
 	return ToolResult{Data: out}
 }
 
-func (d *Dispatcher) handleRunCommand(execCtx ExecContext, args map[string]any) ToolResult {
+func (d *Dispatcher) handleRunCommand(ctx context.Context, execCtx ExecContext, args map[string]any) ToolResult {
 	if !d.EnableRemoteCommand {
 		return SoftError("Running commands is unavailable on this device: remote command execution is disabled.")
 	}
@@ -1172,6 +1172,7 @@ func (d *Dispatcher) handleRunCommand(execCtx ExecContext, args map[string]any) 
 		AllowNetwork: reqNet,
 		Env:          envExtras,
 		WaitMs:       waitMs,
+		WaitCtx:      ctx,
 	})
 	if err != nil {
 		return SoftError("Failed to run command: %v", err)
@@ -1179,21 +1180,21 @@ func (d *Dispatcher) handleRunCommand(execCtx ExecContext, args map[string]any) 
 	return ToolResult{Data: res}
 }
 
-func (d *Dispatcher) handleCommandStatus(execCtx ExecContext, args map[string]any) ToolResult {
+func (d *Dispatcher) handleCommandStatus(ctx context.Context, execCtx ExecContext, args map[string]any) ToolResult {
 	id, ok := ArgString(args, "CommandId", "command_id")
 	if !ok || strings.TrimSpace(id) == "" {
 		return SoftError("Missing required argument: CommandId")
 	}
 	waitSec, _ := ArgInt(args, "WaitDurationSeconds", "wait_duration_seconds")
 	charCap, _ := ArgInt(args, "OutputCharacterCount", "output_character_count")
-	res, err := d.Commands.Status(execCtx.ChatID, id, waitSec, charCap)
+	res, err := d.Commands.StatusWithContext(ctx, execCtx.ChatID, id, waitSec, charCap)
 	if err != nil {
 		return SoftError("%v", err)
 	}
 	return ToolResult{Data: res}
 }
 
-func (d *Dispatcher) handleSendCommandInput(execCtx ExecContext, args map[string]any) ToolResult {
+func (d *Dispatcher) handleSendCommandInput(ctx context.Context, execCtx ExecContext, args map[string]any) ToolResult {
 	id, ok := ArgString(args, "CommandId", "command_id")
 	if !ok || strings.TrimSpace(id) == "" {
 		return SoftError("Missing required argument: CommandId")
@@ -1201,7 +1202,7 @@ func (d *Dispatcher) handleSendCommandInput(execCtx ExecContext, args map[string
 	input, _ := ArgString(args, "Input", "input")
 	terminate, _ := ArgBool(args, "Terminate", "terminate")
 	waitMs, _ := ArgInt(args, "WaitMs", "wait_ms")
-	res, err := d.Commands.SendInput(execCtx.ChatID, id, input, terminate, waitMs)
+	res, err := d.Commands.SendInputWithContext(ctx, execCtx.ChatID, id, input, terminate, waitMs)
 	if err != nil {
 		return SoftError("Failed to send input: %v", err)
 	}

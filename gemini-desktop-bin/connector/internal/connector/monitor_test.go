@@ -1,8 +1,10 @@
 package connector
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"log"
 	"net"
@@ -15,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"gemini-connector/internal/ipc"
 	"gemini-connector/internal/proto"
 	"gemini-connector/internal/rpc"
 	"gemini-connector/internal/tools"
@@ -836,5 +839,152 @@ func TestSessionManagerReconcileKeepsActiveStreamWhileTokenRefreshing(t *testing
 	defer endedMu.Unlock()
 	if len(ended) != 1 || ended[0] != "chat-tok" {
 		t.Fatalf("expected OnSessionEnd([chat-tok]) on sign-out, got %v", ended)
+	}
+}
+
+func TestAppSetSessionsRepublishClearsFailedAndOpensImmediately(t *testing.T) {
+	var streamSeq atomic.Int32
+	streamOpened := make(chan int32, 4)
+
+	p := new(http.Protocols)
+	p.SetUnencryptedHTTP2(true)
+	h2cSrv := &http.Server{
+		Protocols: p,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != rpc.MethodExecuteRemote {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			if _, err := rpc.ReadFrame(r.Body); err != nil {
+				return
+			}
+			seq := streamSeq.Add(1)
+			w.Header().Set("Content-Type", "application/grpc")
+			w.Header().Set("Trailer", "Grpc-Status")
+			w.WriteHeader(http.StatusOK)
+			ack, _ := proto.Marshal(&proto.ExecuteRemoteToolsResponse{
+				ConnectAck: &proto.RemoteToolConnectResponse{Connected: true},
+			})
+			_ = rpc.WriteFrame(w, ack)
+			done, _ := proto.Marshal(&proto.ExecuteRemoteToolsResponse{
+				SessionComplete: &proto.RemoteToolSessionComplete{},
+			})
+			_ = rpc.WriteFrame(w, done)
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush()
+			}
+			streamOpened <- seq
+			w.Header().Set("Grpc-Status", "0")
+		}),
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = h2cSrv.Serve(ln) }()
+	defer h2cSrv.Close()
+
+	sockPath := filepath.Join(t.TempDir(), "conn.sock")
+	app, err := NewApp(Options{
+		SessionPipe:    sockPath,
+		StateDir:       t.TempDir(),
+		ServerOverride: ln.Addr().String(),
+		Insecure:       true,
+		DeviceID:       "dev-repub",
+		AccessToken:    "tok-repub",
+		AccountKey:     "acct-repub",
+		Logger:         log.New(&bytes.Buffer{}, "", 0),
+	})
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runDone := make(chan error, 1)
+	go func() { runDone <- app.Run(ctx) }()
+
+	var conn net.Conn
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		conn, err = net.Dial("unix", sockPath)
+		if err == nil {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if err != nil {
+		t.Fatalf("dial unix: %v", err)
+	}
+	defer conn.Close()
+
+	r := bufio.NewReader(conn)
+	send := func(m any) ipc.Reply {
+		b, _ := json.Marshal(m)
+		_, _ = conn.Write(append(b, '\n'))
+		for {
+			line, rerr := r.ReadBytes('\n')
+			if rerr != nil {
+				t.Fatalf("read reply: %v", rerr)
+			}
+			var probe map[string]any
+			_ = json.Unmarshal(line, &probe)
+			if probe["cmd"] == "REPLY" {
+				var rep ipc.Reply
+				_ = json.Unmarshal(line, &rep)
+				return rep
+			}
+		}
+	}
+
+	if rep := send(map[string]any{"id": "1", "cmd": "SET_SESSIONS", "keys": []string{"c_followup"}}); !rep.OK {
+		t.Fatalf("SET_SESSIONS 1 failed: %#v", rep)
+	}
+	select {
+	case seq := <-streamOpened:
+		if seq != 1 {
+			t.Fatalf("expected stream 1, got %d", seq)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for first stream")
+	}
+
+	// Wait briefly until SessionComplete latches c_followup into sm.failed.
+	waitLatched := time.Now().Add(2 * time.Second)
+	for time.Now().Before(waitLatched) {
+		app.sessions.mu.Lock()
+		_, latched := app.sessions.failed["c_followup"]
+		app.sessions.mu.Unlock()
+		if latched {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	// Re-publishing the exact same key (as happens on "继续") must clear sm.failed and open a new stream immediately.
+	start := time.Now()
+	if rep := send(map[string]any{"id": "2", "cmd": "SET_SESSIONS", "keys": []string{"c_followup"}}); !rep.OK {
+		t.Fatalf("SET_SESSIONS 2 failed: %#v", rep)
+	}
+	select {
+	case seq := <-streamOpened:
+		if seq != 2 {
+			t.Fatalf("expected stream 2, got %d", seq)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for republished follow-up stream")
+	}
+	if elapsed := time.Since(start); elapsed > 250*time.Millisecond {
+		t.Fatalf("republished SET_SESSIONS took too long (%v); expected immediate Reconcile", elapsed)
+	}
+
+	cancel()
+	select {
+	case err := <-runDone:
+		if err != nil {
+			t.Fatalf("App.Run exited with error: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("App.Run did not exit")
 	}
 }

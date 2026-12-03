@@ -139,6 +139,7 @@ func (d *Dispatcher) handleRunPython(ctx context.Context, execCtx ExecContext, a
 		return SoftError("Failed to prepare Python sandbox: %v", err)
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.WaitDelay = commandWaitDelay
 	cmd.Stdin = nil
 
 	outBuf := newOutputBuffer(maxPythonOutputBytes)
@@ -182,6 +183,9 @@ func (d *Dispatcher) handleRunPython(ctx context.Context, execCtx ExecContext, a
 			return SoftError("run_python timed out after %s. The script was killed and nothing it printed was returned; any files it wrote before that remain. Do not rerun it unchanged: split the work into smaller run_python calls and save intermediate results to files.", timeout)
 		}
 		return SoftError("run_python cancelled: %v", runCtx.Err())
+	}
+	if errors.Is(waitErr, exec.ErrWaitDelay) {
+		waitErr = nil
 	}
 
 	exitCode := 0

@@ -8,6 +8,8 @@ import (
 	"errors"
 	"math"
 	"math/bits"
+	"strings"
+	"unicode/utf8"
 )
 
 // WireType represents the 3-bit protobuf wire type.
@@ -286,6 +288,9 @@ func (e *Encoder) AppendString(fieldNum int32, v string) {
 }
 
 func (e *Encoder) AppendStringAlways(fieldNum int32, v string) {
+	if !utf8.ValidString(v) {
+		v = strings.ToValidUTF8(v, "\uFFFD")
+	}
 	e.appendTag(fieldNum, WireBytes)
 	e.buf = AppendRawVarint(e.buf, uint64(len(v)))
 	e.buf = append(e.buf, v...)

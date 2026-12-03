@@ -6,12 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -20,6 +22,7 @@ const (
 	finishedTTL           = 15 * time.Minute
 	maxRetainedCommands   = 64
 	terminateGraceTimeout = 500 * time.Millisecond
+	commandWaitDelay      = 2 * time.Second
 )
 
 type outputBuffer struct {
@@ -71,20 +74,51 @@ func (b *outputBuffer) Write(p []byte) (int, error) {
 	return n, nil
 }
 
+func trimIncompleteUTF8End(b []byte) []byte {
+	n := len(b)
+	for i := 1; i <= utf8.UTFMax-1 && i <= n; i++ {
+		pos := n - i
+		if utf8.RuneStart(b[pos]) {
+			if !utf8.FullRune(b[pos:]) {
+				return b[:pos]
+			}
+			return b
+		}
+	}
+	if n > 0 && !utf8.RuneStart(b[0]) && n < utf8.UTFMax {
+		return nil
+	}
+	return b
+}
+
+func trimIncompleteUTF8Start(b []byte) []byte {
+	i := 0
+	for i < len(b) && i < utf8.UTFMax-1 && !utf8.RuneStart(b[i]) {
+		i++
+	}
+	return b[i:]
+}
+
 func (b *outputBuffer) String(limit int) (string, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	var buf bytes.Buffer
-	buf.Write(b.head)
 	truncated := b.dropped > 0
 	if truncated {
+		buf.Write(trimIncompleteUTF8End(b.head))
 		fmt.Fprintf(&buf, "\n... [%d bytes truncated] ...\n", b.dropped)
+		buf.Write(trimIncompleteUTF8Start(b.tail))
+	} else {
+		buf.Write(b.head)
+		buf.Write(b.tail)
 	}
-	buf.Write(b.tail)
 	s := buf.String()
 	if limit > 0 && len(s) > limit {
-		s = s[len(s)-limit:]
+		s = string(trimIncompleteUTF8Start([]byte(s[len(s)-limit:])))
 		truncated = true
+	}
+	if !utf8.ValidString(s) {
+		s = strings.ToValidUTF8(s, "\uFFFD")
 	}
 	return s, truncated
 }
@@ -138,6 +172,7 @@ type CommandStartOptions struct {
 	AllowNetwork bool
 	Env          []string
 	WaitMs       int
+	WaitCtx      context.Context
 }
 
 // Start executes commandLine inside workingDir, waiting up to waitMs before moving to background.
@@ -169,8 +204,19 @@ func (m *CommandManager) StartWithOptions(chatID, commandLine string, opts Comma
 		cancel()
 		return nil, err
 	}
-	// Put child into its own process group so Terminate cleanly stops descendant processes.
+	// Put child into its own process group so Terminate cleanly stops descendant processes,
+	// and bound post-exit pipe draining so background daemons do not hang cmd.Wait().
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.WaitDelay = commandWaitDelay
+	cmd.Cancel = func() error {
+		if cmd.Process != nil {
+			if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); err == nil || errors.Is(err, syscall.ESRCH) {
+				return nil
+			}
+			return cmd.Process.Kill()
+		}
+		return os.ErrProcessDone
+	}
 
 	stdinPipe, err := cmd.StdinPipe()
 	if err != nil {
@@ -209,6 +255,9 @@ func (m *CommandManager) StartWithOptions(chatID, commandLine string, opts Comma
 
 	go func() {
 		waitErr := cmd.Wait()
+		if errors.Is(waitErr, exec.ErrWaitDelay) {
+			waitErr = nil
+		}
 		code := 0
 		if waitErr != nil {
 			var ee *exec.ExitError
@@ -239,15 +288,25 @@ func (m *CommandManager) StartWithOptions(chatID, commandLine string, opts Comma
 	timer := time.NewTimer(time.Duration(waitMs) * time.Millisecond)
 	defer timer.Stop()
 
+	var waitDone <-chan struct{}
+	if opts.WaitCtx != nil {
+		waitDone = opts.WaitCtx.Done()
+	}
 	select {
 	case <-rc.done:
 	case <-timer.C:
+	case <-waitDone:
 	}
 	return commandOutcomeStruct(rc, 0), nil
 }
 
 // Status waits up to waitSeconds and returns the current command outcome.
 func (m *CommandManager) Status(chatID, id string, waitSeconds, outputLimit int) (map[string]any, error) {
+	return m.StatusWithContext(context.Background(), chatID, id, waitSeconds, outputLimit)
+}
+
+// StatusWithContext waits up to waitSeconds (or until ctx is done) and returns the command outcome.
+func (m *CommandManager) StatusWithContext(ctx context.Context, chatID, id string, waitSeconds, outputLimit int) (map[string]any, error) {
 	rc, err := m.lookup(chatID, id)
 	if err != nil {
 		return nil, err
@@ -257,10 +316,15 @@ func (m *CommandManager) Status(chatID, id string, waitSeconds, outputLimit int)
 			waitSeconds = 60
 		}
 		timer := time.NewTimer(time.Duration(waitSeconds) * time.Second)
+		defer timer.Stop()
+		var waitDone <-chan struct{}
+		if ctx != nil {
+			waitDone = ctx.Done()
+		}
 		select {
 		case <-rc.done:
-			timer.Stop()
 		case <-timer.C:
+		case <-waitDone:
 		}
 	}
 	return commandOutcomeStruct(rc, outputLimit), nil
@@ -268,6 +332,12 @@ func (m *CommandManager) Status(chatID, id string, waitSeconds, outputLimit int)
 
 // SendInput writes input to stdin or terminates a running command.
 func (m *CommandManager) SendInput(chatID, id, input string, terminate bool, waitMs int) (map[string]any, error) {
+	return m.SendInputWithContext(context.Background(), chatID, id, input, terminate, waitMs)
+}
+
+// SendInputWithContext writes input to stdin or terminates a running command,
+// unblocking its post-action wait if ctx is cancelled.
+func (m *CommandManager) SendInputWithContext(ctx context.Context, chatID, id, input string, terminate bool, waitMs int) (map[string]any, error) {
 	if input != "" && terminate {
 		return nil, errors.New("Input and Terminate cannot both be specified.")
 	}
@@ -309,10 +379,15 @@ func (m *CommandManager) SendInput(chatID, id, input string, terminate bool, wai
 		waitMs = 10000
 	}
 	timer := time.NewTimer(time.Duration(waitMs) * time.Millisecond)
+	defer timer.Stop()
+	var waitDone <-chan struct{}
+	if ctx != nil {
+		waitDone = ctx.Done()
+	}
 	select {
 	case <-rc.done:
-		timer.Stop()
 	case <-timer.C:
+	case <-waitDone:
 	}
 	return commandOutcomeStruct(rc, 0), nil
 }

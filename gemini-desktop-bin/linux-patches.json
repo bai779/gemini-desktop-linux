@@ -1032,5 +1032,20 @@
       "pattern": "async () => { let $R = Yr(\"startup_or_refresh\"); $OS = $R; let $S = Date.now(), $A = !1; for (let $L = 1; $L <= $SB; $L++) { $$$LOOP } if (!$I()) { if (nu({trigger: $R, overlayVisible: $SE, ok: $A, stoppedOnPrecondition: !$A && $FU === $AB, lastCause: $DA, durationMs: Date.now() - $S}), !$A) { c.warn(\"sign_in\", \"Cookie exchange failed after retry\"), $PT = $SE; return } $UU = !1, $Z && !$Z.isDestroyed() ? ($JR = !1, $SE && typeof $Z.on == \"function\" ? (db($Z), he(), ft(), Ii($Z)) : ($SE && Ea(), cu(), ft(), Ii($Z))) : ($SE && Ea(), cu(), ft(), $JR = !0) } }"
     },
     "fix": "async () => { let _bg = require(\"./linux-auth.cjs\").consumeProactiveCookieRefresh(), $R = Yr(\"startup_or_refresh\"); $OS = $R; let $S = Date.now(), $A = !1; for (let $L = 1; $L <= $SB; $L++) { $$$LOOP } if (!$I()) { if (nu({trigger: $R, overlayVisible: $SE, ok: $A, stoppedOnPrecondition: !$A && $FU === $AB, lastCause: $DA, durationMs: Date.now() - $S}), !$A) { c.warn(\"sign_in\", \"Cookie exchange failed after retry\"), $PT = $SE; return } let _silent = _bg && !$SE && $R === \"startup_or_refresh\"; $UU = !1; if ($Z && !$Z.isDestroyed()) { $JR = !1; if ($SE && typeof $Z.on == \"function\") { db($Z), he(), ft(), Ii($Z); } else { let _u = typeof $Z.getURL == \"function\" ? $Z.getURL() : \"\"; let _keep = _silent && je(_u) && !kI(_u); $SE && Ea(), cu(), ft(), _keep || Ii($Z); } } else { $SE && Ea(), cu(), ft(), _silent || ($JR = !0); } } }"
+  },
+  {
+    "id": "linux-turn-lifecycle-republish-on-start",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {
+      "pattern": "$A !== $S && ($A.size === 0 ? $MT.delete($R) : ($MT.set($R, $A), $LX($E)), $FP())",
+      "inside": {
+        "kind": "function_declaration",
+        "has": {"pattern": "\"Received a web turn-lifecycle emit; phase and clientTools:\"", "stopBy": "end"},
+        "stopBy": "end"
+      }
+    },
+    "fix": "$A !== $S ? ($A.size === 0 ? $MT.delete($R) : ($MT.set($R, $A), $LX($E)), $FP()) : (n === \"start\" && o && $FP())"
   }
 ]
