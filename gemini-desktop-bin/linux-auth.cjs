@@ -127,6 +127,9 @@ let accessTokenTimer = null;
 let cookieRefreshTimer = null;
 let retryRefreshTimer = null;
 let retryAttempt = 0;
+let cookieRetryTimer = null;
+let cookieRetryAttempt = 0;
+let powerMonitorHookRegistered = false;
 let proactiveCookieRefreshPending = false;
 let proactiveCookieRefreshActive = false;
 
@@ -570,6 +573,13 @@ function syncActiveTokenToBridge() {
 
 // --- Proactive Timers & Cleanup ---
 
+function clearCookieRetryTimer() {
+  if (cookieRetryTimer !== null) {
+    clearTimeout(cookieRetryTimer);
+    cookieRetryTimer = null;
+  }
+}
+
 function clearProactiveTimers() {
   if (accessTokenTimer !== null) {
     clearTimeout(accessTokenTimer);
@@ -583,6 +593,7 @@ function clearProactiveTimers() {
     clearTimeout(retryRefreshTimer);
     retryRefreshTimer = null;
   }
+  clearCookieRetryTimer();
 }
 
 function scheduleProactiveTimers() {
@@ -640,9 +651,72 @@ function scheduleRetryRefresh() {
   retryRefreshTimer.unref?.();
 }
 
+function notifyCookieExchangeFailed(wasProactive) {
+  if (signinStatus !== SigninStatus.SIGNIN_STATUS_NEEDS_COOKIE_EXCHANGE) return;
+  const active = findAccount(activeUserAlias);
+  if (!active || !active.refreshToken) return;
+  clearCookieRetryTimer();
+  const delay = Math.min(300_000, 5_000 * (2 ** Math.min(cookieRetryAttempt, 6)));
+  cookieRetryAttempt = Math.min(cookieRetryAttempt + 1, 7);
+  const scheduledAlias = active.userAlias;
+  const keepProactive = Boolean(wasProactive || proactiveCookieRefreshActive);
+  cookieRetryTimer = setTimeout(() => {
+    cookieRetryTimer = null;
+    if (activeUserAlias !== scheduledAlias) return;
+    if (signinStatus !== SigninStatus.SIGNIN_STATUS_NEEDS_COOKIE_EXCHANGE) return;
+    setProactiveCookieRefresh(keepProactive);
+    scheduleAuthUpdate();
+  }, delay);
+  cookieRetryTimer.unref?.();
+}
+
+function handlePowerResume() {
+  if (!initialized || initAsyncInFlight || pendingOAuth) return;
+  const active = findAccount(activeUserAlias);
+  if (!active || !active.refreshToken) return;
+  if (
+    signinStatus !== SigninStatus.SIGNIN_STATUS_SIGNED_IN &&
+    signinStatus !== SigninStatus.SIGNIN_STATUS_NEEDS_COOKIE_EXCHANGE &&
+    signinStatus !== SigninStatus.SIGNIN_STATUS_NEEDS_ACCESS_TOKEN_REFRESH
+  ) {
+    return;
+  }
+  const now = Date.now();
+  const tokenExp = Number(active.accessTokenExpirationTimeMs) || 0;
+  if (!active.accessToken || tokenExp <= now + TOKEN_PROACTIVE_LEAD_MS) {
+    argoLib.forceRefreshAccessToken('power_resume');
+    return;
+  }
+  if (signinStatus === SigninStatus.SIGNIN_STATUS_NEEDS_COOKIE_EXCHANGE) {
+    clearCookieRetryTimer();
+    setProactiveCookieRefresh(proactiveCookieRefreshActive || Boolean(active.hasSigninCookies));
+    scheduleAuthUpdate();
+    return;
+  }
+  const cookieExp = Number(active.signinCookiesExpirationTimeMs) || 0;
+  if (active.hasSigninCookies && cookieExp <= now + COOKIE_PROACTIVE_LEAD_MS) {
+    active.hasSigninCookies = false;
+    active.signinCookiesExpirationTimeMs = 0;
+    setProactiveCookieRefresh(true);
+    signinStatus = SigninStatus.SIGNIN_STATUS_NEEDS_COOKIE_EXCHANGE;
+    stateVersion++;
+    persistAccounts();
+    scheduleAuthUpdate();
+    return;
+  }
+  scheduleProactiveTimers();
+}
+
 function cleanupOnQuit() {
+  cookieRetryAttempt = 0;
   setProactiveCookieRefresh(false);
   clearProactiveTimers();
+  if (powerMonitorHookRegistered) {
+    powerMonitorHookRegistered = false;
+    try {
+      getElectron()?.powerMonitor?.removeListener?.('resume', handlePowerResume);
+    } catch {}
+  }
   cancelPendingOAuthInternal({restoreStatus: false, notify: false});
 }
 
@@ -713,6 +787,7 @@ function refreshAccessTokenInternal(reason, {silentInit = false} = {}) {
           acct.signinCookiesExpirationTimeMs = 0;
           persistAccounts();
           if (activeUserAlias === targetAlias) {
+            cookieRetryAttempt = 0;
             setProactiveCookieRefresh(false);
             clearProactiveTimers();
             signinStatus = SigninStatus.SIGNIN_STATUS_NEEDS_BROWSER_OAUTH;
@@ -1297,6 +1372,30 @@ const argoLib = {
       }
     }
 
+    if (!powerMonitorHookRegistered) {
+      const electron = getElectron();
+      const app = electron?.app;
+      const attachPowerMonitor = () => {
+        if (powerMonitorHookRegistered) return;
+        try {
+          const pm = getElectron()?.powerMonitor;
+          if (pm && typeof pm.on === 'function') {
+            powerMonitorHookRegistered = true;
+            pm.on('resume', handlePowerResume);
+          }
+        } catch {}
+      };
+      if (app && typeof app.isReady === 'function') {
+        if (app.isReady()) {
+          attachPowerMonitor();
+        } else if (typeof app.once === 'function') {
+          app.once('ready', attachPowerMonitor);
+        }
+      } else {
+        attachPowerMonitor();
+      }
+    }
+
     if (initialized) {
       if (
         !initAsyncInFlight &&
@@ -1310,6 +1409,7 @@ const argoLib = {
     }
 
     initialized = true;
+    cookieRetryAttempt = 0;
     setProactiveCookieRefresh(false);
     const {migrated} = loadAccountsFromDisk();
     stateVersion++;
@@ -1572,6 +1672,7 @@ const argoLib = {
               persistAccounts();
             }
             if (activeUserAlias === targetAlias) {
+              cookieRetryAttempt = 0;
               setProactiveCookieRefresh(false);
               clearProactiveTimers();
               signinStatus = SigninStatus.SIGNIN_STATUS_NEEDS_BROWSER_OAUTH;
@@ -1613,6 +1714,8 @@ const argoLib = {
   },
 
   reportCookieExchangeComplete(expirationTimeMs) {
+    cookieRetryAttempt = 0;
+    clearCookieRetryTimer();
     setProactiveCookieRefresh(false);
     const active = findAccount(activeUserAlias);
     if (!active) return;
@@ -1634,6 +1737,7 @@ const argoLib = {
     cancelPendingOAuthInternal({restoreStatus: false, notify: false});
     clearProactiveTimers();
     retryAttempt = 0;
+    cookieRetryAttempt = 0;
     setProactiveCookieRefresh(false);
 
     activeUserAlias = target.userAlias;
@@ -1671,6 +1775,7 @@ const argoLib = {
     cancelPendingOAuthInternal({restoreStatus: false, notify: false});
     clearProactiveTimers();
     retryAttempt = 0;
+    cookieRetryAttempt = 0;
     setProactiveCookieRefresh(false);
 
     if (activeUserAlias) {
@@ -1699,6 +1804,7 @@ const argoLib = {
       cancelPendingOAuthInternal({restoreStatus: false, notify: false});
       clearProactiveTimers();
       retryAttempt = 0;
+      cookieRetryAttempt = 0;
       setProactiveCookieRefresh(false);
       activeUserAlias = '';
       signinStatus = SigninStatus.SIGNIN_STATUS_NO_ACTIVE_ACCOUNT;
@@ -1727,6 +1833,7 @@ const argoLib = {
     cancelPendingOAuthInternal({restoreStatus: false, notify: false});
     clearProactiveTimers();
     retryAttempt = 0;
+    cookieRetryAttempt = 0;
     setProactiveCookieRefresh(false);
 
     accounts = [];
@@ -1888,6 +1995,8 @@ module.exports = {
   isNativeSignInEnabled,
   consumeProactiveCookieRefresh,
   isProactiveCookieRefreshActive,
+  notifyCookieExchangeFailed,
+  handlePowerResume,
   initConnectorBridge,
   connectorAuthFields,
   authorizeTasks,
