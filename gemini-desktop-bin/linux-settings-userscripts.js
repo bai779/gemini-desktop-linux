@@ -39,9 +39,12 @@
     devtools_menu_desc: 'Show "Inspect Element" and "Open DevTools" in the tray and right-click menus (including MiniChat).',
     devtools_env_forced: 'Forced on by GEMINI_SHOW_DEVTOOLS environment variable.',
     cdp_label: 'Enable local CDP debugging (random port)',
-    cdp_desc: 'Bind Chrome DevTools Protocol to a random 127.0.0.1 port so AI tools can inspect pages and develop scripts.',
+    cdp_desc: 'Bind Chrome DevTools Protocol to a random 127.0.0.1 port so AI tools can inspect pages and develop scripts. Takes effect after restarting Gemini.',
     cdp_env_forced: 'Forced on by GEMINI_ENABLE_CDP environment variable.',
     cdp_restart_required: 'Restart Gemini to apply the CDP setting change.',
+    cdp_restart_to_enable: 'Restart Gemini to start the local CDP debugging server.',
+    cdp_restart_to_disable: 'CDP remains active in this session. Restart Gemini to stop it.',
+    cdp_cli_override: 'CDP was started via CLI (--remote-debugging-port). This setting does not stop or change the current port.',
     cdp_active_endpoint: 'Listening on $1',
     cdp_active_pending: 'CDP enabled; waiting for active port...',
     cdp_inactive: 'CDP is currently inactive.',
@@ -455,6 +458,15 @@
           applyConfigUpdate({cdpEnabled: this.checked}, this);
         },
       });
+
+      const cdpCliWarn = document.createElement('div');
+      cdpCliWarn.className = 'inline-warning';
+      cdpCliWarn.id = 'cdp-cli-override-warning';
+      cdpCliWarn.style.display = 'none';
+      const cdpCliSpan = document.createElement('span');
+      cdpCliSpan.id = 'text-cdp-cli-override';
+      cdpCliWarn.appendChild(cdpCliSpan);
+      cdpToggle.textBox.appendChild(cdpCliWarn);
 
       const cdpEnvWarn = document.createElement('div');
       cdpEnvWarn.className = 'inline-warning';
@@ -898,10 +910,22 @@
     const cdpRestartText = document.getElementById('text-cdp-restart-warning');
     if (cdpRestartWarn && cdpRestartText) {
       if (cdp.restartRequired) {
-        cdpRestartText.textContent = msg(state, 'cdp_restart_required');
+        const key = cdp.enabled ? 'cdp_restart_to_enable' : 'cdp_restart_to_disable';
+        cdpRestartText.textContent = msg(state, key) || msg(state, 'cdp_restart_required');
         cdpRestartWarn.style.display = 'flex';
       } else {
         cdpRestartWarn.style.display = 'none';
+      }
+    }
+
+    const cdpCliWarn = document.getElementById('cdp-cli-override-warning');
+    const cdpCliText = document.getElementById('text-cdp-cli-override');
+    if (cdpCliWarn && cdpCliText) {
+      if (cdp.source === 'cli') {
+        cdpCliText.textContent = msg(state, 'cdp_cli_override');
+        cdpCliWarn.style.display = 'flex';
+      } else {
+        cdpCliWarn.style.display = 'none';
       }
     }
 

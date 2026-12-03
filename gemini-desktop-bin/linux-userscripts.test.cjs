@@ -667,4 +667,37 @@ test('configureCdp handles CLI switch, setting-based random port 0, DevToolsActi
     mgr.applyConfigPatch({cdpEnabled: false});
     assert.equal(mgr.getCdpInfo().restartRequired, true);
   }
+
+  // 3. Starting disabled then enabling flags restartRequired = true + i18n keys
+  {
+    const {root, builtinDir, env} = makeTempEnv(t);
+    let locale = 'en';
+    const mockApp = {
+      getLocale: () => locale,
+      getPath: () => root,
+      commandLine: {
+        hasSwitch: () => false,
+        getSwitchValue: () => '',
+        appendSwitch() { throw new Error('should not append when cdpEnabled is false'); },
+      },
+    };
+    const mgr = userscripts._createManagerForTests({env, builtinDir, userDataDir: root, electron: {app: mockApp}});
+    const offInfo = mgr.configureCdp();
+    assert.equal(offInfo.active, false);
+    assert.equal(offInfo.restartRequired, false);
+
+    mgr.applyConfigPatch({cdpEnabled: true});
+    const enabledInfo = mgr.getCdpInfo();
+    assert.equal(enabledInfo.enabled, true);
+    assert.equal(enabledInfo.active, false);
+    assert.equal(enabledInfo.restartRequired, true);
+
+    for (const loc of ['en', 'zh-CN', 'zh-TW']) {
+      locale = loc;
+      const m = mgr.getState().messages;
+      assert.ok(m.cdp_restart_to_enable && m.cdp_restart_to_enable.length > 0);
+      assert.ok(m.cdp_restart_to_disable && m.cdp_restart_to_disable.length > 0);
+      assert.ok(m.cdp_cli_override && m.cdp_cli_override.length > 0);
+    }
+  }
 });
