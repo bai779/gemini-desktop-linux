@@ -190,11 +190,12 @@ func detectSleepWake(prevWall, curWall time.Time, prevMono, curMono time.Duratio
 }
 
 // networkInterfacesFingerprint builds a deterministic sorted fingerprint of active
-// non-loopback network interfaces and their non-loopback addresses.
+// non-loopback network interfaces and their non-loopback, non-link-local addresses,
+// ignoring ephemeral container/VM virtual interfaces.
 func networkInterfacesFingerprint(ifaces []NetInterface) string {
 	entries := make([]string, 0, len(ifaces))
 	for _, iface := range ifaces {
-		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 || isIgnoredVirtualInterface(iface.Name) {
 			continue
 		}
 		validAddrs := make([]string, 0, len(iface.Addrs))
@@ -217,20 +218,48 @@ func networkInterfacesFingerprint(ifaces []NetInterface) string {
 	return strings.Join(entries, "|")
 }
 
+func isIgnoredVirtualInterface(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	if lower == "" {
+		return false
+	}
+	for _, prefix := range []string{
+		"veth",
+		"docker",
+		"br-",
+		"virbr",
+		"vmnet",
+		"podman",
+		"cni",
+		"flannel",
+		"cali",
+		"kube",
+		"lxc",
+		"lxd",
+		"vboxnet",
+		"vnic",
+	} {
+		if strings.HasPrefix(lower, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 func normalizeNonLoopbackAddr(raw string) (string, bool) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return "", false
 	}
 	if ip, ipNet, err := net.ParseCIDR(s); err == nil {
-		if ip == nil || ip.IsLoopback() || ip.IsUnspecified() {
+		if ip == nil || ip.IsLoopback() || ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
 			return "", false
 		}
 		ipNet.IP = ip
 		return ipNet.String(), true
 	}
 	if ip := net.ParseIP(s); ip != nil {
-		if ip.IsLoopback() || ip.IsUnspecified() {
+		if ip.IsLoopback() || ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
 			return "", false
 		}
 		return ip.String(), true

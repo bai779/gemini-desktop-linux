@@ -266,3 +266,38 @@ func TestClientCloseDropsConnectionForNextCall(t *testing.T) {
 		t.Fatalf("expected 2 distinct TCP connections after Close(), got %d (%v)", len(remotes), remotes)
 	}
 }
+
+func TestClientConfiguresHTTP2Keepalive(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		insecure bool
+	}{
+		{name: "https", insecure: false},
+		{name: "h2c", insecure: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client, err := NewClient(ClientConfig{
+				Endpoint: "example.com:443",
+				Insecure: tc.insecure,
+			})
+			if err != nil {
+				t.Fatalf("NewClient: %v", err)
+			}
+			defer client.Close()
+
+			tr, ok := client.httpClient().Transport.(*http.Transport)
+			if !ok {
+				t.Fatalf("expected *http.Transport, got %T", client.httpClient().Transport)
+			}
+			if tr.HTTP2 == nil {
+				t.Fatal("expected Transport.HTTP2 to be configured")
+			}
+			if tr.HTTP2.SendPingTimeout != http2SendPingTimeout {
+				t.Fatalf("SendPingTimeout = %v, want %v", tr.HTTP2.SendPingTimeout, http2SendPingTimeout)
+			}
+			if tr.HTTP2.PingTimeout != http2PingTimeout {
+				t.Fatalf("PingTimeout = %v, want %v", tr.HTTP2.PingTimeout, http2PingTimeout)
+			}
+		})
+	}
+}

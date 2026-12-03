@@ -501,10 +501,18 @@ func (a *App) Run(ctx context.Context) error {
 	return nil
 }
 
-func (a *App) handleEnvChange(_ string) {
+func isSleepOrStallEnvChange(reason string) bool {
+	return strings.Contains(reason, "clock_skew") || strings.Contains(reason, "tick_stall")
+}
+
+func (a *App) handleEnvChange(reason string) {
 	a.rpcClient.Close()
 	a.registrar.Trigger("env_change")
-	a.sessions.ReconnectAll("env_change")
+	if isSleepOrStallEnvChange(reason) {
+		a.sessions.ReconnectAll("env_change")
+	} else {
+		a.sessions.RetryFailed("env_change")
+	}
 }
 
 func (a *App) seedCLIAuth(ctx context.Context) error {

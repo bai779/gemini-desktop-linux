@@ -151,14 +151,24 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 	}, nil
 }
 
+const (
+	http2SendPingTimeout = 20 * time.Second
+	http2PingTimeout     = 15 * time.Second
+)
+
 func buildHTTPClient(scheme string, tlsCfg *tls.Config) *http.Client {
 	var transport *http.Transport
+	h2Cfg := &http.HTTP2Config{
+		SendPingTimeout: http2SendPingTimeout,
+		PingTimeout:     http2PingTimeout,
+	}
 	if scheme == "http" {
 		protocols := new(http.Protocols)
 		protocols.SetUnencryptedHTTP2(true)
 		transport = &http.Transport{
 			Protocols:         protocols,
 			ForceAttemptHTTP2: true,
+			HTTP2:             h2Cfg,
 		}
 	} else {
 		var cloned *tls.Config
@@ -172,6 +182,7 @@ func buildHTTPClient(scheme string, tlsCfg *tls.Config) *http.Client {
 			TLSClientConfig:   cloned,
 			Protocols:         protocols,
 			ForceAttemptHTTP2: true,
+			HTTP2:             h2Cfg,
 			DialContext: (&net.Dialer{
 				Timeout:   15 * time.Second,
 				KeepAlive: 30 * time.Second,

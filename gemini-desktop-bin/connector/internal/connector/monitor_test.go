@@ -23,18 +23,27 @@ import (
 func TestNetworkInterfacesFingerprintDeterministic(t *testing.T) {
 	ifacesA := []NetInterface{
 		{Name: "lo", Flags: net.FlagUp | net.FlagLoopback, Addrs: []string{"127.0.0.1/8", "::1/128"}},
-		{Name: "eth0", Flags: net.FlagUp, Addrs: []string{"192.168.1.20/24", "fe80::1/64"}},
-		{Name: "wlan0", Flags: 0, Addrs: []string{"10.0.0.5/24"}}, // down -> ignored
+		{Name: "eth0", Flags: net.FlagUp, Addrs: []string{"192.168.1.20/24", "fe80::1/64", "169.254.1.2/16"}},
+		{Name: "wlan0", Flags: 0, Addrs: []string{"10.0.0.5/24"}},                     // down -> ignored
 		{Name: "tun0", Flags: net.FlagUp, Addrs: []string{"0.0.0.0/0", "127.0.0.2/8"}}, // only loopback/unspec -> ignored
+		{Name: "veth6d09ecc", Flags: net.FlagUp, Addrs: []string{"fe80::1cf5:6dff:feab:5692/64", "172.17.0.2/16"}},
+		{Name: "docker0", Flags: net.FlagUp, Addrs: []string{"172.17.0.1/16"}},
+		{Name: "br-fa92c58a05c6", Flags: net.FlagUp, Addrs: []string{"172.22.0.1/16"}},
+		{Name: "vmnet1", Flags: net.FlagUp, Addrs: []string{"172.16.219.1/24"}},
+		{Name: "virbr0", Flags: net.FlagUp, Addrs: []string{"192.168.122.1/24"}},
+		{Name: "podman0", Flags: net.FlagUp, Addrs: []string{"10.88.0.1/16"}},
 	}
 	ifacesB := []NetInterface{
-		{Name: "eth0", Flags: net.FlagUp, Addrs: []string{"fe80::1/64", "192.168.1.20/24"}},
+		{Name: "eth0", Flags: net.FlagUp, Addrs: []string{"fe80::99/64", "192.168.1.20/24"}},
 	}
 
 	fpA := networkInterfacesFingerprint(ifacesA)
 	fpB := networkInterfacesFingerprint(ifacesB)
 	if fpA == "" || fpA != fpB {
-		t.Fatalf("expected identical non-empty fingerprints: A=%q B=%q", fpA, fpB)
+		t.Fatalf("expected identical non-empty fingerprints ignoring virtual/link-local: A=%q B=%q", fpA, fpB)
+	}
+	if strings.Contains(fpA, "fe80::") || strings.Contains(fpA, "169.254.") {
+		t.Fatalf("fingerprint leaked link-local address: %q", fpA)
 	}
 
 	ifacesC := []NetInterface{
@@ -42,6 +51,14 @@ func TestNetworkInterfacesFingerprintDeterministic(t *testing.T) {
 	}
 	if fpC := networkInterfacesFingerprint(ifacesC); fpC == fpA {
 		t.Fatalf("expected IP change to change fingerprint: %q", fpC)
+	}
+
+	ifacesRealTun := []NetInterface{
+		{Name: "eth0", Flags: net.FlagUp, Addrs: []string{"192.168.1.20/24"}},
+		{Name: "tun0", Flags: net.FlagUp, Addrs: []string{"10.8.0.2/24"}},
+	}
+	if fpTun := networkInterfacesFingerprint(ifacesRealTun); fpTun == fpA {
+		t.Fatalf("expected real tun0 IP to change fingerprint: %q", fpTun)
 	}
 }
 
@@ -568,5 +585,256 @@ func TestAppRunTerminatesCommandsAndSweepsOnStartup(t *testing.T) {
 	// TerminateAll should have removed chat-bg from CommandManager tracking.
 	if _, err := app.dispatcher.Commands.Status("chat-bg", cmdID, 0, 0); err == nil {
 		t.Fatalf("expected command %s to be terminated and untracked on App.Run exit", cmdID)
+	}
+}
+
+func TestAppHandleEnvChangeNetworkPreservesActiveStream(t *testing.T) {
+	var mu sync.Mutex
+	var registerCount int
+	var streamCount int
+	remoteAddrs := make(map[string]bool)
+	streamOpened := make(chan int, 4)
+
+	p := new(http.Protocols)
+	p.SetUnencryptedHTTP2(true)
+	h2cSrv := &http.Server{
+		Protocols: p,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			remoteAddrs[r.RemoteAddr] = true
+			mu.Unlock()
+
+			switch r.URL.Path {
+			case rpc.MethodRegister:
+				_, _ = rpc.ReadFrame(r.Body)
+				mu.Lock()
+				registerCount++
+				mu.Unlock()
+				rb, _ := proto.Marshal(&proto.RegisterDeviceResponse{FCMToken: "dev-net"})
+				w.Header().Set("Content-Type", "application/grpc")
+				w.Header().Set("Trailer", "Grpc-Status")
+				w.WriteHeader(http.StatusOK)
+				_ = rpc.WriteFrame(w, rb)
+				w.Header().Set("Grpc-Status", "0")
+			case rpc.MethodExecuteRemote:
+				if _, err := rpc.ReadFrame(r.Body); err != nil {
+					return
+				}
+				mu.Lock()
+				streamCount++
+				n := streamCount
+				mu.Unlock()
+				w.Header().Set("Content-Type", "application/grpc")
+				w.Header().Set("Trailer", "Grpc-Status")
+				w.WriteHeader(http.StatusOK)
+				ack, _ := proto.Marshal(&proto.ExecuteRemoteToolsResponse{
+					ConnectAck: &proto.RemoteToolConnectResponse{Connected: true},
+				})
+				_ = rpc.WriteFrame(w, ack)
+				if fl, ok := w.(http.Flusher); ok {
+					fl.Flush()
+				}
+				streamOpened <- n
+				_, _ = rpc.ReadFrame(r.Body)
+			}
+		}),
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = h2cSrv.Serve(ln) }()
+	defer h2cSrv.Close()
+
+	app, err := NewApp(Options{
+		SessionPipe:        filepath.Join(t.TempDir(), "conn.sock"),
+		StateDir:           t.TempDir(),
+		ServerOverride:     ln.Addr().String(),
+		Insecure:           true,
+		DeviceID:           "dev-net",
+		AccessToken:        "tok-net",
+		AccountKey:         "acct-net",
+		SessionRoutingKeys: []string{"chat-net"},
+		Logger:             log.New(&bytes.Buffer{}, "", 0),
+	})
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	app.registrar.debounce = 30 * time.Millisecond
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runDone := make(chan error, 1)
+	go func() { runDone <- app.Run(ctx) }()
+
+	select {
+	case n := <-streamOpened:
+		if n != 1 {
+			t.Fatalf("expected initial stream 1, got %d", n)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for initial stream")
+	}
+
+	app.handleEnvChange("network_change")
+
+	select {
+	case n := <-streamOpened:
+		t.Fatalf("network_change must preserve healthy stream without reopening, got stream %d", n)
+	case <-time.After(250 * time.Millisecond):
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		rc := registerCount
+		ac := len(remoteAddrs)
+		mu.Unlock()
+		if rc >= 1 && ac >= 2 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	mu.Lock()
+	rc := registerCount
+	ac := len(remoteAddrs)
+	sc := streamCount
+	mu.Unlock()
+	if rc < 1 {
+		t.Fatalf("expected RegisterDevice triggered on network_change, got %d", rc)
+	}
+	if ac < 2 {
+		t.Fatalf("expected fresh TCP connection for new unary RPC after network_change, got %d", ac)
+	}
+	if sc != 1 {
+		t.Fatalf("expected streamCount == 1, got %d", sc)
+	}
+
+	cancel()
+	select {
+	case err := <-runDone:
+		if err != nil {
+			t.Fatalf("App.Run exited with error: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("App.Run did not exit")
+	}
+}
+
+func TestSessionManagerReconcileKeepsActiveStreamWhileTokenRefreshing(t *testing.T) {
+	var streamSeq atomic.Int32
+	streamOpened := make(chan int32, 4)
+
+	p := new(http.Protocols)
+	p.SetUnencryptedHTTP2(true)
+	h2cSrv := &http.Server{
+		Protocols: p,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if _, err := rpc.ReadFrame(r.Body); err != nil {
+				return
+			}
+			seq := streamSeq.Add(1)
+			w.Header().Set("Content-Type", "application/grpc")
+			w.Header().Set("Trailer", "Grpc-Status")
+			w.WriteHeader(http.StatusOK)
+			ack, _ := proto.Marshal(&proto.ExecuteRemoteToolsResponse{
+				ConnectAck: &proto.RemoteToolConnectResponse{Connected: true},
+			})
+			_ = rpc.WriteFrame(w, ack)
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush()
+			}
+			streamOpened <- seq
+			_, _ = rpc.ReadFrame(r.Body)
+		}),
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = h2cSrv.Serve(ln) }()
+	defer h2cSrv.Close()
+
+	client, err := rpc.NewClient(rpc.ClientConfig{
+		Endpoint:      ln.Addr().String(),
+		Insecure:      true,
+		TokenProvider: rpc.StaticTokenProvider("tok"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	var authMu sync.Mutex
+	acctKey := "acct-1"
+	acctSeq := uint64(1)
+	tokenValid := true
+
+	var needTokCount atomic.Int32
+	var endedMu sync.Mutex
+	var ended []string
+
+	sm := NewSessionManager(SessionManagerConfig{
+		Opener:   client.ExecuteRemoteTools,
+		DeviceID: func() string { return "dev-1" },
+		AuthState: func() (string, uint64, bool) {
+			authMu.Lock()
+			defer authMu.Unlock()
+			return acctKey, acctSeq, tokenValid
+		},
+		OnNeedToken: func() {
+			needTokCount.Add(1)
+		},
+		OnSessionEnd: func(chatID string) {
+			endedMu.Lock()
+			ended = append(ended, chatID)
+			endedMu.Unlock()
+		},
+		Logger: log.New(&bytes.Buffer{}, "", 0),
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sm.SetDesired(ctx, []string{"chat-tok"})
+
+	select {
+	case seq := <-streamOpened:
+		if seq != 1 {
+			t.Fatalf("expected stream 1, got %d", seq)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for stream")
+	}
+
+	// Simulate cached token entering 15s expiry margin for the same signed-in account.
+	authMu.Lock()
+	tokenValid = false
+	authMu.Unlock()
+
+	sm.Reconcile(ctx)
+	if needTokCount.Load() < 1 {
+		t.Fatalf("expected OnNeedToken called when !tokenValid")
+	}
+	endedMu.Lock()
+	if len(ended) != 0 {
+		endedMu.Unlock()
+		t.Fatalf("active stream must NOT be cancelled during token refresh window, got ended=%v", ended)
+	}
+	endedMu.Unlock()
+
+	// Explicit sign-out clears acctKey -> active stream must be cancelled and OnSessionEnd called.
+	authMu.Lock()
+	acctKey = ""
+	acctSeq++
+	authMu.Unlock()
+
+	sm.Reconcile(ctx)
+	sm.Wait()
+
+	endedMu.Lock()
+	defer endedMu.Unlock()
+	if len(ended) != 1 || ended[0] != "chat-tok" {
+		t.Fatalf("expected OnSessionEnd([chat-tok]) on sign-out, got %v", ended)
 	}
 }

@@ -156,6 +156,25 @@ func (sm *SessionManager) ReconnectAll(reason string) {
 	}
 }
 
+// RetryFailed clears terminal failure latches so failed desired sessions can
+// recover without tearing down currently healthy active streams.
+func (sm *SessionManager) RetryFailed(reason string) {
+	sm.mu.Lock()
+	count := len(sm.failed)
+	if count == 0 {
+		sm.mu.Unlock()
+		return
+	}
+	sm.log.Printf("[connector] Retrying %d failed session(s) (%s).", count, reason)
+	clear(sm.failed)
+	ctx := sm.rootCtx
+	sm.mu.Unlock()
+
+	if ctx != nil && ctx.Err() == nil {
+		sm.Reconcile(ctx)
+	}
+}
+
 // Reconcile starts missing sessions and cancels removed or account-stale sessions.
 func (sm *SessionManager) Reconcile(ctx context.Context) {
 	if ctx == nil || ctx.Err() != nil {
@@ -179,7 +198,7 @@ func (sm *SessionManager) Reconcile(ctx context.Context) {
 
 	var endedChatIDs []string
 	for key, sess := range sm.active {
-		if !desiredSet[key] || !tokenValid || devID == "" || sess.acctKey != acctKey || sess.acctSeq != acctSeq {
+		if !desiredSet[key] || devID == "" || acctKey == "" || sess.acctKey != acctKey || sess.acctSeq != acctSeq {
 			sess.cancel()
 			delete(sm.active, key)
 			endedChatIDs = append(endedChatIDs, sm.markEndedLocked(sess)...)
@@ -276,7 +295,7 @@ func (sm *SessionManager) runLoop(ctx context.Context, sess *managedSession, dev
 		if ctx.Err() != nil {
 			return
 		}
-		completed, err := sm.runSingleStream(ctx, sess, devID)
+		completed, connected, err := sm.runSingleStream(ctx, sess, devID)
 		if completed {
 			sm.mu.Lock()
 			sm.failed[sess.key] = sess.startGen
@@ -285,6 +304,9 @@ func (sm *SessionManager) runLoop(ctx context.Context, sess *managedSession, dev
 		}
 		if ctx.Err() != nil {
 			return
+		}
+		if connected {
+			backoff = sessionRetryBase
 		}
 		if err != nil {
 			sm.log.Printf("[connector] Session %s stream error: %v", sess.key, err)
@@ -304,10 +326,10 @@ func (sm *SessionManager) runLoop(ctx context.Context, sess *managedSession, dev
 	}
 }
 
-func (sm *SessionManager) runSingleStream(ctx context.Context, sess *managedSession, devID string) (terminal bool, err error) {
+func (sm *SessionManager) runSingleStream(ctx context.Context, sess *managedSession, devID string) (terminal bool, connected bool, err error) {
 	stream, err := sm.opener(ctx)
 	if err != nil {
-		return false, fmt.Errorf("open ExecuteRemoteTools stream: %w", err)
+		return false, false, fmt.Errorf("open ExecuteRemoteTools stream: %w", err)
 	}
 	defer stream.Close()
 
@@ -317,7 +339,7 @@ func (sm *SessionManager) runSingleStream(ctx context.Context, sess *managedSess
 			DeviceID:          devID,
 		},
 	}); err != nil {
-		return false, fmt.Errorf("send connect: %w", err)
+		return false, false, fmt.Errorf("send connect: %w", err)
 	}
 	sm.log.Printf("[connector] Connected. Waiting for tool calls...")
 
@@ -326,17 +348,18 @@ func (sm *SessionManager) runSingleStream(ctx context.Context, sess *managedSess
 		if err != nil {
 			if errors.Is(err, io.EOF) {
 				sm.log.Printf("[connector] Server closed the stream.")
-				return false, nil
+				return false, connected, nil
 			}
-			return false, fmt.Errorf("recv: %w", err)
+			return false, connected, fmt.Errorf("recv: %w", err)
 		}
 
 		if resp.ConnectAck != nil {
 			sm.log.Printf("[connector] ConnectAck: connected=%v", resp.ConnectAck.Connected)
 			if !resp.ConnectAck.Connected {
 				sm.log.Printf("[connector] Server reports no active session; closing.")
-				return true, nil
+				return true, connected, nil
 			}
+			connected = true
 		}
 
 		if resp.ToolCall != nil && len(resp.ToolCall.FunctionCalls) > 0 {
@@ -381,14 +404,14 @@ func (sm *SessionManager) runSingleStream(ctx context.Context, sess *managedSess
 					FunctionResponses: responses,
 				},
 			}); err != nil {
-				return false, fmt.Errorf("send tool result: %w", err)
+				return false, connected, fmt.Errorf("send tool result: %w", err)
 			}
 			sm.log.Printf("[connector] ToolResult sent (%d response(s)).", len(responses))
 		}
 
 		if resp.SessionComplete != nil {
 			sm.log.Printf("[connector] SessionComplete.")
-			return true, nil
+			return true, connected, nil
 		}
 	}
 }
