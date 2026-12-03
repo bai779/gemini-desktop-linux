@@ -113,12 +113,13 @@ ensure_unpacked_asar() {
 ensure_go_deps() {
   require_cmd go sha256sum awk
   local go_mod_cache="${CACHE_DIR}/go-mod"
+  local go_cache="${CACHE_DIR}/go-cache"
   local stamp="${go_mod_cache}/.connector-gomod.sha256"
   local desired
   desired="$(sha256sum "${SRC_DIR}/connector/go.mod" "${SRC_DIR}/connector/go.sum" | sha256sum | awk '{print $1}')"
-  mkdir -p "$go_mod_cache"
+  mkdir -p "$go_mod_cache" "$go_cache"
   if [[ -f "$stamp" ]] && [[ "$(cat "$stamp")" == "$desired" ]]; then
-    if (cd "${SRC_DIR}/connector" && GOPROXY=off GOMODCACHE="$go_mod_cache" go list -m all >/dev/null 2>&1); then
+    if (cd "${SRC_DIR}/connector" && GOPROXY=off GOCACHE="$go_cache" GOMODCACHE="$go_mod_cache" go list -mod=readonly -test ./... >/dev/null 2>&1); then
       return 0
     fi
   fi
@@ -130,21 +131,52 @@ ensure_go_deps() {
   printf '%s\n' "$desired" > "$stamp"
 }
 
+ensure_patched_app() {
+  ensure_unpacked_asar
+  local unpacked="${CACHE_DIR}/unpacked-${PKGVER}"
+  local patched="${CACHE_DIR}/patched-${PKGVER}"
+  local stamp="${patched}/.patch-key"
+  local ast_ver
+  ast_ver="$(ast-grep --version 2>/dev/null || true)"
+  local desired
+  desired="$(
+    {
+      printf '%s\n' "$PKGVER" "$CRX_SHA256" "$ast_ver"
+      sha256_file "${SRC_DIR}/prepare.cjs"
+      sha256_file "${SRC_DIR}/linux-patches.json"
+    } | sha256sum | awk '{print $1}'
+  )"
+
+  if [[ -f "$stamp" ]] && [[ "$(cat "$stamp")" == "$desired" ]] && \
+     [[ -f "${patched}/app/src/main.js" ]] && [[ -f "${patched}/app/package.json" ]]; then
+    return 0
+  fi
+
+  local work="${CACHE_DIR}/patch-work-${PKGVER}.$$"
+  rm -rf "$work" "$patched"
+  mkdir -p "$work" "$patched"
+  cp -a "${unpacked}/app" "${work}/app"
+  rm -f "${work}/app/src/gemini_native.node" "${work}/app/assets/icon.ico"
+
+  GEMINI_PKGVER="${PKGVER}" node "${SRC_DIR}/prepare.cjs" "${work}/app" "${SRC_DIR}/linux-patches.json"
+  mv "${work}/app" "${patched}/app"
+  rm -rf "$work"
+  printf '%s\n' "$desired" > "$stamp"
+}
+
 stage_app() {
   local dest_dir="$1"
   local profile="$2" # debug | release
   require_cmd node ast-grep cargo go
 
-  ensure_unpacked_asar
+  ensure_patched_app
   ensure_go_deps
-  local unpacked="${CACHE_DIR}/unpacked-${PKGVER}"
+  local patched="${CACHE_DIR}/patched-${PKGVER}"
   local app_dir="${dest_dir}/app"
   rm -rf "$app_dir"
   mkdir -p "$dest_dir"
-  cp -a "${unpacked}/app" "$app_dir"
-  rm -f "${app_dir}/src/gemini_native.node" "${app_dir}/assets/icon.ico"
+  cp -a "${patched}/app" "$app_dir"
 
-  GEMINI_PKGVER="${PKGVER}" node "${SRC_DIR}/prepare.cjs" "$app_dir" "${SRC_DIR}/linux-patches.json"
   install -Dm644 "${SRC_DIR}/linux.cjs" "${app_dir}/src/linux.cjs"
   install -Dm644 "${SRC_DIR}/linux-auth.cjs" "${app_dir}/src/linux-auth.cjs"
   install -Dm644 "${SRC_DIR}/linux-userscripts.cjs" "${app_dir}/src/linux-userscripts.cjs"
