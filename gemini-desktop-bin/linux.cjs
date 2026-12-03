@@ -159,12 +159,15 @@ function findMainWebContents() {
   return childWcs.find(wc => wc.getType?.() !== 'devtools' && !isInternalOverlayUrl(wc.getURL?.())) || null;
 }
 
-function openDevTools() {
-  const win = mainWindow();
-  if (!win || !win.isVisible?.() || win.isMinimized?.()) {
-    emit?.({cmd: 'SHOW'});
+function openDevTools(targetWc) {
+  let wc = targetWc && !targetWc.isDestroyed?.() ? targetWc : null;
+  if (!wc) {
+    const win = mainWindow();
+    if (!win || !win.isVisible?.() || win.isMinimized?.()) {
+      emit?.({cmd: 'SHOW'});
+    }
+    wc = findMainWebContents();
   }
-  const wc = findMainWebContents();
   if (!wc || wc.isDestroyed()) return false;
   if (wc.isDevToolsOpened?.()) {
     wc.devToolsWebContents?.focus?.();
@@ -1530,6 +1533,7 @@ module.exports = {
   setSandboxPolicy,
   settingsMessages,
   desktopSettingsLabel,
+  trayDevToolsLabel,
   trackMainWindowBounds,
   hideMainWindow,
   showMainWindow,

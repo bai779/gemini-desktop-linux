@@ -1109,5 +1109,15 @@
     "metadata": {"expectedMatches": "1"},
     "rule": {"pattern": "<script src=\"settings.js\"></script>"},
     "fix": "<script src=\"settings.js\"></script><script src=\"linux-settings-userscripts.js\"></script>"
+  },
+  {
+    "id": "linux-context-menu-devtools",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {
+      "pattern": "$U === \"dev\" && $S.push({type: \"separator\"}, {label: $V(\"inspect_element\"), click: () => { $E.isDestroyed() || $E.inspectElement($T.x, $T.y) }})"
+    },
+    "fix": "$S.push({type: \"separator\"}, {label: $V(\"inspect_element\"), click: () => { if (!$E.isDestroyed()) { $E.isDevToolsOpened() || $E.openDevTools({mode: \"detach\"}); $E.inspectElement($T.x, $T.y); } }}, {label: require(\"./linux.cjs\").trayDevToolsLabel(), click: () => { require(\"./linux.cjs\").openDevTools($E); }})"
   }
 ]
