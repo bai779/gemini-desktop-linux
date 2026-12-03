@@ -1,9 +1,9 @@
 // @name Auto Allow Actions
 // @name:zh-CN 自动允许全部操作
 // @name:zh-TW 自動允許全部操作
-// @description Automatically approve Gemini action prompts (browser actions, Workspace apps, task plans, Deep Research) with safety guards and a quick toggle
-// @description:zh-CN 自动允许 Gemini 的操作授权与确认请求（自动浏览、Workspace 关联应用、任务方案、Deep Research 等），内置防误触保护与快捷控制开关
-// @description:zh-TW 自動允許 Gemini 的操作授權與確認請求（自動瀏覽、Workspace 關聯應用、任務方案、Deep Research 等），內建防誤觸保護與快捷控制開關
+// @description Automatically approve Gemini action prompts (browser actions, Workspace apps, task plans, Deep Research) with safety guards. Quick toggle & settings sit in the input box bottom-left toolbar.
+// @description:zh-CN 自动允许 Gemini 的操作授权与确认请求（自动浏览、Workspace 关联应用、任务方案、Deep Research 等），内置防误触保护。快捷开关与设置入口位于输入框左下角工具栏。
+// @description:zh-TW 自動允許 Gemini 的操作授權與確認請求（自動瀏覽、Workspace 關聯應用、任務方案、Deep Research 等），內建防誤觸保護。快捷開關與設定入口位於輸入框左下角工具列。
 // @target all
 
 const CONFIG_KEY = 'gemini-userscript:auto-allow-actions:config';
@@ -84,6 +84,16 @@ const I18N = {
     zh_CN: '自动允许设置',
     zh_TW: '自動允許設定',
     en: 'Auto-allow settings',
+  },
+  badge_active: {
+    zh_CN: '已开启',
+    zh_TW: '已開啟',
+    en: 'Active',
+  },
+  badge_paused: {
+    zh_CN: '已暂停',
+    zh_TW: '已暫停',
+    en: 'Paused',
   },
   panel_policy_label: {
     zh_CN: '授权优先级',
@@ -270,56 +280,121 @@ const CSS = `
     gap: 6px;
   }
 }
+@keyframes gdu-auto-allow-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
 .gdu-auto-allow-popover {
   position: fixed;
   z-index: 9999;
-  width: 304px;
+  width: 320px;
   max-width: calc(100vw - 24px);
-  padding: 14px;
+  padding: 16px;
   border-radius: var(--gem-sys-shape--corner-large-increased, 20px);
   background: var(--lumi-sys-color--surface-bright, var(--gem-sys-color--surface-container, #ffffff));
   color: var(--lumi-sys-color--on-surface, var(--gem-sys-color--on-surface, #1f1f1f));
   border: 1px solid var(--lumi-sys-color--on-surface-low, var(--gem-sys-color--outline-variant, #e1e3e1));
-  box-shadow: var(--lumi-sys-elevation--level2, 0 8px 28px rgba(0, 0, 0, 0.16));
+  box-shadow: var(--lumi-sys-elevation--level2, 0 4px 24px rgba(0, 0, 0, 0.14));
   font-family: "Google Sans Flex", "Google Sans", "Helvetica Neue", sans-serif;
-  font-size: 12.5px;
-  line-height: 1.45;
+  font-size: var(--gem-sys-typography-type-scale--body-s-font-size, 13px);
+  font-weight: var(--gem-sys-typography-type-scale--body-s-font-weight, 400);
+  line-height: var(--gem-sys-typography-type-scale--body-s-line-height, 21px);
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
+  transform-origin: bottom left;
+  animation: gdu-auto-allow-pop-in 140ms cubic-bezier(0.2, 0, 0, 1);
 }
 .gdu-auto-allow-popover * {
   box-sizing: border-box;
 }
+.gdu-auto-allow-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
 .gdu-auto-allow-panel-title {
-  font-size: 13.5px;
-  font-weight: 600;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 20px;
+  color: var(--lumi-sys-color--on-surface, var(--gem-sys-color--on-surface, #1f1f1f));
+}
+.gdu-auto-allow-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 10px;
+  border: none;
+  border-radius: var(--gem-sys-shape--corner-full, 9999px);
+  background: var(--lumi-sys-color--positive-container, var(--gem-sys-color--green-low, #daf9d4));
+  color: var(--lumi-sys-color--on-positive-container, var(--gem-sys-color--green-primary, #006c35));
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  outline: none;
+  flex-shrink: 0;
+  transition: filter 150ms ease, background-color 150ms ease, color 150ms ease;
+}
+.gdu-auto-allow-status-pill:hover {
+  filter: brightness(0.96);
+}
+.gdu-auto-allow-status-pill:focus-visible {
+  outline: 2px solid var(--gem-sys-color--primary, #0b57d0);
+  outline-offset: 2px;
+}
+.gdu-auto-allow-status-pill-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: currentColor;
+  flex-shrink: 0;
+}
+.gdu-auto-allow-status-pill.is-paused {
+  background: var(--lumi-sys-color--on-surface-low, var(--gem-sys-color--surface-container-high, rgba(0, 0, 0, 0.08)));
+  color: var(--lumi-sys-color--on-surface-variant, var(--gem-sys-color--on-surface-variant, #444746));
+}
+.gdu-auto-allow-section {
+  display: flex;
+  flex-direction: column;
 }
 .gdu-auto-allow-field-label {
   font-size: 12px;
   font-weight: 500;
+  line-height: 16px;
   color: var(--lumi-sys-color--on-surface-variant, var(--gem-sys-color--on-surface-variant, #444746));
-  margin-bottom: 4px;
+  margin-bottom: 6px;
 }
 .gdu-auto-allow-segmented {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
-  gap: 4px;
+  gap: 3px;
   padding: 3px;
   border-radius: var(--gem-sys-shape--corner-full, 9999px);
   background: var(--lumi-sys-color--surface-dim, var(--gem-sys-color--surface-container-high, #f2f0f0));
   border: none;
 }
 .gdu-auto-allow-seg-btn {
-  padding: 5px 6px;
+  height: 30px;
+  padding: 0 8px;
   border: none;
   border-radius: var(--gem-sys-shape--corner-full, 9999px);
   background: transparent;
   color: var(--lumi-sys-color--on-surface, var(--gem-sys-color--on-surface, #1f1f1f));
   font-family: inherit;
-  font-size: 11.5px;
-  font-weight: 500;
+  font-size: 12.5px;
+  font-weight: 400;
+  line-height: 30px;
   cursor: pointer;
   white-space: nowrap;
   overflow: hidden;
@@ -332,46 +407,105 @@ const CSS = `
 .gdu-auto-allow-seg-btn.gdu-auto-allow-selected {
   background: var(--lumi-sys-color-acc-color--accent-container, var(--gem-sys-color--primary-container, #dcf1ff));
   color: var(--lumi-sys-color--on-surface, var(--gem-sys-color--on-primary-container, #0842a0));
-  font-weight: 600;
+  font-weight: 500;
 }
 .gdu-auto-allow-checks {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 2px;
   padding: 8px 0;
   border-top: 1px solid var(--lumi-sys-color--on-surface-low, var(--gem-sys-color--outline-variant, #e1e3e1));
   border-bottom: 1px solid var(--lumi-sys-color--on-surface-low, var(--gem-sys-color--outline-variant, #e1e3e1));
 }
 .gdu-auto-allow-check {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 8px;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 36px;
+  padding: 6px 10px;
+  margin: 0 -6px;
+  border-radius: var(--gem-sys-shape--corner-medium, 12px);
   cursor: pointer;
   user-select: none;
-  font-size: 12px;
+  font-size: 13px;
+  line-height: 1.35;
+  color: var(--lumi-sys-color--on-surface, var(--gem-sys-color--on-surface, #1f1f1f));
+  transition: background-color 150ms ease;
+}
+.gdu-auto-allow-check:hover {
+  background: var(--lumi-sys-color-states--hover-on-surface, color-mix(in srgb, var(--gem-sys-color--on-surface, #1f1f1f) 8%, transparent));
+}
+.gdu-auto-allow-check:active {
+  background: var(--lumi-sys-color-states--pressed-on-surface, color-mix(in srgb, var(--gem-sys-color--on-surface, #1f1f1f) 12%, transparent));
+}
+.gdu-auto-allow-check:has(input:focus-visible) {
+  outline: 2px solid var(--gem-sys-color--primary, #0b57d0);
+  outline-offset: -2px;
+}
+.gdu-auto-allow-check-label {
+  flex: 1;
+  min-width: 0;
 }
 .gdu-auto-allow-check input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
   margin: 0;
-  width: 15px;
-  height: 15px;
-  accent-color: var(--gem-sys-color--primary, #0b57d0);
-  cursor: pointer;
+  pointer-events: none;
+}
+.gdu-auto-allow-switch {
+  position: relative;
+  width: 34px;
+  height: 20px;
+  border-radius: var(--gem-sys-shape--corner-full, 9999px);
+  background: var(--lumi-sys-color--on-surface-low, var(--gem-sys-color--surface-container-highest, rgba(0, 0, 0, 0.14)));
   flex-shrink: 0;
+  transition: background-color 160ms ease;
+}
+.gdu-auto-allow-switch::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: var(--lumi-sys-color--surface-bright, #ffffff);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+  transition: transform 160ms cubic-bezier(0.2, 0, 0, 1);
+}
+.gdu-auto-allow-check input:checked + .gdu-auto-allow-switch {
+  background: var(--lumi-sys-color-acc-color--accent-fixed, var(--gem-sys-color--primary, #0b57d0));
+}
+.gdu-auto-allow-check input:checked + .gdu-auto-allow-switch::after {
+  transform: translateX(14px);
 }
 .gdu-auto-allow-input {
   width: 100%;
-  padding: 7px 10px;
+  height: 36px;
+  padding: 0 12px;
   border-radius: var(--gem-sys-shape--corner-medium, 12px);
   border: 1px solid transparent;
   background: var(--lumi-sys-color--surface-dim, var(--gem-sys-color--surface-container-high, #f2f0f0));
   color: var(--lumi-sys-color--on-surface, var(--gem-sys-color--on-surface, #1f1f1f));
   font-family: inherit;
-  font-size: 12px;
+  font-size: 13px;
   outline: none;
-  transition: border-color 150ms ease;
+  transition: border-color 150ms ease, background-color 150ms ease, box-shadow 150ms ease;
+}
+.gdu-auto-allow-input::placeholder {
+  color: var(--lumi-sys-color--on-surface-variant, var(--gem-sys-color--on-surface-variant, #747775));
+}
+.gdu-auto-allow-input:hover {
+  border-color: var(--lumi-sys-color--on-surface-low, var(--gem-sys-color--outline-variant, #c4c7c5));
 }
 .gdu-auto-allow-input:focus {
-  border-color: var(--gem-sys-color--primary, #0b57d0);
+  background: var(--lumi-sys-color--surface-bright, var(--gem-sys-color--surface, #ffffff));
+  border-color: var(--lumi-sys-color-acc-color--accent-fixed, var(--gem-sys-color--primary, #0b57d0));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--lumi-sys-color-acc-color--accent-fixed, var(--gem-sys-color--primary, #0b57d0)) 18%, transparent);
 }
 `;
 
@@ -488,6 +622,7 @@ let widgetMainBtn = null;
 let widgetText = null;
 let widgetSettingsBtn = null;
 let popoverEl = null;
+let popoverStatusPill = null;
 
 function trackTimeout(fn, delay) {
   const id = setTimeout(() => {
@@ -847,7 +982,20 @@ function clearFlashTimer() {
   }
 }
 
+function syncPopoverStatusPill() {
+  if (!popoverStatusPill) return;
+  const textEl = popoverStatusPill.querySelector?.('.gdu-auto-allow-status-pill-text');
+  if (config.enabled) {
+    popoverStatusPill.classList.remove('is-paused');
+    if (textEl) textEl.textContent = tr('badge_active');
+  } else {
+    popoverStatusPill.classList.add('is-paused');
+    if (textEl) textEl.textContent = tr('badge_paused');
+  }
+}
+
 function updateWidgetUI(lastActionLabel) {
+  syncPopoverStatusPill();
   if (!widgetRoot || !widgetText) return;
 
   if (!config.enabled) {
@@ -886,6 +1034,7 @@ function closePopover() {
     popoverEl.remove();
     popoverEl = null;
   }
+  popoverStatusPill = null;
   if (widgetSettingsBtn) {
     widgetSettingsBtn.setAttribute('aria-expanded', 'false');
   }
@@ -896,15 +1045,15 @@ function positionPopover(pop, anchor) {
     ? anchor.getBoundingClientRect()
     : {left: 700, right: 900, top: 650, bottom: 686};
   const popRect = typeof pop.getBoundingClientRect === 'function' ? pop.getBoundingClientRect() : null;
-  const popWidth = popRect && popRect.width > 0 ? popRect.width : 304;
-  const popHeight = popRect && popRect.height > 0 ? popRect.height : 296;
+  const popWidth = popRect && popRect.width > 0 ? popRect.width : 320;
+  const popHeight = popRect && popRect.height > 0 ? popRect.height : 336;
   const vw = window.innerWidth || 1024;
   const vh = window.innerHeight || 768;
   const isFloating = Boolean(anchor.classList?.contains('gdu-auto-allow-floating'));
   const rawLeft = isFloating ? rect.right - popWidth : rect.left;
   const left = Math.max(12, Math.min(rawLeft, vw - popWidth - 12));
-  const topAbove = rect.top - popHeight - 8;
-  const topBelow = rect.bottom + 8;
+  const topAbove = rect.top - popHeight - 10;
+  const topBelow = rect.bottom + 10;
   const rawTop = topAbove >= 12 ? topAbove : topBelow;
   const top = Math.max(12, Math.min(rawTop, vh - popHeight - 12));
   pop.style.left = `${Math.round(left)}px`;
@@ -922,15 +1071,38 @@ function openPopover() {
   pop.setAttribute('role', 'dialog');
   pop.setAttribute('aria-label', tr('panel_title'));
 
+  const head = document.createElement('div');
+  head.className = 'gdu-auto-allow-panel-head';
   const title = document.createElement('div');
   title.className = 'gdu-auto-allow-panel-title';
   title.textContent = tr('panel_title');
-  pop.appendChild(title);
+  const statusPill = document.createElement('button');
+  statusPill.type = 'button';
+  statusPill.className = 'gdu-auto-allow-status-pill';
+  statusPill.title = tr('widget_tooltip');
+  const pillDot = document.createElement('span');
+  pillDot.className = 'gdu-auto-allow-status-pill-dot';
+  const pillText = document.createElement('span');
+  pillText.className = 'gdu-auto-allow-status-pill-text';
+  statusPill.appendChild(pillDot);
+  statusPill.appendChild(pillText);
+  statusPill.addEventListener('click', ev => {
+    ev.stopPropagation();
+    saveConfigPatch({enabled: !config.enabled});
+    if (config.enabled) scheduleScan();
+  });
+  popoverStatusPill = statusPill;
+  syncPopoverStatusPill();
+  head.appendChild(title);
+  head.appendChild(statusPill);
+  pop.appendChild(head);
 
+  const policySection = document.createElement('div');
+  policySection.className = 'gdu-auto-allow-section';
   const policyLabel = document.createElement('div');
   policyLabel.className = 'gdu-auto-allow-field-label';
   policyLabel.textContent = tr('panel_policy_label');
-  pop.appendChild(policyLabel);
+  policySection.appendChild(policyLabel);
 
   const seg = document.createElement('div');
   seg.className = 'gdu-auto-allow-segmented';
@@ -963,13 +1135,17 @@ function openPopover() {
     seg.appendChild(b);
   }
   syncPolicyButtons();
-  pop.appendChild(seg);
+  policySection.appendChild(seg);
+  pop.appendChild(policySection);
 
   const checksBox = document.createElement('div');
   checksBox.className = 'gdu-auto-allow-checks';
   const makeCheck = (key, labelKey) => {
     const lbl = document.createElement('label');
     lbl.className = 'gdu-auto-allow-check';
+    const span = document.createElement('span');
+    span.className = 'gdu-auto-allow-check-label';
+    span.textContent = tr(labelKey);
     const input = document.createElement('input');
     input.type = 'checkbox';
     input.checked = Boolean(config[key]);
@@ -977,10 +1153,12 @@ function openPopover() {
       saveConfigPatch({[key]: input.checked});
       if (config.enabled && input.checked) scheduleScan();
     });
-    const span = document.createElement('span');
-    span.textContent = tr(labelKey);
-    lbl.appendChild(input);
+    const switchEl = document.createElement('span');
+    switchEl.className = 'gdu-auto-allow-switch';
+    switchEl.setAttribute('aria-hidden', 'true');
     lbl.appendChild(span);
+    lbl.appendChild(input);
+    lbl.appendChild(switchEl);
     return lbl;
   };
   checksBox.appendChild(makeCheck('autoStartTask', 'opt_task'));
@@ -990,6 +1168,7 @@ function openPopover() {
   pop.appendChild(checksBox);
 
   const kwWrap = document.createElement('div');
+  kwWrap.className = 'gdu-auto-allow-section';
   const kwLabel = document.createElement('div');
   kwLabel.className = 'gdu-auto-allow-field-label';
   kwLabel.textContent = tr('custom_keywords_label');
