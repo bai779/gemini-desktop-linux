@@ -256,6 +256,7 @@ test('Electron lifecycle and Settings IPC handlers enforce auth, target filter, 
   fs.writeFileSync(path.join(dir, 'mini-only.js'), '// @target minichat\nwindow.__miniHit = (window.__miniHit || 0) + 1;\n', 'utf8');
 
   mgr.init(mockElectron);
+  t.after(() => mgr.stopWatcher());
 
   const wcMain = makeVmWebContents('https://gemini.google.com/app');
   const wcMini = makeVmWebContents('https://gemini.google.com/u/0/mini');
@@ -320,4 +321,137 @@ test('Electron lifecycle and Settings IPC handlers enforce auth, target filter, 
   wcMini.emit('destroyed');
   const reloadAfterDestroy = await handlers.get('settings:reload-userscripts')({authorized: true});
   assert.equal(reloadAfterDestroy.injectedViews, 1);
+});
+
+test('autoReload config default, live runtime status aggregation, read/open/delete IPCs', async t => {
+  const {env} = makeTempEnv(t);
+  const appEmitter = new EventEmitter();
+  appEmitter.getLocale = () => 'en_US';
+  const openedPaths = [];
+  const mockElectron = {
+    app: appEmitter,
+    shell: {
+      async openPath(p) {
+        openedPaths.push(p);
+        return '';
+      },
+    },
+  };
+
+  const mgr = userscripts._createManagerForTests({
+    env,
+    electron: mockElectron,
+    console: {log() {}, warn() {}, error() {}},
+  });
+  t.after(() => mgr.stopWatcher());
+
+  assert.equal(mgr.getConfig().autoReload, true);
+
+  const dir = mgr.userscriptsDir();
+  fs.mkdirSync(dir, {recursive: true});
+  fs.writeFileSync(
+    path.join(dir, 'ok-main.js'),
+    '// @target main\nwindow.__cleanups = 0;\nreturn () => { window.__cleanups += 1; };\n',
+    'utf8'
+  );
+  fs.writeFileSync(path.join(dir, 'idle-mini.js'), '// @target minichat\nwindow.__mini = 1;\n', 'utf8');
+  fs.writeFileSync(path.join(dir, 'broken.js'), 'throw new Error("live-fail");\n', 'utf8');
+  fs.writeFileSync(path.join(dir, 'huge.js'), Buffer.alloc(mgr.MAX_SCRIPT_BYTES + 1, 0x20));
+  fs.writeFileSync(path.join(dir, '.secret.js'), 'console.log(1);\n', 'utf8');
+
+  mgr.init(mockElectron);
+  const wcMain = makeVmWebContents('https://gemini.google.com/app');
+  appEmitter.emit('web-contents-created', {}, wcMain);
+
+  const handlers = new Map();
+  mgr.registerSettingsIpc({handleIpc(ch, fn) { handlers.set(ch, fn); }}, ev => ev?.authorized === true);
+
+  // Enable and disable broken? Keep enabled so all statuses show up
+  const state = await handlers.get('settings:set-userscripts-config')(
+    {authorized: true},
+    {enabled: true, autoReload: false}
+  );
+  assert.equal(state.autoReload, false);
+
+  const byName = new Map(state.scripts.map(s => [s.filename, s]));
+  assert.equal(byName.get('ok-main.js').runtimeStatus, 'active');
+  assert.equal(byName.get('idle-mini.js').runtimeStatus, 'idle');
+  assert.equal(byName.get('broken.js').runtimeStatus, 'error');
+  assert.equal(byName.get('broken.js').lastError, 'live-fail');
+
+  // Disable single script -> status becomes disabled
+  const disabledState = await handlers.get('settings:set-userscripts-config')(
+    {authorized: true},
+    {toggleScript: {filename: 'idle-mini.js', enabled: false}}
+  );
+  assert.equal(disabledState.scripts.find(s => s.filename === 'idle-mini.js').runtimeStatus, 'disabled');
+
+  // Read script IPC + security checks
+  assert.equal((await handlers.get('settings:read-userscript')({authorized: false}, 'ok-main.js')).ok, false);
+  assert.equal((await handlers.get('settings:read-userscript')({authorized: true}, '../escape.js')).ok, false);
+  assert.equal((await handlers.get('settings:read-userscript')({authorized: true}, '.secret.js')).ok, false);
+  assert.equal((await handlers.get('settings:read-userscript')({authorized: true}, 'notes.txt')).ok, false);
+  assert.equal((await handlers.get('settings:read-userscript')({authorized: true}, 'huge.js')).ok, false);
+
+  const readOk = await handlers.get('settings:read-userscript')({authorized: true}, 'ok-main.js');
+  assert.equal(readOk.ok, true);
+  assert.match(readOk.content, /window\.__cleanups = 0/);
+
+  // Open script file IPC + path traversal check
+  assert.equal((await handlers.get('settings:open-userscript-file')({authorized: true}, '../ok-main.js')).ok, false);
+  const openFileOk = await handlers.get('settings:open-userscript-file')({authorized: true}, 'ok-main.js');
+  assert.equal(openFileOk.ok, true);
+  assert.deepEqual(openedPaths, [path.join(dir, 'ok-main.js')]);
+
+  // Delete script IPC -> removes file, cleans disabledScripts, and triggers cleanup on live view
+  assert.equal((await handlers.get('settings:delete-userscript')({authorized: true}, '../ok-main.js')).ok, false);
+  const afterDel = await handlers.get('settings:delete-userscript')({authorized: true}, 'ok-main.js');
+  assert.equal(fs.existsSync(path.join(dir, 'ok-main.js')), false);
+  assert.equal(afterDel.scripts.some(s => s.filename === 'ok-main.js'), false);
+  assert.equal(wcMain._window.__cleanups, 1);
+
+  const afterDelDisabled = await handlers.get('settings:delete-userscript')({authorized: true}, 'idle-mini.js');
+  assert.equal(afterDelDisabled.disabledScripts.includes('idle-mini.js'), false);
+});
+
+test('fs.watch auto-reload reloads modified scripts and stops when disabled', async t => {
+  const {env} = makeTempEnv(t);
+  const appEmitter = new EventEmitter();
+  const mockElectron = {app: appEmitter, shell: {async openPath() { return ''; }}};
+
+  const mgr = userscripts._createManagerForTests({
+    env,
+    electron: mockElectron,
+    console: {log() {}, warn() {}, error() {}},
+  });
+  t.after(() => mgr.stopWatcher());
+
+  const dir = mgr.userscriptsDir();
+  fs.mkdirSync(dir, {recursive: true});
+  const scriptPath = path.join(dir, 'live.js');
+  fs.writeFileSync(scriptPath, 'window.__ver = 1;\n', 'utf8');
+
+  mgr.saveConfig({enabled: true, autoReload: true, disabledScripts: []});
+  mgr.init(mockElectron);
+
+  const wc = makeVmWebContents('https://gemini.google.com/app');
+  appEmitter.emit('web-contents-created', {}, wc);
+  wc.emit('dom-ready');
+  await new Promise(r => setTimeout(r, 30));
+  assert.equal(wc._window.__ver, 1);
+
+  // Modify script on disk -> watcher debounces 300ms and reloads automatically
+  fs.writeFileSync(scriptPath, 'window.__ver = 2;\n', 'utf8');
+  const deadline = Date.now() + 2500;
+  while (wc._window.__ver !== 2 && Date.now() < deadline) {
+    await new Promise(r => setTimeout(r, 50));
+  }
+  assert.equal(wc._window.__ver, 2);
+
+  // Turning off autoReload closes watcher
+  mgr.applyConfigPatch({autoReload: false});
+  assert.equal(mgr.syncWatcher(), false);
+  fs.writeFileSync(scriptPath, 'window.__ver = 3;\n', 'utf8');
+  await new Promise(r => setTimeout(r, 450));
+  assert.equal(wc._window.__ver, 2);
 });

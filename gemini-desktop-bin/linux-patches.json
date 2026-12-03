@@ -815,7 +815,7 @@
         "selector": "pair"
       }
     },
-    "fix": "openWindowsUpdate: () => $E.ipcRenderer.invoke(\"settings:open-windows-update\"), authorizeTasks: () => $E.ipcRenderer.invoke(\"settings:authorize-tasks\"), disconnectTasks: () => $E.ipcRenderer.invoke(\"settings:disconnect-tasks\"), setSandboxPolicy: patch => $E.ipcRenderer.invoke(\"settings:set-sandbox-policy\", patch), getUserscripts: () => $E.ipcRenderer.invoke(\"settings:get-userscripts\"), setUserscriptsConfig: patch => $E.ipcRenderer.invoke(\"settings:set-userscripts-config\", patch), reloadUserscripts: () => $E.ipcRenderer.invoke(\"settings:reload-userscripts\"), openUserscriptsFolder: () => $E.ipcRenderer.invoke(\"settings:open-userscripts-folder\")"
+    "fix": "openWindowsUpdate: () => $E.ipcRenderer.invoke(\"settings:open-windows-update\"), authorizeTasks: () => $E.ipcRenderer.invoke(\"settings:authorize-tasks\"), disconnectTasks: () => $E.ipcRenderer.invoke(\"settings:disconnect-tasks\"), setSandboxPolicy: patch => $E.ipcRenderer.invoke(\"settings:set-sandbox-policy\", patch), getUserscripts: () => $E.ipcRenderer.invoke(\"settings:get-userscripts\"), setUserscriptsConfig: patch => $E.ipcRenderer.invoke(\"settings:set-userscripts-config\", patch), reloadUserscripts: () => $E.ipcRenderer.invoke(\"settings:reload-userscripts\"), openUserscriptsFolder: () => $E.ipcRenderer.invoke(\"settings:open-userscripts-folder\"), readUserscript: filename => $E.ipcRenderer.invoke(\"settings:read-userscript\", filename), openUserscriptFile: filename => $E.ipcRenderer.invoke(\"settings:open-userscript-file\", filename), deleteUserscript: filename => $E.ipcRenderer.invoke(\"settings:delete-userscript\", filename)"
   },
   {
     "id": "linux-settings-tasks-ui",

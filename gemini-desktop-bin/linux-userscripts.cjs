@@ -11,49 +11,103 @@ const VALID_TARGETS = new Set(['all', 'main', 'minichat']);
 
 const MESSAGES = {
   en: {
+    tab_label: 'Scripts',
+    tab_title: 'Scripts',
+    tab_desc: 'Manage local custom userscripts injected into Gemini pages.',
     section_title: 'Custom scripts',
     master_label: 'Enable custom userscripts',
     master_desc: 'Inject local .js files into Gemini pages. Only enable scripts you trust.',
     master_env_forced: 'Forced on by GEMINI_ENABLE_USERSCRIPTS environment variable.',
+    auto_reload_label: 'Auto-reload on file changes',
+    auto_reload_desc: 'Watch the scripts folder and reload matching pages automatically when .js files change.',
     list_title: 'Userscripts folder',
     btn_open_folder: 'Open folder',
     btn_reload: 'Reload',
+    btn_view: 'View',
+    btn_hide: 'Hide',
+    btn_open_file: 'Open',
+    btn_delete: 'Delete',
+    btn_confirm_delete: 'Confirm delete?',
+    btn_done: 'Done',
     empty_list: 'No .js scripts found. Drop .js files into the folder and click Reload.',
     target_main: 'main',
     target_minichat: 'minichat',
+    status_active: 'Active',
+    status_error: 'Error',
+    status_idle: 'Idle',
+    status_disabled: 'Disabled',
     error_prefix: 'Error: ',
     reload_done: 'Reloaded ($1 view(s)).',
     open_folder_failed: 'Failed to open folder: $1',
+    open_file_failed: 'Failed to open file: $1',
+    read_failed: 'Failed to read script: $1',
+    delete_failed: 'Failed to delete script: $1',
   },
   zh_CN: {
+    tab_label: '脚本',
+    tab_title: '脚本',
+    tab_desc: '管理注入到 Gemini 页面的本地自定义用户脚本。',
     section_title: '自定义脚本',
     master_label: '启用自定义用户脚本',
     master_desc: '将本地 .js 脚本注入 Gemini 页面。请仅启用您信任的脚本。',
     master_env_forced: '已通过环境变量 GEMINI_ENABLE_USERSCRIPTS 强制启用。',
+    auto_reload_label: '监听文件改动自动热重载',
+    auto_reload_desc: '当脚本目录中的 .js 文件发生变化时，自动重新加载匹配页面中的脚本。',
     list_title: '脚本目录',
     btn_open_folder: '打开目录',
     btn_reload: '重载脚本',
+    btn_view: '查看',
+    btn_hide: '收起',
+    btn_open_file: '打开',
+    btn_delete: '删除',
+    btn_confirm_delete: '确认删除？',
+    btn_done: '完成',
     empty_list: '未找到 .js 脚本。将 .js 文件放入该目录后点击“重载脚本”。',
     target_main: '主窗口',
     target_minichat: '迷你聊天',
+    status_active: '已生效',
+    status_error: '报错',
+    status_idle: '待命中',
+    status_disabled: '已禁用',
     error_prefix: '错误：',
     reload_done: '已重载（$1 个视图）。',
     open_folder_failed: '打开目录失败：$1',
+    open_file_failed: '打开文件失败：$1',
+    read_failed: '读取脚本失败：$1',
+    delete_failed: '删除脚本失败：$1',
   },
   zh_TW: {
+    tab_label: '腳本',
+    tab_title: '腳本',
+    tab_desc: '管理注入至 Gemini 頁面的本機自訂使用者腳本。',
     section_title: '自訂腳本',
     master_label: '啟用自訂使用者腳本',
     master_desc: '將本機 .js 腳本注入 Gemini 頁面。請僅啟用您信任的腳本。',
     master_env_forced: '已透過環境變數 GEMINI_ENABLE_USERSCRIPTS 強制啟用。',
+    auto_reload_label: '監聽檔案變更自動熱重載',
+    auto_reload_desc: '當腳本目錄中的 .js 檔案發生變化時，自動重新載入對應頁面中的腳本。',
     list_title: '腳本目錄',
     btn_open_folder: '開啟目錄',
     btn_reload: '重新載入',
+    btn_view: '檢視',
+    btn_hide: '收起',
+    btn_open_file: '開啟',
+    btn_delete: '刪除',
+    btn_confirm_delete: '確定刪除？',
+    btn_done: '完成',
     empty_list: '找不到 .js 腳本。將 .js 檔案放入該目錄後點擊「重新載入」。',
     target_main: '主視窗',
     target_minichat: '迷你聊天',
+    status_active: '已生效',
+    status_error: '錯誤',
+    status_idle: '待命中',
+    status_disabled: '已停用',
     error_prefix: '錯誤：',
     reload_done: '已重新載入（$1 個檢視）。',
     open_folder_failed: '開啟目錄失敗：$1',
+    open_file_failed: '開啟檔案失敗：$1',
+    read_failed: '讀取腳本失敗：$1',
+    delete_failed: '刪除腳本失敗：$1',
   },
 };
 
@@ -277,11 +331,15 @@ function createUserscriptsManager(deps = {}) {
   function normalizeConfig(parsed) {
     const cfg = {
       enabled: false,
+      autoReload: true,
       disabledScripts: [],
     };
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
       if (typeof parsed.enabled === 'boolean') {
         cfg.enabled = parsed.enabled;
+      }
+      if (typeof parsed.autoReload === 'boolean') {
+        cfg.autoReload = parsed.autoReload;
       }
       if (Array.isArray(parsed.disabledScripts)) {
         const seen = new Set();
@@ -301,7 +359,7 @@ function createUserscriptsManager(deps = {}) {
       const raw = fs.readFileSync(userscriptsConfigFile(), 'utf8');
       return normalizeConfig(JSON.parse(raw));
     } catch {
-      return {enabled: false, disabledScripts: []};
+      return {enabled: false, autoReload: true, disabledScripts: []};
     }
   }
 
@@ -311,6 +369,7 @@ function createUserscriptsManager(deps = {}) {
     return {
       enabled: envForced ? true : raw.enabled,
       savedEnabled: raw.enabled,
+      autoReload: raw.autoReload,
       envForced,
       disabledScripts: raw.disabledScripts,
     };
@@ -331,6 +390,9 @@ function createUserscriptsManager(deps = {}) {
   const lastErrors = new Map();
   let initialized = false;
   let ipcRegistered = false;
+  let dirWatcher = null;
+  let watchTimer = null;
+  const WATCH_DEBOUNCE_MS = 300;
 
   function resolveLocale() {
     let raw = '';
@@ -414,12 +476,80 @@ function createUserscriptsManager(deps = {}) {
       ok: true,
       enabled: cfg.enabled,
       savedEnabled: cfg.savedEnabled,
+      autoReload: cfg.autoReload,
       envForced: cfg.envForced,
       disabledScripts: cfg.disabledScripts,
       dir: userscriptsDir(),
       messages: getMessages(),
       scripts,
     };
+  }
+
+  async function getLiveState() {
+    const state = getState();
+    const byScript = new Map();
+    const targets = [...trackedContents].filter(isLiveAllowedWebContents);
+
+    await Promise.all(targets.map(async wc => {
+      if (typeof wc.executeJavaScript !== 'function') return;
+      const surface = detectSurface(wc.getURL());
+      try {
+        const statusMap = await wc.executeJavaScript(
+          '(() => { try { return window.__geminiUserscripts?.status?.() || null; } catch { return null; } })()'
+        );
+        if (!statusMap || typeof statusMap !== 'object') return;
+        for (const [id, entry] of Object.entries(statusMap)) {
+          if (!entry || typeof entry !== 'object') continue;
+          let list = byScript.get(id);
+          if (!list) {
+            list = [];
+            byScript.set(id, list);
+          }
+          list.push({
+            surface: entry.surface || surface,
+            status: entry.status || 'idle',
+            error: entry.error || null,
+            cleanupCount: Number(entry.cleanupCount) || 0,
+          });
+        }
+      } catch {}
+    }));
+
+    state.scripts = state.scripts.map(script => {
+      const runtimeViews = byScript.get(script.filename) || [];
+      let runtimeStatus = 'idle';
+      let lastError = script.lastError || null;
+      const errView = runtimeViews.find(v => v.status === 'error');
+      if (!lastError && errView && errView.error) {
+        lastError = errView.error;
+      }
+      if (!state.enabled || !script.enabled) {
+        runtimeStatus = 'disabled';
+      } else if (lastError || errView) {
+        runtimeStatus = 'error';
+      } else if (runtimeViews.some(v => v.status === 'active')) {
+        runtimeStatus = 'active';
+      }
+      return {
+        ...script,
+        lastError,
+        runtimeStatus,
+        runtimeViews,
+      };
+    });
+
+    return state;
+  }
+
+  function resolveScriptPath(filename) {
+    if (typeof filename !== 'string' || !filename) return null;
+    if (filename.startsWith('.')) return null;
+    if (!filename.endsWith('.js')) return null;
+    if (path.basename(filename) !== filename) return null;
+    const baseDir = path.resolve(userscriptsDir());
+    const fullPath = path.resolve(baseDir, filename);
+    if (path.dirname(fullPath) !== baseDir) return null;
+    return fullPath;
   }
 
   function isLiveAllowedWebContents(wc) {
@@ -552,6 +682,60 @@ function createUserscriptsManager(deps = {}) {
     }
   }
 
+  function stopWatcher() {
+    if (watchTimer) {
+      clearTimeout(watchTimer);
+      watchTimer = null;
+    }
+    if (dirWatcher) {
+      try {
+        dirWatcher.close();
+      } catch {}
+      dirWatcher = null;
+    }
+  }
+
+  function scheduleWatchReload() {
+    if (watchTimer) clearTimeout(watchTimer);
+    watchTimer = setTimeout(() => {
+      watchTimer = null;
+      const cfg = getConfig();
+      if (!cfg.enabled || !cfg.autoReload) return;
+      reloadAll({forceReload: true, cleanupWhenDisabled: true}).catch(err => {
+        logger.warn('[userscripts] Auto-reload error:', err?.message || err);
+      });
+    }, WATCH_DEBOUNCE_MS);
+    watchTimer.unref?.();
+  }
+
+  function syncWatcher() {
+    const cfg = getConfig();
+    if (!initialized || !cfg.enabled || !cfg.autoReload) {
+      stopWatcher();
+      return false;
+    }
+    if (dirWatcher) return true;
+    const dir = userscriptsDir();
+    try {
+      fs.mkdirSync(dir, {recursive: true, mode: 0o700});
+      dirWatcher = fs.watch(dir, {persistent: false}, (_eventType, rawFilename) => {
+        if (typeof rawFilename === 'string' && rawFilename) {
+          if (rawFilename.startsWith('.') || !rawFilename.endsWith('.js')) return;
+        }
+        scheduleWatchReload();
+      });
+      dirWatcher.on?.('error', err => {
+        logger.warn('[userscripts] Directory watcher error:', err?.message || err);
+        stopWatcher();
+      });
+      return true;
+    } catch (err) {
+      logger.warn('[userscripts] Failed to watch userscripts directory:', err?.message || err);
+      stopWatcher();
+      return false;
+    }
+  }
+
   function init(electronMod) {
     if (electronMod) cachedElectron = electronMod;
     if (initialized) return;
@@ -562,6 +746,8 @@ function createUserscriptsManager(deps = {}) {
     app.on('web-contents-created', (_ev, wc) => {
       attachWebContents(wc);
     });
+    app.once?.('before-quit', stopWatcher);
+    syncWatcher();
   }
 
   function applyConfigPatch(patch) {
@@ -569,6 +755,9 @@ function createUserscriptsManager(deps = {}) {
     if (patch && typeof patch === 'object') {
       if (typeof patch.enabled === 'boolean') {
         next.enabled = patch.enabled;
+      }
+      if (typeof patch.autoReload === 'boolean') {
+        next.autoReload = patch.autoReload;
       }
       if (patch.toggleScript && typeof patch.toggleScript === 'object') {
         const fname = patch.toggleScript.filename;
@@ -597,24 +786,26 @@ function createUserscriptsManager(deps = {}) {
 
     ipcHelper.handleIpc('settings:get-userscripts', async ev => {
       if (!guard(ev)) return {ok: false, error: 'Unauthorized.'};
-      return getState();
+      return getLiveState();
     });
 
     ipcHelper.handleIpc('settings:set-userscripts-config', async (ev, patch) => {
       if (!guard(ev)) return {ok: false, error: 'Unauthorized.'};
       try {
         applyConfigPatch(patch);
+        syncWatcher();
         await reloadAll({forceReload: true, cleanupWhenDisabled: true});
-        return getState();
+        return getLiveState();
       } catch (err) {
-        return {ok: false, error: err && err.message ? err.message : String(err), ...getState()};
+        return {ok: false, error: err && err.message ? err.message : String(err), ...(await getLiveState())};
       }
     });
 
     ipcHelper.handleIpc('settings:reload-userscripts', async ev => {
       if (!guard(ev)) return {ok: false, error: 'Unauthorized.'};
+      syncWatcher();
       const res = await reloadAll({forceReload: true, cleanupWhenDisabled: true});
-      return {...getState(), injectedViews: res.injectedViews};
+      return {...(await getLiveState()), injectedViews: res.injectedViews};
     });
 
     ipcHelper.handleIpc('settings:open-userscripts-folder', async ev => {
@@ -630,6 +821,58 @@ function createUserscriptsManager(deps = {}) {
         return {ok: true, dir};
       } catch (err) {
         return {ok: false, dir, error: err && err.message ? err.message : String(err)};
+      }
+    });
+
+    ipcHelper.handleIpc('settings:read-userscript', async (ev, filename) => {
+      if (!guard(ev)) return {ok: false, error: 'Unauthorized.'};
+      const fullPath = resolveScriptPath(filename);
+      if (!fullPath) return {ok: false, error: 'Invalid script filename.'};
+      try {
+        const stat = fs.statSync(fullPath);
+        if (!stat.isFile()) return {ok: false, error: 'Not a regular file.'};
+        if (stat.size > MAX_SCRIPT_BYTES) return {ok: false, error: 'Script file exceeds size limit.'};
+        const content = fs.readFileSync(fullPath, 'utf8');
+        return {ok: true, filename, content, size: stat.size, mtimeMs: stat.mtimeMs};
+      } catch (err) {
+        return {ok: false, error: err && err.message ? err.message : String(err)};
+      }
+    });
+
+    ipcHelper.handleIpc('settings:open-userscript-file', async (ev, filename) => {
+      if (!guard(ev)) return {ok: false, error: 'Unauthorized.'};
+      const fullPath = resolveScriptPath(filename);
+      if (!fullPath) return {ok: false, error: 'Invalid script filename.'};
+      try {
+        const stat = fs.statSync(fullPath);
+        if (!stat.isFile()) return {ok: false, error: 'Not a regular file.'};
+        const electron = getElectron();
+        const errText = await electron.shell.openPath(fullPath);
+        if (errText) {
+          return {ok: false, path: fullPath, error: errText};
+        }
+        return {ok: true, path: fullPath};
+      } catch (err) {
+        return {ok: false, path: fullPath, error: err && err.message ? err.message : String(err)};
+      }
+    });
+
+    ipcHelper.handleIpc('settings:delete-userscript', async (ev, filename) => {
+      if (!guard(ev)) return {ok: false, error: 'Unauthorized.'};
+      const fullPath = resolveScriptPath(filename);
+      if (!fullPath) return {ok: false, error: 'Invalid script filename.'};
+      try {
+        fs.rmSync(fullPath, {force: true});
+        lastErrors.delete(filename);
+        const cfg = loadRawConfig();
+        if (cfg.disabledScripts.includes(filename)) {
+          cfg.disabledScripts = cfg.disabledScripts.filter(f => f !== filename);
+          saveConfig(cfg);
+        }
+        await reloadAll({forceReload: true, cleanupWhenDisabled: true});
+        return getLiveState();
+      } catch (err) {
+        return {ok: false, error: err && err.message ? err.message : String(err), ...(await getLiveState())};
       }
     });
   }
@@ -650,7 +893,10 @@ function createUserscriptsManager(deps = {}) {
     applyConfigPatch,
     listScripts,
     getState,
+    getLiveState,
     init,
+    syncWatcher,
+    stopWatcher,
     attachWebContents,
     injectIntoWebContents,
     reloadAll,
