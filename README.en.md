@@ -77,7 +77,7 @@ The notes below summarize the Linux porting work and feature changes since `7595
 <details>
 <summary>Expand upstream update verification workflow and regression check matrix</summary>
 
-> Commit range covered: `75953f2..039f6ee` (72 commits)
+> Commit range covered: `75953f2..d34f88a` (75 commits)
 
 ### Upstream Update Verification Workflow
 
@@ -88,7 +88,7 @@ The notes below summarize the Linux porting work and feature changes since `7595
    - Run `DEV_PREPARE_ONLY=1 make dev` to complete CRX3 extraction, patch application, and N-API module compilation/load verification (confirming `gemini_native.node` `ping()` returns `gemini-native-linux`).
 2. **Protocol & Upstream Diff Inspection**
    - Compare against the new Windows / macOS artifacts to verify `ClientCapability` IDs (currently emitted: core `379/451/467/453/491/506/524`, toggleable `471/497/503/559/567/569/570`; `1.25.1` added enum value `618` `CAPABILITY_JANUS_NETWORK_ACCESS_ALWAYS_ALLOW`, not yet emitted upstream), `GeminiNotifyService` gRPC paths, and protobuf message fields.
-   - Verify upstream OAuth Client ID, Scopes (including `https://www.googleapis.com/auth/drive`), `scopedCredentialExchange` logic, and `argoLib` export contracts, as well as DOM selectors for the main window, top bar, and Settings page, plus `src/_locales/*/messages.json` localization keys.
+   - Verify upstream OAuth Client ID, Scopes (including `https://www.googleapis.com/auth/drive`; `REQUIRED_UPSTREAM_SCOPES` checks only the 7 granted scopes and excludes the `flexible-api` FST meta-scope, which is sent on `/o/oauth2/auth` only and not echoed in `tokenResp.scope`), `scopedCredentialExchange` logic, and `argoLib` export contracts, as well as DOM selectors for the main window, top bar, and Settings page, plus `src/_locales/*/messages.json` localization keys.
 3. **Isolated Runtime & Multi-Format Packaging Regression**
    - Run `DEV_ISOLATED=1 make dev` (config and state isolated under `.tmp/dev/home/`, default CDP port `9224`) and verify every item in the checklist below.
    - Separately verify that `make build-arch`, `make build-deb`, `make build-rpm`, and `make build-appimage` build, install, and launch cleanly.
@@ -109,13 +109,13 @@ The notes below summarize the Linux porting work and feature changes since `7595
 
 #### 2. Window Frame, Top Bar Layout, Shortcuts, Window Persistence & Localization
 
-- **Commits**: `a654d12`, `718ce7d`, `20eace9`, `66e7419`, `8bf691e`, `97cd068`, `32124b2`, `561e9f3`, `0718db6`, `e4bcea6`, `c4c126e`, `039f6ee`
+- **Commits**: `a654d12`, `718ce7d`, `20eace9`, `66e7419`, `8bf691e`, `97cd068`, `32124b2`, `561e9f3`, `0718db6`, `e4bcea6`, `c4c126e`, `039f6ee`, `9245581`
 - **Key changes**:
   - Enabled native Linux window frames (`linux-native-window-frame`), disabled Windows titlebar overlay updates (`linux-disable-titlebar-overlay-update`), and raised the `BaseWindow` max listeners limit (`linux-basewindow-max-listeners`).
   - Fixed coordinate overlap between the top bar and the main view / back bar / sign-in page, trimming top bar height and layout under native frames (`linux-topbar-*`, `linux-mainview-bounds-layout`, `linux-backbar-bounds-layout`, `linux-signin-bounds-layout`, `97cd068`); subsequently removed the custom top bar, enabled auto-hiding the native menu bar, and injected a `Desktop settings` item into the Preferences menu (`32124b2`).
   - Wayland global shortcuts, full-screen sharing & Mini Chat fixes (`561e9f3`, `0718db6`, `c4c126e`, `039f6ee`): enabled `GlobalShortcutsPortalPreferredTrigger` in `linux.cjs` for GNOME Wayland registration; skipped `bounds`-based full-screen shortcut suppression under Wayland sessions to prevent tiling WMs from swallowing shortcuts and avoid synchronous AT-SPI stalls; added `--toggle` (`linux-second-instance-toggle` + `toggleMainWindow`) and `--toggle-minichat` (`linux-second-instance-toggle` + `linux-minichat-toggle-on-launch`); added Wayland full-screen sharing and window capture fallbacks; fixed Mini Chat UI freeze upon reopening; and made Mini Chat wait for non-proactive cookie exchange while refreshing an idle initial-state Mini Chat pill after background auth sync (`linux-minichat-wait-cookie-exchange`).
   - Persisted and restored main window and Mini Chat bounds across move, resize, hide-to-tray, show, and multi-monitor work-area clamping (`8bf691e`).
-  - Added `en`/`zh_CN`/`zh_TW`/`ja`/`ko` localized strings for Linux custom Tasks, command sandbox, full filesystem access, CDP browser tools, script execution, and Antigravity MCP settings, patched into `src/_locales/*/messages.json` (`20eace9`, `66e7419`).
+  - Added `en`/`zh_CN`/`zh_TW`/`ja`/`ko` localized strings for Linux custom Tasks, command sandbox, full filesystem access, CDP browser tools, script execution, and Antigravity MCP settings, patched into `src/_locales/*/messages.json` (`20eace9`, `66e7419`); `9245581` added localization and Settings toggle UI for **Back up files before editing** (`fileBackups`, off by default).
   - Upstream `1.25.1` adaptation (`e4bcea6`): emitted `PIPE_CONNECTED` from `linux.cjs` `start()`; updated `linux-settings-tasks-ui` to coexist with `#backup-alert-setting-item` / `FAILED_DRIVE_ROOT` errors and sync the frontend cache on sandbox policy toggles; upstream Speak to Window migrated to `S3_GRPC` (bundling `@grpc/grpc-js`) and removed `context_collector` (`native.rs` retains `getForegroundAppInfo` for X11 full-screen shortcut suppression); upstream added 13 backup and folder-prompt keys to `src/_locales/*/messages.json` (currently English fallback in upstream `zh_CN`/`zh_TW`).
 - **Regression checks**:
   - Main window and Mini Chat accurately restore size and position within current display work areas after move/resize, hide-to-tray + restore, and full restart; reopening Mini Chat repeatedly does not freeze.
@@ -137,17 +137,17 @@ The notes below summarize the Linux porting work and feature changes since `7595
 
 #### 4. Native Browser OAuth Sign-In (`argoLib`) & Connector Auth Integration
 
-- **Commits**: `7cb0da7`, `0186538`, `a7fc8f1`, `1dbed7a`, `4d8242e`, `e4bcea6`, `039f6ee`
+- **Commits**: `7cb0da7`, `0186538`, `a7fc8f1`, `1dbed7a`, `4d8242e`, `e4bcea6`, `039f6ee`, `d34f88a`
 - **Key changes**:
   - Added [`gemini-desktop-bin/linux-auth.cjs`](gemini-desktop-bin/linux-auth.cjs) to emulate upstream's `argoLib` native auth module, implementing system browser OAuth callbacks and `scopedCredentialExchange` (paired with `linux-native-addon-argolib` and `linux-enable-native-signin-*` patches).
   - When native sign-in is active, the connector automatically reuses the signed-in account's OAuth credentials (`linux-connector-auth-init`/`signout`/`pick-auto-auth`) and hides the redundant standalone Tasks authorization row in Settings (`1dbed7a`).
   - Preserved the manual Tasks authorization entry in fallback mode and automatic migration of folders connected prior to authorization (`7cb0da7`).
   - Implemented proactive OAuth token refresh before expiration and on-demand refresh upon unauthorized responses, along with synchronized sign-out cleanup (`0186538`).
   - Separated background cookie refresh for signed-in sessions from interactive sign-in. Background refresh preserves the current Gemini page and leaves focus where it was, including when the main window is closed or hidden (`4d8242e`, `linux-silent-cookie-refresh-no-reload` and related patches); subsequently added `isProactiveCookieRefreshActive` tracking so Mini Chat waits for cookie exchange only during non-proactive auth and refreshes its idle pill after silent background cookie refresh (`039f6ee`, `linux-minichat-wait-cookie-exchange`).
-  - Upstream `1.25.1` adaptation (`e4bcea6`): added `https://www.googleapis.com/auth/drive` scope to `linux-auth.cjs` and `linux.cjs`, and implemented missing-scope detection (`REQUIRED_UPSTREAM_SCOPES`) in `linux-auth.cjs` matching upstream so accounts upgraded from `1.24.6` without `drive` automatically transition to `SIGNIN_STATUS_NEEDS_BROWSER_OAUTH` on startup, account switch, or token refresh (skipped for custom `clientId` overrides). Upstream `gemini_native.node` also added internal C++ `ProxyResolverImpl` without adding JS-visible `argoLib` methods.
+  - Upstream `1.25.1` adaptation (`e4bcea6`): added `https://www.googleapis.com/auth/drive` scope to `linux-auth.cjs` and `linux.cjs`, and implemented missing-scope detection (`REQUIRED_UPSTREAM_SCOPES`) in `linux-auth.cjs` matching upstream so accounts upgraded from `1.24.6` without `drive` automatically transition to `SIGNIN_STATUS_NEEDS_BROWSER_OAUTH` on startup, account switch, or token refresh (skipped for custom `clientId` overrides); `d34f88a` removed `https://www.googleapis.com/auth/flexible-api` from `REQUIRED_UPSTREAM_SCOPES` (keeping it in `OAUTH_SCOPES_ARRAY`) because Google's token endpoint does not echo it back in `tokenResp.scope`, preventing forced re-login on every restart and token refresh. Upstream `gemini_native.node` also added internal C++ `ProxyResolverImpl` without adding JS-visible `argoLib` methods.
 - **Regression checks**:
   - Initial sign-in opens the system browser for OAuth, establishes the application session, and persists across restarts.
-  - Upgrading an existing `1.24.6` account (lacking `drive` scope) triggers browser re-authorization on startup or token refresh, while a `1.25.1` account with full scopes stays signed in.
+  - Upgrading an existing `1.24.6` account (lacking `drive` scope) triggers browser re-authorization on startup or token refresh, while a `1.25.1` account with the 7 granted scopes (including `drive`, without `flexible-api`) stays signed in across restarts and token refreshes.
   - When native sign-in is active, the redundant standalone Tasks authorization row is hidden in Settings, and local Tasks start the connector using the same account token.
   - Switching or signing out clears both the session and connector credentials with no account crossover or leftover permissions; expired tokens or 401 responses refresh automatically without breaking device registration or the Notify stream.
   - Leave a conversation open, switch to another app, and trigger a background cookie refresh. Verify that the conversation page stays loaded and focus stays with the other app. Repeat with Gemini in the tray and confirm it stays there. Verify that initial sign-in, account switching, and signing in again after credential invalidation still complete.
@@ -155,7 +155,7 @@ The notes below summarize the Linux porting work and feature changes since `7595
 
 #### 5. Local Tasks Connector Core, gRPC Transport & P0 Security Hardening
 
-- **Commits**: `718ce7d`, `7cb0da7`, `3d7c7e4`, `57615b8`, `cdd2db0`, `97de29e`, `782cbaa`, `561e9f3`, `8b50245`, `ffe8ba5`, `455cd27`, `e4bcea6`
+- **Commits**: `718ce7d`, `7cb0da7`, `3d7c7e4`, `57615b8`, `cdd2db0`, `97de29e`, `782cbaa`, `561e9f3`, `8b50245`, `ffe8ba5`, `455cd27`, `e4bcea6`, `9245581`
 - **Key changes**:
   - Implemented on-demand launching of the Go connector ([`gemini-desktop-bin/connector/`](gemini-desktop-bin/connector/)), Unix Socket IPC, and platform adaptation patches (`linux-connector-*`); hardened UDS shutdown and proactively notified the folder UI on initial connect (`8b50245`).
   - Fixed the `GeminiNotifyService` gRPC service path and added `HTTPS_PROXY`/`HTTP_PROXY`/`NO_PROXY` proxy support and standalone `connector.log` output (`3d7c7e4`).
@@ -165,11 +165,12 @@ The notes below summarize the Linux porting work and feature changes since `7595
   - A new tool turn in the same conversation republishes `SET_SESSIONS` even when the session keys are unchanged. The connector clears session failure flags and immediately reconciles the required task streams (`455cd27`, `linux-turn-lifecycle-republish-on-start`).
   - Bounded the exit wait for commands whose descendants hold stdout or stderr pipes open. Command and Python tool waits respond to request cancellation, and command output truncation and protobuf string encoding handle invalid UTF-8. `GEMINI_CONNECTOR_TOOL_LOG` sets tool log detail, with an explicit `--tool_log_detail` taking precedence (`455cd27`).
   - Upstream `1.25.1` adaptation (`e4bcea6`): updated `native.rs` `open_current_user_named_pipe_fd` to accept an optional `expected_pid` and enforce `SO_PEERCRED` `cred.pid` pinning; implemented 24-hour backup retention and 14-day unused task cleanup, per-account persisted `alertOnBackupFailure` (default `true`; when `false`, backup failure logs `skipped` and lets edits proceed), `.owner` backup ownership tracking with `DropBackupOwners` on sign-out, `GET_BACKUP_INFO` (requiring real backup files before reporting `has_backups: true`), `SET_ALERT_ON_BACKUP_FAILURE`, `LIST_FOLDERS` `alert_on_backup_failure`/`account_key` fields, `MOUNT_FOLDER` `confirmed_path` and `/` root rejection (`FAILED_DRIVE_ROOT`), and snake_case tool names in `BACKUP_OUTCOME`; fixed a `Stream.stopCancel` data race in `grpc.go` and consolidated `linux-tasks-auth-fields` to a single match.
+  - Added an opt-in pre-edit file backup master toggle (`9245581`): introduced `fileBackups` (default `false`, env override `GEMINI_ENABLE_FILE_BACKUPS`, forwarded to the connector via `SET_SANDBOX_POLICY` `file_backups`); when off, file edits skip backups and backup failure alerts do not trigger; when on, 24-hour backup retention and `alertOnBackupFailure` apply.
 - **Regression checks**:
   - Enabling local Tasks launches the connector on demand, and `openCurrentUserNamedPipeFd` accepts only same-UID, expected-PID connector sockets; `RegisterDevice`, heartbeats, and bidirectional streams work behind proxies, and `connector.log` rotates at expected size thresholds.
   - While a task runs, add or remove a container interface or trigger a background token refresh. Verify that healthy streams avoid spurious `Client stream disconnected` errors. Check that streams reconnect after network recovery or waking from sleep and can reopen for the next tool turn in the same conversation.
   - With restricted file access enabled, `list_dir`, `view_file`, `write_to_file`, `replace_file_content`, `multi_replace_file_content`, `find_by_name`, `grep_search`, `find_folders`, and `connect_folders` all reject out-of-bounds paths and symlink escapes; attempting to connect `/` returns `FAILED_DRIVE_ROOT` with a warning dialog, and connecting the home directory or an ancestor prompts for confirmation; enabling full filesystem access reports capability `497`.
-  - Pre-edit backups are created with 24-hour retention and `.owner` tracking before overwriting/replacing files; `GET_BACKUP_INFO` returns `has_backups: false` for `.owner`-only directories; sign-out drops backup ownership markers; toggling **Alert when a backup fails** blocks or allows writes on backup failure as configured; command tools (`run_command`, `command_status`, `send_command_input`) obey sandbox policy and leave no zombie processes after completion or timeout.
+  - With file backups left off by default, file edits create no backups; after enabling **Back up files before editing** (`fileBackups: true`), pre-edit backups are created with 24-hour retention and `.owner` tracking before overwriting/replacing files; `GET_BACKUP_INFO` returns `has_backups: false` for `.owner`-only directories; sign-out drops backup ownership markers; toggling **Alert when a backup fails** blocks or allows writes on backup failure as configured; command tools (`run_command`, `command_status`, `send_command_input`) obey sandbox policy and leave no zombie processes after completion or timeout.
   - Run a command that leaves a background child holding its output pipes open and verify that the tool returns promptly after the parent exits. Cancel a tool request and verify that its wait ends. With multibyte characters and invalid bytes in the output, verify that truncation and protobuf responses produce valid UTF-8 and the task stream continues.
 
 #### 6. Connector Extended Tools: Local MCP, `run_python`, CDP Browser Tools, Cloud Skills, Multimodal Attachments & Google Drive
@@ -214,7 +215,7 @@ The notes below summarize the Linux porting work and feature changes since `7595
 <details>
 <summary>Expand full commit log (chronological)</summary>
 
-> Commit range: `75953f2..039f6ee` (72 commits)
+> Commit range: `75953f2..d34f88a` (75 commits)
 
 | Commit | Date | Area | Summary |
 | --- | --- | --- | --- |
@@ -290,6 +291,9 @@ The notes below summarize the Linux porting work and feature changes since `7595
 | `c39e322` | 2026-12-03 | Docs | Update READMEs for upstream `1.25.1` changes |
 | `c4c126e` | 2026-12-03 | Desktop Window / Mini Chat | Support toggling Mini Chat from the command line via `--toggle-minichat` |
 | `039f6ee` | 2026-12-03 | Mini Chat / Auth | Wait for cookie exchange on non-proactive auth and refresh the idle Mini Chat pill after auth sync |
+| `6651059` | 2026-12-03 | Docs | Update READMEs for MiniChat CLI toggle and auth sync |
+| `9245581` | 2026-12-03 | Tasks Settings / Connector | Add opt-in pre-edit file backup master toggle (off by default; `fileBackups` / `GEMINI_ENABLE_FILE_BACKUPS`) |
+| `d34f88a` | 2026-12-03 | Auth | Exclude `flexible-api` meta-scope from `REQUIRED_UPSTREAM_SCOPES` to stop restart re-login loop |
 
 </details>
 
