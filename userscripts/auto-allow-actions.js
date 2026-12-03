@@ -148,10 +148,12 @@ const CSS = `
   box-shadow: none;
   overflow: hidden;
   box-sizing: border-box;
-  font-family: "Google Sans Flex", "Google Sans Text", "Google Sans", "Helvetica Neue", inherit, sans-serif;
-  font-size: 14px;
-  font-weight: 500;
-  line-height: 20px;
+  font-family: "Google Sans Flex", "Google Sans", "Helvetica Neue", sans-serif;
+  font-size: var(--gem-sys-typography-type-scale--body-m-font-size, 15px);
+  font-weight: var(--gem-sys-typography-type-scale--body-m-font-weight, 400);
+  line-height: var(--gem-sys-typography-type-scale--body-m-line-height, 24px);
+  letter-spacing: var(--gem-sys-typography-type-scale--body-m-font-tracking, normal);
+  font-variation-settings: var(--gem-sys-typography-type-scale--body-m-font-width, "wdth" 92), var(--gem-sys-typography-type-scale--body-m-font-rond, "ROND" 0), var(--gem-sys-typography-type-scale--body-m-font-wght, "wght" 400);
   transition: background-color 150ms ease, color 150ms ease, box-shadow 150ms ease;
   user-select: none;
 }
@@ -279,7 +281,7 @@ const CSS = `
   color: var(--lumi-sys-color--on-surface, var(--gem-sys-color--on-surface, #1f1f1f));
   border: 1px solid var(--lumi-sys-color--on-surface-low, var(--gem-sys-color--outline-variant, #e1e3e1));
   box-shadow: var(--lumi-sys-elevation--level2, 0 8px 28px rgba(0, 0, 0, 0.16));
-  font-family: "Google Sans Flex", "Google Sans Text", "Google Sans", "Helvetica Neue", inherit, sans-serif;
+  font-family: "Google Sans Flex", "Google Sans", "Helvetica Neue", sans-serif;
   font-size: 12.5px;
   line-height: 1.45;
   box-sizing: border-box;
