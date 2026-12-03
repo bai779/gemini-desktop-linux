@@ -2,6 +2,14 @@ name: Release
 
 on:
   push:
+    # Tags can restore main's caches. Path filters only apply to branch pushes.
+    branches: [main]
+    paths:
+      - '.github/workflows/release.yml'
+      - 'gemini-desktop-bin/Cargo.toml'
+      - 'gemini-desktop-bin/Cargo.lock'
+      - 'gemini-desktop-bin/connector/go.mod'
+      - 'gemini-desktop-bin/connector/go.sum'
     tags:
       - 'v*'
   workflow_dispatch:
@@ -21,6 +29,7 @@ permissions:
 
 jobs:
   build-arch:
+    if: github.event_name != 'push' || github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     container:
       image: archlinux:base-devel
@@ -97,6 +106,11 @@ jobs:
 
   build-linux-packages:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    env:
+      GOCACHE: ${{ github.workspace }}/.tmp/cache/go-cache
+      GOMODCACHE: ${{ github.workspace }}/.tmp/cache/go-mod
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -113,10 +127,18 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version-file: gemini-desktop-bin/connector/go.mod
-          cache: false
+          cache-dependency-path: |
+            gemini-desktop-bin/connector/go.mod
+            gemini-desktop-bin/connector/go.sum
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: gemini-desktop-bin -> ../.tmp/cache/cargo-target
+          cache-bin: false
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
