@@ -18,25 +18,36 @@ if (actual !== expected) {
   );
 }
 
-function scan(rule, mode) {
+const ruleFiles = [...new Set(rules.flatMap(rule => rule.files))];
+const inlineRules = rules.map(rule => JSON.stringify(rule)).join('\n---\n');
+function scan(mode) {
   return execFileSync('ast-grep', [
-    'scan', '--inline-rules', JSON.stringify(rule), mode, ...rule.files
+    'scan', '--inline-rules', inlineRules, mode, ...ruleFiles
   ], {cwd: application, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024});
 }
 
-// Check every rule before the first edit. Each rule includes its expected count.
+// ast-grep can skip overlapping fixes during a batch update.
+const matches = JSON.parse(scan('--json=compact'));
+matches.sort((a, b) => a.file.localeCompare(b.file) || a.replacementOffsets.start - b.replacementOffsets.start);
+const counts = new Map();
+let previous;
+for (const match of matches) {
+  if (previous && previous.file === match.file && previous.replacementOffsets.end > match.replacementOffsets.start) {
+    throw new Error(`Overlapping fixes in ${match.file}: ${previous.ruleId} and ${match.ruleId}`);
+  }
+  counts.set(match.ruleId, (counts.get(match.ruleId) || 0) + 1);
+  previous = match;
+}
 for (const rule of rules) {
-  const count = JSON.parse(scan(rule, '--json=compact')).length;
+  const count = counts.get(rule.id) || 0;
   const expectedCount = Number(rule.metadata.expectedMatches);
   if (count !== expectedCount) {
     throw new Error(`${rule.id}: expected ${expectedCount} matches, found ${count}`);
   }
 }
 
-for (const rule of rules) {
-  scan(rule, '--update-all');
-  console.log(`Applied ast-grep rule: ${rule.id}`);
-}
+scan('--update-all');
+console.log(`Applied ${matches.length} fixes from ${rules.length} ast-grep rules`);
 
 function resolveUpstreamVersion() {
   if (process.env.GEMINI_PKGVER && /^\d+(\.\d+)+/.test(process.env.GEMINI_PKGVER.trim())) {
@@ -72,7 +83,7 @@ const patchedPkg = {
 fs.writeFileSync(packageJsonPath, `${JSON.stringify(patchedPkg, null, 2)}\n`, 'utf8');
 console.log(`Patched package.json (version=${patchedPkg.version})`);
 
-for (const filename of new Set([...rules.flatMap(rule => rule.files), 'package.json'])) {
+for (const filename of [...ruleFiles, 'package.json']) {
   if (filename.endsWith('.json')) {
     JSON.parse(fs.readFileSync(path.join(application, filename), 'utf8'));
   }

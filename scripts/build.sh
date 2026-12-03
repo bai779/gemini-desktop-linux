@@ -696,7 +696,7 @@ EOF
 
   local out_deb="${DIST_DIR}/${PKGNAME}_${PKGVER}-${PKGREL}_amd64.deb"
   rm -f "$out_deb"
-  dpkg-deb --root-owner-group -Zxz --build "$root_dir" "$out_deb"
+  dpkg-deb --root-owner-group -Zxz -z2 --build "$root_dir" "$out_deb"
   echo "Built Debian package: ${out_deb}"
 }
 
