@@ -25,21 +25,23 @@ const (
 
 // Message represents an incoming NDJSON command from the desktop shell.
 type Message struct {
-	ID                string   `json:"id,omitempty"`
-	Cmd               string   `json:"cmd"`
-	Keys              []string `json:"keys"`
-	DeviceID          string   `json:"device_id"`
-	AccessToken       string   `json:"access_token"`
-	ExpiresAtMs       int64    `json:"expires_at_ms"`
-	AccountKey        string   `json:"account_key"`
-	Chat              string   `json:"chat"`
-	Path              string   `json:"path"`
-	AllowFolderSearch  *bool    `json:"allow_folder_search,omitempty"`
-	CommandSandbox     *bool    `json:"command_sandbox,omitempty"`
-	RestrictFileTools  *bool    `json:"restrict_file_tools,omitempty"`
-	BrowserTools       *bool    `json:"browser_tools,omitempty"`
-	BrowserScriptTools *bool    `json:"browser_script_tools,omitempty"`
-	UseAntigravityMcp   *bool    `json:"use_antigravity_mcp,omitempty"`
+	ID                   string   `json:"id,omitempty"`
+	Cmd                  string   `json:"cmd"`
+	Keys                 []string `json:"keys"`
+	DeviceID             string   `json:"device_id"`
+	AccessToken          string   `json:"access_token"`
+	ExpiresAtMs          int64    `json:"expires_at_ms"`
+	AccountKey           string   `json:"account_key"`
+	Chat                 string   `json:"chat"`
+	Path                 string   `json:"path"`
+	ConfirmedPath        string   `json:"confirmed_path,omitempty"`
+	AllowFolderSearch    *bool    `json:"allow_folder_search,omitempty"`
+	AlertOnBackupFailure *bool    `json:"alert_on_backup_failure,omitempty"`
+	CommandSandbox       *bool    `json:"command_sandbox,omitempty"`
+	RestrictFileTools    *bool    `json:"restrict_file_tools,omitempty"`
+	BrowserTools         *bool    `json:"browser_tools,omitempty"`
+	BrowserScriptTools   *bool    `json:"browser_script_tools,omitempty"`
+	UseAntigravityMcp    *bool    `json:"use_antigravity_mcp,omitempty"`
 }
 
 // FolderEntry represents a mounted folder item in REPLY.
@@ -50,20 +52,26 @@ type FolderEntry struct {
 
 // Reply represents an outgoing REPLY message for a shell request.
 type Reply struct {
-	Cmd                string        `json:"cmd"`
-	ID                 string        `json:"id"`
-	OK                 bool          `json:"ok"`
-	Status             string        `json:"status,omitempty"`
-	Error              string        `json:"error,omitempty"`
-	Mounted            []FolderEntry `json:"mounted,omitempty"`
-	Attached           []string      `json:"attached,omitempty"`
-	AllowFolderSearch  *bool         `json:"allow_folder_search,omitempty"`
-	SandboxAvailable   *bool         `json:"sandbox_available,omitempty"`
-	CommandSandbox     *bool         `json:"command_sandbox,omitempty"`
-	RestrictFileTools  *bool         `json:"restrict_file_tools,omitempty"`
-	BrowserTools       *bool         `json:"browser_tools,omitempty"`
-	BrowserScriptTools *bool         `json:"browser_script_tools,omitempty"`
-	UseAntigravityMcp   *bool         `json:"use_antigravity_mcp,omitempty"`
+	Cmd                  string        `json:"cmd"`
+	ID                   string        `json:"id"`
+	OK                   bool          `json:"ok"`
+	Status               string        `json:"status,omitempty"`
+	Error                string        `json:"error,omitempty"`
+	Path                 string        `json:"path,omitempty"`
+	Mounted              []FolderEntry `json:"mounted,omitempty"`
+	Attached             []string      `json:"attached,omitempty"`
+	AllowFolderSearch    *bool         `json:"allow_folder_search,omitempty"`
+	AlertOnBackupFailure *bool         `json:"alert_on_backup_failure,omitempty"`
+	SandboxAvailable     *bool         `json:"sandbox_available,omitempty"`
+	AccountKey           string        `json:"account_key,omitempty"`
+	HasBackups           *bool         `json:"has_backups,omitempty"`
+	RetentionHours       int           `json:"retention_hours,omitempty"`
+	BackupDir            string        `json:"backup_dir,omitempty"`
+	CommandSandbox       *bool         `json:"command_sandbox,omitempty"`
+	RestrictFileTools    *bool         `json:"restrict_file_tools,omitempty"`
+	BrowserTools         *bool         `json:"browser_tools,omitempty"`
+	BrowserScriptTools   *bool         `json:"browser_script_tools,omitempty"`
+	UseAntigravityMcp    *bool         `json:"use_antigravity_mcp,omitempty"`
 }
 
 // Event represents FOLDERS_CHANGED or TOKEN_REQUEST push events.
@@ -80,14 +88,19 @@ type BackupOutcomeEvent struct {
 	Size    int64  `json:"size"`
 }
 
-// FolderHandler handles folder management IPC commands.
+// FolderHandler handles folder management and backup metadata IPC commands.
 type FolderHandler interface {
 	ListFolders(chat string) (mounted []FolderEntry, attached []string, allowSearch bool, sandboxAvail bool, err error)
 	MountFolder(path string) (status string, mounted []FolderEntry, err error)
+	MountFolderWithOptions(chat, path, confirmedPath string) (status string, resolvedPath string, mounted []FolderEntry, err error)
 	AttachFolder(chat, path string) (status string, attached []string, err error)
 	DetachFolder(chat, path string) (status string, attached []string, err error)
 	UnmountFolder(path string) (status string, mounted []FolderEntry, err error)
 	SetAllowFolderSearch(allow bool) error
+	ActiveAccountKey() string
+	AlertOnBackupFailure(accountKey string) bool
+	SetAlertOnBackupFailure(accountKey string, alert bool) (status string, err error)
+	BackupInfo(chat string) (hasBackups bool, retentionHours int, backupDir string)
 }
 
 // Hooks connects incoming shell IPC messages to connector subsystems.
@@ -464,7 +477,7 @@ func (s *Server) handleMessage(msg *Message) bool {
 		if msg.ID != "" {
 			s.sendReply(Reply{ID: msg.ID, OK: true})
 		}
-	case "LIST_FOLDERS", "MOUNT_FOLDER", "ATTACH_FOLDER", "DETACH_FOLDER", "UNMOUNT_FOLDER", "SET_ALLOW_FOLDER_SEARCH":
+	case "LIST_FOLDERS", "MOUNT_FOLDER", "ATTACH_FOLDER", "DETACH_FOLDER", "UNMOUNT_FOLDER", "SET_ALLOW_FOLDER_SEARCH", "SET_ALERT_ON_BACKUP_FAILURE", "GET_BACKUP_INFO":
 		s.handleFolderRequest(cmd, msg)
 	case "SET_SANDBOX_POLICY":
 		if s.hooks.OnSetSandboxPolicy == nil && s.hooks.OnSetBrowserPolicy == nil && s.hooks.OnSetMcpPolicy == nil {
@@ -523,13 +536,17 @@ func (s *Server) handleFolderRequest(cmd string, msg *Message) {
 			s.sendReply(Reply{ID: msg.ID, OK: false, Error: err.Error()})
 			return
 		}
+		accountKey := s.hooks.Folders.ActiveAccountKey()
+		alertOnBackup := s.hooks.Folders.AlertOnBackupFailure(accountKey)
 		rep := Reply{
-			ID:                msg.ID,
-			OK:                true,
-			Mounted:           mounted,
-			Attached:          attached,
-			AllowFolderSearch: &allowSearch,
-			SandboxAvailable:  &sandboxAvail,
+			ID:                   msg.ID,
+			OK:                   true,
+			Mounted:              mounted,
+			Attached:             attached,
+			AllowFolderSearch:    &allowSearch,
+			AlertOnBackupFailure: &alertOnBackup,
+			SandboxAvailable:     &sandboxAvail,
+			AccountKey:           accountKey,
 		}
 		if s.hooks.SandboxPolicy != nil {
 			cs, rf := s.hooks.SandboxPolicy()
@@ -551,13 +568,13 @@ func (s *Server) handleFolderRequest(cmd string, msg *Message) {
 			s.sendReply(Reply{ID: msg.ID, OK: false, Error: "path is required"})
 			return
 		}
-		status, mounted, err := s.hooks.Folders.MountFolder(msg.Path)
+		status, resolvedPath, mounted, err := s.hooks.Folders.MountFolderWithOptions(msg.Chat, msg.Path, msg.ConfirmedPath)
 		s.log.Printf("[connector] Session pipe: %s -> ok=%v status=%s", cmd, err == nil, status)
 		if err != nil {
 			s.sendReply(Reply{ID: msg.ID, OK: false, Status: status, Error: err.Error()})
 			return
 		}
-		s.sendReply(Reply{ID: msg.ID, OK: true, Status: status, Mounted: mounted})
+		s.sendReply(Reply{ID: msg.ID, OK: true, Status: status, Path: resolvedPath, Mounted: mounted})
 	case "ATTACH_FOLDER":
 		if strings.TrimSpace(msg.Chat) == "" || strings.TrimSpace(msg.Path) == "" {
 			s.sendReply(Reply{ID: msg.ID, OK: false, Error: "chat and path are required"})
@@ -606,7 +623,34 @@ func (s *Server) handleFolderRequest(cmd string, msg *Message) {
 			return
 		}
 		allow := *msg.AllowFolderSearch
-		s.sendReply(Reply{ID: msg.ID, OK: true, AllowFolderSearch: &allow})
+		s.sendReply(Reply{ID: msg.ID, OK: true, Status: "UPDATED", AllowFolderSearch: &allow})
+	case "SET_ALERT_ON_BACKUP_FAILURE":
+		if msg.AlertOnBackupFailure == nil || strings.TrimSpace(msg.AccountKey) == "" {
+			s.sendReply(Reply{ID: msg.ID, OK: false, Error: "alert_on_backup_failure and account_key are required"})
+			return
+		}
+		alert := *msg.AlertOnBackupFailure
+		status, err := s.hooks.Folders.SetAlertOnBackupFailure(msg.AccountKey, alert)
+		s.log.Printf("[connector] Session pipe: %s -> ok=%v status=%s", cmd, err == nil, status)
+		if err != nil {
+			s.sendReply(Reply{ID: msg.ID, OK: false, Status: status, Error: err.Error()})
+			return
+		}
+		s.sendReply(Reply{ID: msg.ID, OK: true, Status: status, AlertOnBackupFailure: &alert})
+	case "GET_BACKUP_INFO":
+		if strings.TrimSpace(msg.Chat) == "" {
+			s.sendReply(Reply{ID: msg.ID, OK: false, Error: "chat is required"})
+			return
+		}
+		hasBackups, retentionHours, backupDir := s.hooks.Folders.BackupInfo(msg.Chat)
+		s.log.Printf("[connector] Session pipe: %s -> ok=true has_backups=%v retention_hours=%d", cmd, hasBackups, retentionHours)
+		s.sendReply(Reply{
+			ID:             msg.ID,
+			OK:             true,
+			HasBackups:     &hasBackups,
+			RetentionHours: retentionHours,
+			BackupDir:      backupDir,
+		})
 	}
 }
 

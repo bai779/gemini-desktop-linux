@@ -356,7 +356,7 @@ pub fn ping() -> &'static str {
 }
 
 #[napi]
-pub fn open_current_user_named_pipe_fd(pipe_name: String) -> i32 {
+pub fn open_current_user_named_pipe_fd(pipe_name: String, expected_pid: Option<u32>) -> i32 {
     let sock_path = connector_socket_path(&pipe_name);
     let Ok(stream) = UnixStream::connect(&sock_path) else {
         return -1;
@@ -378,6 +378,11 @@ pub fn open_current_user_named_pipe_fd(pipe_name: String) -> i32 {
         || cred.uid != unsafe { libc::geteuid() }
     {
         return -1;
+    }
+    if let Some(pid) = expected_pid {
+        if pid == 0 || cred.pid <= 0 || cred.pid as u32 != pid {
+            return -1;
+        }
     }
     if stream.set_nonblocking(true).is_err() {
         return -1;

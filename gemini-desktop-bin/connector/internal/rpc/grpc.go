@@ -408,9 +408,11 @@ func OpenStream[Req proto.Message, Resp any, RespPtr interface {
 		pw:     pw,
 		dialCh: ch,
 	}
+	st.closeMu.Lock()
 	st.stopCancel = context.AfterFunc(ctx, func() {
 		_ = st.Close()
 	})
+	st.closeMu.Unlock()
 	return st, nil
 }
 
@@ -477,8 +479,12 @@ func (s *Stream[Req, Resp, RespPtr]) CloseSend() error {
 
 // Close shuts down both outbound write pipe and inbound response body.
 func (s *Stream[Req, Resp, RespPtr]) Close() error {
-	if s.stopCancel != nil {
-		s.stopCancel()
+	s.closeMu.Lock()
+	stop := s.stopCancel
+	s.stopCancel = nil
+	s.closeMu.Unlock()
+	if stop != nil {
+		stop()
 	}
 	err := s.CloseSend()
 	s.dialOnce.Do(func() {

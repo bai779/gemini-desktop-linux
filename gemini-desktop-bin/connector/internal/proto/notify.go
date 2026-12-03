@@ -31,22 +31,23 @@ const (
 	RemoteToolDeviceUnreachable     RemoteToolErrorCode = 5
 )
 
-// ClientCapability IDs reported in DesktopDeviceInfo.supported_client_capabilities (1.24.6).
+// ClientCapability IDs reported in DesktopDeviceInfo.supported_client_capabilities (1.25.1).
 const (
-	CapabilityCoreA          int32 = 379
-	CapabilityCoreB          int32 = 451
-	CapabilityCoreC          int32 = 467
-	CapabilityCoreD          int32 = 453
-	CapabilityCoreE          int32 = 491
-	CapabilityCoreF          int32 = 506
-	CapabilityCoreG          int32 = 524
-	CapabilityPythonTool     int32 = 471 // CAPABILITY_CLIENT_PYTHON_TOOL
-	CapabilityFullFSAccess   int32 = 497 // CAPABILITY_JANUS_FULL_FS_ACCESS
+	CapabilityCoreA              int32 = 379
+	CapabilityCoreB              int32 = 451
+	CapabilityCoreC              int32 = 467
+	CapabilityCoreD              int32 = 453
+	CapabilityCoreE              int32 = 491
+	CapabilityCoreF              int32 = 506
+	CapabilityCoreG              int32 = 524
+	CapabilityPythonTool         int32 = 471 // CAPABILITY_CLIENT_PYTHON_TOOL
+	CapabilityFullFSAccess       int32 = 497 // CAPABILITY_JANUS_FULL_FS_ACCESS
 	CapabilityNetworkNever       int32 = 503 // when --network_access=never
 	CapabilityVMCoexistence      int32 = 559 // when --enable_vm_coexistence
 	CapabilityNetworkPerChat     int32 = 567 // when --enable_network_access_allow_for_chat
 	CapabilityBrowserTools       int32 = 569 // CAPABILITY_CLIENT_CUA_BROWSER_TOOLS
 	CapabilityBrowserScriptTools int32 = 570 // CAPABILITY_CLIENT_CUA_BROWSER_SCRIPT_TOOLS
+	CapabilityNetworkAlwaysAllow int32 = 618 // CAPABILITY_JANUS_NETWORK_ACCESS_ALWAYS_ALLOW (1.25.1 proto enum; not yet emitted by connector)
 )
 
 // Locale represents assistant.mobile.robin.Locale.

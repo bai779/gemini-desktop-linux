@@ -15,19 +15,22 @@ import (
 
 const storeVersion = 2
 
-// Status constants matching 1.24.6 ConnectFolders & IPC replies.
+// Status constants matching 1.25.1 ConnectFolders & IPC replies.
 const (
 	StatusNewlyConnected     = "NEWLY_CONNECTED"
 	StatusAlreadyConnected   = "ALREADY_CONNECTED"
 	StatusFailedAccessDenied = "FAILED_ACCESS_DENIED"
+	StatusFailedDriveRoot    = "FAILED_DRIVE_ROOT"
 	StatusFailedUnknown      = "FAILED_UNKNOWN"
 	StatusDetached           = "DETACHED"
 	StatusUnmounted          = "UNMOUNTED"
+	StatusUpdated            = "UPDATED"
 )
 
 var (
 	ErrPathTraversal    = errors.New("path contains '..' traversal segment or NUL byte")
 	ErrPathAccessDenied = errors.New("access denied: path is outside connected folders or restricted")
+	ErrDriveRoot        = errors.New("drive and filesystem roots cannot be connected")
 	ErrNotDirectory     = errors.New("path is not a directory")
 )
 
@@ -37,10 +40,11 @@ type folderStoreFile struct {
 }
 
 type folderStoreAccount struct {
-	UserAlias         string              `json:"userAlias,omitempty"`
-	AllowFolderSearch bool                `json:"allowFolderSearch,omitempty"`
-	Mounted           []string            `json:"mounted,omitempty"`
-	ByChat            map[string][]string `json:"byChat,omitempty"`
+	UserAlias            string              `json:"userAlias,omitempty"`
+	AllowFolderSearch    bool                `json:"allowFolderSearch,omitempty"`
+	AlertOnBackupFailure *bool               `json:"alertOnBackupFailure,omitempty"`
+	Mounted              []string            `json:"mounted,omitempty"`
+	ByChat               map[string][]string `json:"byChat,omitempty"`
 }
 
 // FolderStore manages per-account mounted and per-chat attached folders persisted in XDG data dir.
@@ -160,12 +164,16 @@ func (s *FolderStore) SetActiveAccount(accountKey, userAlias string) {
 	a := s.ensureAccountLocked(accountKey)
 	changed := false
 	if !existed && accountKey != "default" {
-		if def, ok := s.accounts["default"]; ok && (len(def.Mounted) > 0 || def.AllowFolderSearch) {
+		if def, ok := s.accounts["default"]; ok && (len(def.Mounted) > 0 || def.AllowFolderSearch || def.AlertOnBackupFailure != nil) {
 			for _, p := range def.Mounted {
 				a.Mounted = appendUnique(a.Mounted, p)
 			}
 			if def.AllowFolderSearch {
 				a.AllowFolderSearch = true
+			}
+			if def.AlertOnBackupFailure != nil {
+				v := *def.AlertOnBackupFailure
+				a.AlertOnBackupFailure = &v
 			}
 			changed = true
 		}
@@ -187,13 +195,113 @@ func (s *FolderStore) ActiveAccount() string {
 	return s.activeAccount
 }
 
-// ClearAccount removes persisted folder state for accountKey and saves.
+// ActiveAccountKey implements ipc.FolderHandler, returning the signed-in account key
+// or empty string when using the pre-auth default partition.
+func (s *FolderStore) ActiveAccountKey() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.activeAccount == "" || s.activeAccount == "default" {
+		return ""
+	}
+	return s.activeAccount
+}
+
+// AlertOnBackupFailure reports whether backup failures should halt edits for accountKey.
+// Defaults to true when unset, matching upstream 1.25.1.
+func (s *FolderStore) AlertOnBackupFailure(accountKey string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	acct := strings.TrimSpace(accountKey)
+	if acct == "" {
+		acct = s.activeAccount
+	}
+	if acct == "" {
+		acct = "default"
+	}
+	a, ok := s.accounts[acct]
+	if !ok || a == nil || a.AlertOnBackupFailure == nil {
+		return true
+	}
+	return *a.AlertOnBackupFailure
+}
+
+// SetAlertOnBackupFailure persists the per-account backup failure alert preference.
+func (s *FolderStore) SetAlertOnBackupFailure(accountKey string, alert bool) (string, error) {
+	acct := strings.TrimSpace(accountKey)
+	if !IsValidAccountKey(acct) {
+		return StatusFailedAccessDenied, errors.New("missing or invalid account_key")
+	}
+	s.mu.Lock()
+	a := s.ensureAccountLocked(acct)
+	prev := a.AlertOnBackupFailure
+	prevVal := true
+	if prev != nil {
+		prevVal = *prev
+	}
+	changed := prev == nil || prevVal != alert
+	val := alert
+	a.AlertOnBackupFailure = &val
+	var err error
+	if changed {
+		err = s.saveLocked()
+		if err != nil {
+			a.AlertOnBackupFailure = prev
+		}
+	}
+	s.mu.Unlock()
+	if err != nil {
+		return StatusFailedUnknown, err
+	}
+	if changed && s.onChanged != nil {
+		s.onChanged(nil)
+	}
+	return StatusUpdated, nil
+}
+
+// BackupInfo reports backup availability, retention hours (24h), and verified backup directory for chat.
+func (s *FolderStore) BackupInfo(chat string) (bool, int, string) {
+	acct := s.ActiveAccount()
+	if acct == "" || strings.TrimSpace(chat) == "" {
+		return false, DefaultBackupRetentionHours, ""
+	}
+	taskDir := filepath.Join(s.tasksBaseDir, sanitizeSegment(acct), sanitizeSegment(chat))
+	backupsDir := filepath.Join(taskDir, "backups")
+	if !isPlainDir(taskDir) || !isPlainDir(backupsDir) {
+		return false, DefaultBackupRetentionHours, ""
+	}
+	if ReadBackupOwner(backupsDir) != acct {
+		return false, DefaultBackupRetentionHours, ""
+	}
+	if !hasBackupEntries(backupsDir) {
+		return false, DefaultBackupRetentionHours, ""
+	}
+	if canon, err := ResolveCanonical(backupsDir); err == nil {
+		backupsDir = canon
+	}
+	return true, DefaultBackupRetentionHours, backupsDir
+}
+
+func hasBackupEntries(backupsDir string) bool {
+	entries, err := os.ReadDir(backupsDir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if name == backupOwnerFilename || name == ".staging" || strings.HasSuffix(name, ".tmp") {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// ClearAccount removes persisted folder state for accountKey, drops backup owner markers, and saves.
 func (s *FolderStore) ClearAccount(accountKey string) bool {
 	if !IsValidAccountKey(accountKey) {
 		return false
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	var affected []string
 	if a, ok := s.accounts[accountKey]; ok {
 		for chat := range a.ByChat {
@@ -205,8 +313,13 @@ func (s *FolderStore) ClearAccount(accountKey string) bool {
 		s.activeAccount = "default"
 	}
 	_ = s.saveLocked()
-	if len(affected) > 0 && s.onChanged != nil {
-		go s.onChanged(affected)
+	tasksBase := s.tasksBaseDir
+	onChanged := s.onChanged
+	s.mu.Unlock()
+
+	_, _ = DropBackupOwners(tasksBase, accountKey)
+	if len(affected) > 0 && onChanged != nil {
+		go onChanged(affected)
 	}
 	return true
 }
@@ -282,35 +395,72 @@ func (s *FolderStore) ListFolders(chat string) ([]ipc.FolderEntry, []string, boo
 
 // MountFolder adds a folder to the mounted list after canonical + safety checks.
 func (s *FolderStore) MountFolder(rawPath string) (string, []ipc.FolderEntry, error) {
+	status, _, entries, err := s.MountFolderWithOptions("", rawPath, "")
+	return status, entries, err
+}
+
+// MountFolderWithOptions validates confirmedPath (if given), mounts rawPath, and optionally attaches it to chat.
+func (s *FolderStore) MountFolderWithOptions(chat, rawPath, confirmedPath string) (string, string, []ipc.FolderEntry, error) {
+	if strings.TrimSpace(confirmedPath) != "" {
+		canonRaw, err1 := ResolveCanonical(rawPath)
+		canonConf, err2 := ResolveCanonical(confirmedPath)
+		if err1 != nil || err2 != nil || canonRaw != canonConf {
+			s.mu.Lock()
+			a := s.ensureAccountLocked(s.activeAccount)
+			entries := toFolderEntries(a.Mounted)
+			s.mu.Unlock()
+			return StatusFailedAccessDenied, "", entries, ErrPathAccessDenied
+		}
+	}
+
 	canon, status, err := validateConnectPath(rawPath)
 	if err != nil {
 		s.mu.Lock()
 		a := s.ensureAccountLocked(s.activeAccount)
 		entries := toFolderEntries(a.Mounted)
 		s.mu.Unlock()
-		return status, entries, err
+		return status, "", entries, err
 	}
+
+	trimmedChat := strings.TrimSpace(chat)
 
 	s.mu.Lock()
 	a := s.ensureAccountLocked(s.activeAccount)
-	already := slices.Contains(a.Mounted, canon)
-	if !already {
+	alreadyMounted := slices.Contains(a.Mounted, canon)
+	changed := false
+	if !alreadyMounted {
 		a.Mounted = append(a.Mounted, canon)
+		changed = true
+	}
+	alreadyAttached := false
+	if trimmedChat != "" {
+		list := a.ByChat[trimmedChat]
+		alreadyAttached = slices.Contains(list, canon)
+		if !alreadyAttached {
+			a.ByChat[trimmedChat] = append(list, canon)
+			changed = true
+		}
+	}
+	if changed {
 		if err := s.saveLocked(); err != nil {
 			s.mu.Unlock()
-			return StatusFailedUnknown, toFolderEntries(a.Mounted), err
+			return StatusFailedUnknown, "", toFolderEntries(a.Mounted), err
 		}
 	}
 	entries := toFolderEntries(a.Mounted)
 	s.mu.Unlock()
 
-	if !already && s.onChanged != nil {
-		s.onChanged(nil)
+	if changed && s.onChanged != nil {
+		if trimmedChat != "" {
+			s.onChanged([]string{trimmedChat})
+		} else {
+			s.onChanged(nil)
+		}
 	}
-	if already {
-		return StatusAlreadyConnected, entries, nil
+	if alreadyMounted && (trimmedChat == "" || alreadyAttached) {
+		return StatusAlreadyConnected, canon, entries, nil
 	}
-	return StatusNewlyConnected, entries, nil
+	return StatusNewlyConnected, canon, entries, nil
 }
 
 // AttachFolder attaches an authorized folder to chat (also mounts it if not already mounted).
@@ -665,6 +815,9 @@ func validateConnectPath(rawPath string) (string, string, error) {
 	if canon == "" {
 		return "", StatusFailedUnknown, errors.New("resolved to empty path")
 	}
+	if isVolumeRoot(canon) {
+		return "", StatusFailedDriveRoot, ErrDriveRoot
+	}
 	if isForbiddenSystemPath(canon) {
 		return "", StatusFailedAccessDenied, ErrPathAccessDenied
 	}
@@ -738,6 +891,10 @@ func sensitiveFilesForHost() []string {
 		}
 	}
 	return files
+}
+
+func isVolumeRoot(canon string) bool {
+	return canon == "/"
 }
 
 func isForbiddenOSRoot(canon string) bool {

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -26,6 +27,7 @@ import (
 	"gemini-connector/internal/ipc"
 	"gemini-connector/internal/proto"
 	"gemini-connector/internal/rpc"
+	"gemini-connector/internal/tools"
 )
 
 func TestBuildCapabilitiesAndRegisterRequest(t *testing.T) {
@@ -839,5 +841,41 @@ drainLoop:
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("App.Run did not exit on BYE")
+	}
+}
+
+func TestTokenSinkAccessTokenForAccount(t *testing.T) {
+	ts := NewTokenSink(nil)
+	exp := time.Now().Add(time.Hour).UnixMilli()
+	ts.Set("tok-acct-1", exp, "acct-1")
+
+	ctx := context.Background()
+	tok, err := ts.AccessTokenForAccount(ctx, "acct-1")
+	if err != nil || tok != "tok-acct-1" {
+		t.Fatalf("AccessTokenForAccount(acct-1) = (%q, %v)", tok, err)
+	}
+
+	// Mismatched account must fail immediately with ErrAccountSignedOut instead of leaking another account's token.
+	if _, err := ts.AccessTokenForAccount(ctx, "acct-2"); !errors.Is(err, tools.ErrAccountSignedOut) {
+		t.Fatalf("expected ErrAccountSignedOut for acct-2, got %v", err)
+	}
+
+	// MarkInvalid preserves accountKey and waits for a refreshed token for the same account.
+	ts.MarkInvalid()
+	go func() {
+		time.Sleep(25 * time.Millisecond)
+		ts.Set("tok-acct-1-fresh", time.Now().Add(time.Hour).UnixMilli(), "acct-1")
+	}()
+	waitCtx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	fresh, err := ts.AccessTokenForAccount(waitCtx, "acct-1")
+	if err != nil || fresh != "tok-acct-1-fresh" {
+		t.Fatalf("AccessTokenForAccount after MarkInvalid = (%q, %v)", fresh, err)
+	}
+
+	// Sign-out unblocks / returns ErrAccountSignedOut.
+	ts.Set("", 0, "")
+	if _, err := ts.AccessTokenForAccount(ctx, "acct-1"); !errors.Is(err, tools.ErrAccountSignedOut) {
+		t.Fatalf("expected ErrAccountSignedOut after sign-out, got %v", err)
 	}
 }

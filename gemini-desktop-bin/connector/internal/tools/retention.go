@@ -9,9 +9,10 @@ import (
 )
 
 const (
-	DefaultBackupRetention     = 30 * 24 * time.Hour
-	DefaultUnusedTaskRetention = 30 * 24 * time.Hour
-	DefaultSweepInterval       = 6 * time.Hour
+	DefaultBackupRetentionHours = 24
+	DefaultBackupRetention      = DefaultBackupRetentionHours * time.Hour
+	DefaultUnusedTaskRetention  = 14 * 24 * time.Hour
+	DefaultSweepInterval        = 6 * time.Hour
 )
 
 // StartPeriodicSweep executes SweepTasks immediately and then repeats at interval

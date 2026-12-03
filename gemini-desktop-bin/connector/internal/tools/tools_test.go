@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -160,8 +161,8 @@ func TestWriteReplaceMultiReplaceAndBackup(t *testing.T) {
 		t.Fatalf("unexpected view_file content: %q", content)
 	}
 
-	// Backup events should include saved and already_saved
-	if len(*backupEvents) < 2 || (*backupEvents)[0] != "ReplaceFileContent:saved" || (*backupEvents)[1] != "MultiReplaceFileContent:already_saved" {
+	// Backup events should include saved and already_saved (snake_case tool names matching 1.25.1 main.js K0)
+	if len(*backupEvents) < 2 || (*backupEvents)[0] != "replace_file_content:saved" || (*backupEvents)[1] != "multi_replace_file_content:already_saved" {
 		t.Fatalf("unexpected backup events: %v", *backupEvents)
 	}
 
@@ -436,5 +437,156 @@ func TestCommandWaitDelayAndUTF8Truncation(t *testing.T) {
 	}
 	if stOut["status"] != "background" || time.Since(stStart) > time.Second {
 		t.Fatalf("expected StatusWithContext to unblock promptly on ctx cancel, got %#v in %v", stOut, time.Since(stStart))
+	}
+}
+
+func TestBackupAlertOwnerInfoAndDriveRoot(t *testing.T) {
+	if DefaultBackupRetention != 24*time.Hour || DefaultBackupRetentionHours != 24 {
+		t.Fatalf("expected 24h backup retention, got %v (%dh)", DefaultBackupRetention, DefaultBackupRetentionHours)
+	}
+	if DefaultUnusedTaskRetention != 14*24*time.Hour {
+		t.Fatalf("expected 14d unused task retention, got %v", DefaultUnusedTaskRetention)
+	}
+
+	stateDir := t.TempDir()
+	workDir := t.TempDir()
+	store, err := NewFolderStore(stateDir, nil, nil, func() bool { return true })
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Pre-auth ActiveAccountKey is empty; after SetActiveAccount it returns the account key.
+	if got := store.ActiveAccountKey(); got != "" {
+		t.Fatalf("expected empty pre-auth ActiveAccountKey, got %q", got)
+	}
+	store.SetActiveAccount("acct-1", "User")
+	if got := store.ActiveAccountKey(); got != "acct-1" {
+		t.Fatalf("expected acct-1 ActiveAccountKey, got %q", got)
+	}
+
+	// Root '/' must be rejected with StatusFailedDriveRoot (FAILED_DRIVE_ROOT).
+	if status, _, merr := store.MountFolder("/"); status != StatusFailedDriveRoot || !errors.Is(merr, ErrDriveRoot) {
+		t.Fatalf("expected FAILED_DRIVE_ROOT for /, got status=%q err=%v", status, merr)
+	}
+
+	// confirmedPath mismatch must be rejected with FAILED_ACCESS_DENIED.
+	otherDir := t.TempDir()
+	if status, _, _, merr := store.MountFolderWithOptions("chat-1", workDir, otherDir); status != StatusFailedAccessDenied || merr == nil {
+		t.Fatalf("expected FAILED_ACCESS_DENIED on confirmedPath mismatch, got status=%q err=%v", status, merr)
+	}
+
+	// Matching confirmedPath mounts AND attaches to chat-1.
+	if status, resolved, _, merr := store.MountFolderWithOptions("chat-1", workDir, workDir); merr != nil || status != StatusNewlyConnected || resolved == "" {
+		t.Fatalf("MountFolderWithOptions failed: status=%q resolved=%q err=%v", status, resolved, merr)
+	}
+	if folders := store.ChatFolders("acct-1", "chat-1"); len(folders) != 1 {
+		t.Fatalf("expected folder attached to chat-1, got %v", folders)
+	}
+
+	// Default alertOnBackupFailure is true; large file blocks edit unless alert is turned off.
+	if !store.AlertOnBackupFailure("acct-1") {
+		t.Fatalf("expected default AlertOnBackupFailure=true")
+	}
+	var outcomes []string
+	bm := &BackupManager{
+		Folders:  store,
+		MaxBytes: 4,
+		StatfsFn: func(string) (uint64, error) { return 10 << 30, nil },
+		OnOutcome: func(tool, outcome string, _ int64) {
+			outcomes = append(outcomes, tool+":"+outcome)
+		},
+	}
+	disp := NewDispatcher(Config{Folders: store, Backup: bm})
+	ec := ExecContext{ChatID: "chat-1", AccountKey: "acct-1"}
+	target := filepath.Join(workDir, "big.txt")
+	if err := os.WriteFile(target, []byte("0123456789"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	blocked := disp.Dispatch(context.Background(), ec, "write_to_file", map[string]any{
+		"target_file": target,
+		"content":     "updated",
+		"overwrite":   true,
+	})
+	if errStr, _ := blocked.Data["error"].(string); !strings.Contains(errStr, "Failed to create backup") {
+		t.Fatalf("expected backup failure block when alertOnBackupFailure=true, got %#v", blocked.Data)
+	}
+
+	// Turn off alertOnBackupFailure and verify persistence across reload.
+	if st, err := store.SetAlertOnBackupFailure("acct-1", false); err != nil || st != StatusUpdated {
+		t.Fatalf("SetAlertOnBackupFailure failed: status=%q err=%v", st, err)
+	}
+	reloaded, err := NewFolderStore(stateDir, nil, nil, func() bool { return true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.AlertOnBackupFailure("acct-1") {
+		t.Fatalf("expected persisted AlertOnBackupFailure=false after reload")
+	}
+
+	// With alertOnBackupFailure=false, edit proceeds and emits backup skipped.
+	allowed := disp.Dispatch(context.Background(), ec, "write_to_file", map[string]any{
+		"target_file": target,
+		"content":     "updated-no-alert",
+		"overwrite":   true,
+	})
+	if allowed.Data["error"] != nil {
+		t.Fatalf("expected edit to succeed when alertOnBackupFailure=false, got %#v", allowed.Data)
+	}
+	if len(outcomes) < 2 || outcomes[len(outcomes)-1] != "write_to_file:skipped" {
+		t.Fatalf("expected write_to_file:skipped outcome, got %v", outcomes)
+	}
+
+	// Now save a real backup (MaxBytes=1024), verify BackupInfo + .owner + ClearAccount dropping .owner.
+	bm.MaxBytes = 1024
+	if has, hrs, dir := store.BackupInfo("chat-1"); has || hrs != 24 || dir != "" {
+		t.Fatalf("expected no backups yet, got (%v, %d, %q)", has, hrs, dir)
+	}
+	// A backups/ directory containing only .owner (no actual backup files) must report hasBackups=false.
+	taskDir, err := store.ChatTaskDir("acct-1", "chat-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownerOnlyBackupsDir := filepath.Join(taskDir, "backups")
+	if err := os.MkdirAll(ownerOnlyBackupsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteBackupOwner(ownerOnlyBackupsDir, "acct-1"); err != nil {
+		t.Fatal(err)
+	}
+	if has, hrs, dir := store.BackupInfo("chat-1"); has || hrs != 24 || dir != "" {
+		t.Fatalf("expected BackupInfo false for .owner-only backups dir, got (%v, %d, %q)", has, hrs, dir)
+	}
+	if res := disp.Dispatch(context.Background(), ec, "write_to_file", map[string]any{
+		"target_file": target,
+		"content":     "v3",
+		"overwrite":   true,
+	}); res.Data["error"] != nil {
+		t.Fatalf("expected v3 write success, got %#v", res.Data)
+	}
+	has, hrs, bdir := store.BackupInfo("chat-1")
+	if !has || hrs != 24 || bdir == "" {
+		t.Fatalf("expected BackupInfo present, got (%v, %d, %q)", has, hrs, bdir)
+	}
+	if owner := ReadBackupOwner(bdir); owner != "acct-1" {
+		t.Fatalf("expected backup owner acct-1, got %q", owner)
+	}
+
+	// Switching to another account hides acct-1's backups.
+	store.SetActiveAccount("acct-2", "Other")
+	if has2, _, _ := store.BackupInfo("chat-1"); has2 {
+		t.Fatalf("expected acct-2 not to see acct-1 backups")
+	}
+
+	// ClearAccount drops .owner markers for acct-1 so even re-signing into acct-1 no longer reports old backups.
+	if !store.ClearAccount("acct-1") {
+		t.Fatalf("ClearAccount(acct-1) returned false")
+	}
+	if owner := ReadBackupOwner(bdir); owner != "" {
+		t.Fatalf("expected .owner removed after ClearAccount, got %q", owner)
+	}
+	store.SetActiveAccount("acct-1", "User")
+	if hasAfter, _, _ := store.BackupInfo("chat-1"); hasAfter {
+		t.Fatalf("expected BackupInfo false after ClearAccount dropped .owner")
 	}
 }

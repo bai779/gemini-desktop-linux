@@ -29,6 +29,17 @@ const OAUTH_SCOPES_ARRAY = Object.freeze([
   'https://www.googleapis.com/auth/cclog',
   'https://www.googleapis.com/auth/supportcontent',
   'https://www.googleapis.com/auth/flexible-api',
+  'https://www.googleapis.com/auth/drive',
+]);
+const REQUIRED_UPSTREAM_SCOPES = Object.freeze([
+  'https://www.googleapis.com/auth/userinfo.email',
+  'https://www.googleapis.com/auth/userinfo.profile',
+  'https://www.googleapis.com/auth/assistant',
+  'https://www.googleapis.com/auth/experimentsandconfigs',
+  'https://www.googleapis.com/auth/cclog',
+  'https://www.googleapis.com/auth/supportcontent',
+  'https://www.googleapis.com/auth/flexible-api',
+  'https://www.googleapis.com/auth/drive',
 ]);
 const OAUTH_DEFAULT_SCOPES = OAUTH_SCOPES_ARRAY.join(' ');
 
@@ -171,7 +182,7 @@ function getAppVersion() {
     const ver = getElectron()?.app?.getVersion?.();
     if (ver && typeof ver === 'string' && ver.trim()) return ver.trim();
   } catch {}
-  return '1.24.6';
+  return '1.25.1';
 }
 
 function isTruthyEnv(name) {
@@ -320,6 +331,14 @@ function isInvalidGrantError(status, rawText) {
 
 // --- Account Store & Persistence ---
 
+function hasMissingRequiredScopes(acct) {
+  if (!acct) return false;
+  if (acct.clientId && acct.clientId !== OAUTH_DEFAULT_CLIENT_ID) return false;
+  if (!Array.isArray(acct.scopes) || acct.scopes.length === 0) return true;
+  const granted = new Set(acct.scopes);
+  return REQUIRED_UPSTREAM_SCOPES.some(scope => !granted.has(scope));
+}
+
 function findAccount(userAlias) {
   if (!userAlias) return null;
   return accounts.find(a => a.userAlias === userAlias) || null;
@@ -345,7 +364,7 @@ function sanitizeStoredAccount(raw) {
     signinCookiesExpirationTimeMs: Number.isFinite(cookieExp) && cookieExp > 0 ? cookieExp : 0,
     scopes: Array.isArray(raw.scopes) && raw.scopes.length > 0
       ? raw.scopes.map(s => String(s)).filter(Boolean)
-      : [...OAUTH_SCOPES_ARRAY],
+      : [],
     profileName: String(raw.profileName || ''),
     profilePhotoUrl: String(raw.profilePhotoUrl || ''),
     hostedDomain: String(raw.hostedDomain || ''),
@@ -377,7 +396,7 @@ function toPublicAccountInfo(acct) {
     accessTokenExpirationTimeMs: hasAccessToken && Number.isFinite(accessExp) && accessExp > 0 ? accessExp : 0,
     hasSigninCookies,
     signinCookiesExpirationTimeMs: hasSigninCookies && Number.isFinite(cookieExp) && cookieExp > 0 ? cookieExp : 0,
-    scopes: Array.isArray(acct.scopes) ? [...acct.scopes] : [...OAUTH_SCOPES_ARRAY],
+    scopes: Array.isArray(acct.scopes) ? [...acct.scopes] : [],
     profileName: String(acct.profileName || ''),
     profilePhotoUrl: String(acct.profilePhotoUrl || ''),
     hostedDomain: String(acct.hostedDomain || ''),
@@ -477,7 +496,7 @@ function loadAccountsFromDisk() {
         accessTokenExpirationTimeMs: Number(legacy.expiresAtMs) || 0,
         hasSigninCookies: false,
         signinCookiesExpirationTimeMs: 0,
-        scopes: [...OAUTH_SCOPES_ARRAY],
+        scopes: Array.isArray(legacy.scopes) ? legacy.scopes : [],
         profileName: '',
         profilePhotoUrl: '',
         hostedDomain: '',
@@ -692,11 +711,23 @@ function refreshAccessTokenInternal(reason, {silentInit = false} = {}) {
           return false;
         }
         if (activeUserAlias === targetAlias) {
+          if (silentInit) {
+            scheduleRetryRefresh();
+            return false;
+          }
+          if (hasMissingRequiredScopes(acct)) {
+            proactiveCookieRefreshPending = false;
+            clearProactiveTimers();
+            signinStatus = SigninStatus.SIGNIN_STATUS_NEEDS_BROWSER_OAUTH;
+            stateVersion++;
+            scheduleAuthUpdate();
+            return false;
+          }
           const tokenStillValid = Boolean(acct.accessToken) && Number(acct.accessTokenExpirationTimeMs) > Date.now() + 10_000;
           if (tokenStillValid) {
             const hadSigninCookies = Boolean(acct.hasSigninCookies);
             const cookiesValid = hadSigninCookies && Number(acct.signinCookiesExpirationTimeMs) > Date.now() + TOKEN_VALID_MARGIN_MS;
-            proactiveCookieRefreshPending = !silentInit && hadSigninCookies && !cookiesValid;
+            proactiveCookieRefreshPending = hadSigninCookies && !cookiesValid;
             signinStatus = cookiesValid
               ? SigninStatus.SIGNIN_STATUS_SIGNED_IN
               : SigninStatus.SIGNIN_STATUS_NEEDS_COOKIE_EXCHANGE;
@@ -705,7 +736,7 @@ function refreshAccessTokenInternal(reason, {silentInit = false} = {}) {
           }
           stateVersion++;
           scheduleRetryRefresh();
-          if (!silentInit) scheduleAuthUpdate();
+          scheduleAuthUpdate();
         }
         return false;
       }
@@ -716,10 +747,12 @@ function refreshAccessTokenInternal(reason, {silentInit = false} = {}) {
       } catch {}
       if (!tokenResp || typeof tokenResp.access_token !== 'string' || !tokenResp.access_token) {
         if (activeUserAlias === targetAlias) {
-          signinStatus = SigninStatus.SIGNIN_STATUS_NEEDS_ACCESS_TOKEN_REFRESH;
-          stateVersion++;
+          if (!silentInit) {
+            signinStatus = SigninStatus.SIGNIN_STATUS_NEEDS_ACCESS_TOKEN_REFRESH;
+            stateVersion++;
+            scheduleAuthUpdate();
+          }
           scheduleRetryRefresh();
-          if (!silentInit) scheduleAuthUpdate();
         }
         return false;
       }
@@ -749,31 +782,54 @@ function refreshAccessTokenInternal(reason, {silentInit = false} = {}) {
       persistAccounts();
 
       if (activeUserAlias === targetAlias) {
+        if (silentInit) {
+          return true;
+        }
+        if (hasMissingRequiredScopes(acct)) {
+          console.info('[linux-auth] Detected missing required scopes after refresh; browser OAuth re-consent required');
+          proactiveCookieRefreshPending = false;
+          clearProactiveTimers();
+          signinStatus = SigninStatus.SIGNIN_STATUS_NEEDS_BROWSER_OAUTH;
+          stateVersion++;
+          scheduleAuthUpdate();
+          return true;
+        }
         const hadSigninCookies = Boolean(acct.hasSigninCookies);
-        const cookieMargin = silentInit ? COOKIE_VALID_INIT_MARGIN_MS : TOKEN_VALID_MARGIN_MS;
-        const cookiesValid = hadSigninCookies && Number(acct.signinCookiesExpirationTimeMs) > Date.now() + cookieMargin;
+        const cookiesValid = hadSigninCookies && Number(acct.signinCookiesExpirationTimeMs) > Date.now() + TOKEN_VALID_MARGIN_MS;
         if (!cookiesValid) {
           acct.hasSigninCookies = false;
           acct.signinCookiesExpirationTimeMs = 0;
         }
-        proactiveCookieRefreshPending = !silentInit && hadSigninCookies && !cookiesValid;
+        proactiveCookieRefreshPending = hadSigninCookies && !cookiesValid;
         signinStatus = cookiesValid
           ? SigninStatus.SIGNIN_STATUS_SIGNED_IN
           : SigninStatus.SIGNIN_STATUS_NEEDS_COOKIE_EXCHANGE;
         stateVersion++;
         scheduleProactiveTimers();
-        if (!silentInit) scheduleAuthUpdate();
+        scheduleAuthUpdate();
       }
       return true;
     } catch (err) {
       console.warn('[linux-auth] Access token refresh error:', err?.name || err?.code || 'network_error');
       const acct = findAccount(targetAlias);
       if (acct && activeUserAlias === targetAlias) {
+        if (silentInit) {
+          scheduleRetryRefresh();
+          return false;
+        }
+        if (hasMissingRequiredScopes(acct)) {
+          proactiveCookieRefreshPending = false;
+          clearProactiveTimers();
+          signinStatus = SigninStatus.SIGNIN_STATUS_NEEDS_BROWSER_OAUTH;
+          stateVersion++;
+          scheduleAuthUpdate();
+          return false;
+        }
         const tokenStillValid = Boolean(acct.accessToken) && Number(acct.accessTokenExpirationTimeMs) > Date.now() + 10_000;
         if (tokenStillValid) {
           const hadSigninCookies = Boolean(acct.hasSigninCookies);
           const cookiesValid = hadSigninCookies && Number(acct.signinCookiesExpirationTimeMs) > Date.now() + TOKEN_VALID_MARGIN_MS;
-          proactiveCookieRefreshPending = !silentInit && hadSigninCookies && !cookiesValid;
+          proactiveCookieRefreshPending = hadSigninCookies && !cookiesValid;
           signinStatus = cookiesValid
             ? SigninStatus.SIGNIN_STATUS_SIGNED_IN
             : SigninStatus.SIGNIN_STATUS_NEEDS_COOKIE_EXCHANGE;
@@ -782,7 +838,7 @@ function refreshAccessTokenInternal(reason, {silentInit = false} = {}) {
         }
         stateVersion++;
         scheduleRetryRefresh();
-        if (!silentInit) scheduleAuthUpdate();
+        scheduleAuthUpdate();
       }
       return false;
     } finally {
@@ -803,7 +859,7 @@ function refreshAccessTokenInternal(reason, {silentInit = false} = {}) {
 function computeFallbackStatusForActive() {
   const active = findAccount(activeUserAlias);
   if (!active) return SigninStatus.SIGNIN_STATUS_NO_ACTIVE_ACCOUNT;
-  if (!active.refreshToken) return SigninStatus.SIGNIN_STATUS_NEEDS_BROWSER_OAUTH;
+  if (!active.refreshToken || hasMissingRequiredScopes(active)) return SigninStatus.SIGNIN_STATUS_NEEDS_BROWSER_OAUTH;
   const now = Date.now();
   if (!active.accessToken || Number(active.accessTokenExpirationTimeMs) <= now + TOKEN_VALID_MARGIN_MS) {
     return SigninStatus.SIGNIN_STATUS_NEEDS_ACCESS_TOKEN_REFRESH;
@@ -1254,7 +1310,10 @@ const argoLib = {
       return true;
     }
 
-    if (!active.refreshToken) {
+    if (!active.refreshToken || (!migrated && hasMissingRequiredScopes(active))) {
+      if (active.refreshToken && hasMissingRequiredScopes(active)) {
+        console.info('[linux-auth] Detected missing required scopes for active account; browser OAuth re-consent required');
+      }
       signinStatus = SigninStatus.SIGNIN_STATUS_NEEDS_BROWSER_OAUTH;
       scheduleAuthUpdate();
       return true;
@@ -1303,8 +1362,18 @@ const argoLib = {
         }
 
         if (signinStatus === SigninStatus.SIGNIN_STATUS_AUTH_INITIALIZING) {
-          if (refreshedOk) {
+          if (refreshedOk && hasMissingRequiredScopes(cur)) {
+            console.info('[linux-auth] Detected missing required scopes after refresh; browser OAuth re-consent required');
+            proactiveCookieRefreshPending = false;
+            clearProactiveTimers();
+            signinStatus = SigninStatus.SIGNIN_STATUS_NEEDS_BROWSER_OAUTH;
+          } else if (refreshedOk) {
             const cookiesValid = Boolean(cur.hasSigninCookies) && Number(cur.signinCookiesExpirationTimeMs) > Date.now() + COOKIE_VALID_INIT_MARGIN_MS;
+            if (!cookiesValid) {
+              cur.hasSigninCookies = false;
+              cur.signinCookiesExpirationTimeMs = 0;
+              persistAccounts();
+            }
             signinStatus = cookiesValid
               ? SigninStatus.SIGNIN_STATUS_SIGNED_IN
               : SigninStatus.SIGNIN_STATUS_NEEDS_COOKIE_EXCHANGE;
@@ -1562,7 +1631,12 @@ const argoLib = {
     stateVersion++;
 
     const now = Date.now();
-    if (target.accessToken && Number(target.accessTokenExpirationTimeMs) > now + TOKEN_VALID_MARGIN_MS) {
+    if (!target.refreshToken || hasMissingRequiredScopes(target)) {
+      if (target.refreshToken && hasMissingRequiredScopes(target)) {
+        console.info('[linux-auth] Detected missing required scopes on account switch; browser OAuth re-consent required');
+      }
+      signinStatus = SigninStatus.SIGNIN_STATUS_NEEDS_BROWSER_OAUTH;
+    } else if (target.accessToken && Number(target.accessTokenExpirationTimeMs) > now + TOKEN_VALID_MARGIN_MS) {
       signinStatus = SigninStatus.SIGNIN_STATUS_SIGNED_IN;
       scheduleProactiveTimers();
     } else if (target.refreshToken) {
@@ -1751,7 +1825,8 @@ async function authorizeTasks() {
   }
 
   const active = findAccount(activeUserAlias);
-  if (active && active.accessToken && Number(active.accessTokenExpirationTimeMs) > Date.now() + TOKEN_VALID_MARGIN_MS) {
+  const missingScopes = hasMissingRequiredScopes(active);
+  if (!missingScopes && active && active.accessToken && Number(active.accessTokenExpirationTimeMs) > Date.now() + TOKEN_VALID_MARGIN_MS) {
     if (bridgeHooks?.isAuthenticated?.()) {
       return {ok: true};
     }
@@ -1762,7 +1837,7 @@ async function authorizeTasks() {
     }
   }
 
-  if (active && active.refreshToken) {
+  if (!missingScopes && active && active.refreshToken) {
     const refreshed = await refreshAccessTokenInternal('authorize_tasks');
     if (refreshed) {
       syncActiveTokenToBridge();

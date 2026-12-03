@@ -11,6 +11,8 @@ const {spawn} = require('node:child_process');
 
 const desktopId = 'com.google.Gemini.desktop';
 const stateDir = () => path.join((process.env.XDG_STATE_HOME || '').trim() || path.join(os.homedir(), '.local', 'state'), 'gemini-desktop');
+const dataDir = () => path.join((process.env.XDG_DATA_HOME || '').trim() || path.join(os.homedir(), '.local', 'share'), 'gemini-desktop');
+const tasksDir = () => path.join(dataDir(), 'tasks');
 const configDir = () => path.join((process.env.XDG_CONFIG_HOME || '').trim() || path.join(os.homedir(), '.config'), 'gemini-desktop');
 const electronUserDataDir = () => path.join(configDir(), 'electron');
 const logDir = () => path.join(stateDir(), 'logs');
@@ -479,6 +481,7 @@ function start(callback, getSetting, getTranslation) {
   emit = callback;
   setting = getSetting;
   translate = getTranslation;
+  emit({cmd: 'PIPE_CONNECTED'});
   if (!setAutostart(!!setting('openAtLogin', true))) {
     emit({cmd: 'CONFIG_CHANGED', key: 'openAtLogin', value: autostartStatus()});
   }
@@ -595,7 +598,9 @@ const OAUTH_DEFAULT_SCOPES = [
   'https://www.googleapis.com/auth/cclog',
   'https://www.googleapis.com/auth/supportcontent',
   'https://www.googleapis.com/auth/flexible-api',
+  'https://www.googleapis.com/auth/drive',
 ].join(' ');
+const DRIVE_OAUTH_SCOPE = 'https://www.googleapis.com/auth/drive';
 
 let authHooks = null;
 let cachedAuth = null;
@@ -750,6 +755,9 @@ async function refreshConnectorToken(force = false) {
         accessToken: tokenResp.access_token,
         expiresAtMs: Date.now() + expiresIn * 1000,
         ...(tokenResp.refresh_token ? {refreshToken: tokenResp.refresh_token} : {}),
+        ...(typeof tokenResp.scope === 'string' && tokenResp.scope.trim()
+          ? {scopes: tokenResp.scope.trim().split(/\s+/).filter(Boolean)}
+          : {}),
         accountKey: cachedAuth.accountKey || computeAccountKey(cachedAuth.email || 'default'),
       };
       lastRefreshAt = Date.now();
@@ -974,11 +982,13 @@ async function authorizeTasks() {
     return {ok: true};
   }
   if (!cachedAuth) cachedAuth = loadSavedAuth();
-  if (cachedAuth?.accessToken && cachedAuth.expiresAtMs > Date.now() + 60_000) {
+  const hasDriveScope = !cachedAuth || (cachedAuth.clientId && cachedAuth.clientId !== OAUTH_DEFAULT_CLIENT_ID)
+    || (Array.isArray(cachedAuth.scopes) && cachedAuth.scopes.includes(DRIVE_OAUTH_SCOPE));
+  if (hasDriveScope && cachedAuth?.accessToken && cachedAuth.expiresAtMs > Date.now() + 60_000) {
     pushTokenToConnector(cachedAuth);
     return {ok: true};
   }
-  if (cachedAuth?.refreshToken) {
+  if (hasDriveScope && cachedAuth?.refreshToken) {
     const refreshed = await refreshConnectorToken(true);
     if (refreshed) return {ok: true};
   }
@@ -1063,6 +1073,9 @@ async function authorizeTasks() {
           refreshToken: tokenResp.refresh_token || '',
           accessToken: tokenResp.access_token,
           expiresAtMs: Date.now() + expiresIn * 1000,
+          scopes: typeof tokenResp.scope === 'string' && tokenResp.scope.trim()
+            ? tokenResp.scope.trim().split(/\s+/).filter(Boolean)
+            : [],
           accountKey,
           email: identity.email,
         };
@@ -1413,6 +1426,8 @@ module.exports = {
   logDir,
   crashDir,
   stateDir,
+  dataDir,
+  tasksDir,
   configDir,
   electronUserDataDir,
   configureUserData,

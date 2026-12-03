@@ -14,17 +14,23 @@ import (
 )
 
 type fakeFolders struct {
-	mu          sync.Mutex
-	mounted     []FolderEntry
-	attached    map[string][]string
-	allowSearch bool
-	sandboxOK   bool
+	mu            sync.Mutex
+	mounted       []FolderEntry
+	attached      map[string][]string
+	allowSearch   bool
+	alertOnBackup map[string]bool
+	accountKey    string
+	backupDirs    map[string]string
+	sandboxOK     bool
 }
 
 func newFakeFolders() *fakeFolders {
 	return &fakeFolders{
-		attached:  make(map[string][]string),
-		sandboxOK: true,
+		attached:      make(map[string][]string),
+		alertOnBackup: make(map[string]bool),
+		backupDirs:    make(map[string]string),
+		accountKey:    "acct-1",
+		sandboxOK:     true,
 	}
 }
 
@@ -35,15 +41,46 @@ func (f *fakeFolders) ListFolders(chat string) ([]FolderEntry, []string, bool, b
 }
 
 func (f *fakeFolders) MountFolder(p string) (string, []FolderEntry, error) {
+	status, _, mounted, err := f.MountFolderWithOptions("", p, "")
+	return status, mounted, err
+}
+
+func (f *fakeFolders) MountFolderWithOptions(chat, p, confirmedPath string) (string, string, []FolderEntry, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if confirmedPath != "" && confirmedPath != p {
+		return "FAILED_ACCESS_DENIED", "", append([]FolderEntry(nil), f.mounted...), os.ErrPermission
+	}
+	if p == "/" {
+		return "FAILED_DRIVE_ROOT", "", append([]FolderEntry(nil), f.mounted...), os.ErrPermission
+	}
+	already := false
 	for _, m := range f.mounted {
 		if m.Path == p {
-			return "ALREADY_CONNECTED", append([]FolderEntry(nil), f.mounted...), nil
+			already = true
+			break
 		}
 	}
-	f.mounted = append(f.mounted, FolderEntry{Path: p, Name: filepath.Base(p)})
-	return "NEWLY_CONNECTED", append([]FolderEntry(nil), f.mounted...), nil
+	if !already {
+		f.mounted = append(f.mounted, FolderEntry{Path: p, Name: filepath.Base(p)})
+	}
+	if chat != "" {
+		found := false
+		for _, a := range f.attached[chat] {
+			if a == p {
+				found = true
+				break
+			}
+		}
+		if !found {
+			f.attached[chat] = append(f.attached[chat], p)
+			already = false
+		}
+	}
+	if already {
+		return "ALREADY_CONNECTED", p, append([]FolderEntry(nil), f.mounted...), nil
+	}
+	return "NEWLY_CONNECTED", p, append([]FolderEntry(nil), f.mounted...), nil
 }
 
 func (f *fakeFolders) AttachFolder(chat, p string) (string, []string, error) {
@@ -89,6 +126,41 @@ func (f *fakeFolders) SetAllowFolderSearch(allow bool) error {
 	defer f.mu.Unlock()
 	f.allowSearch = allow
 	return nil
+}
+
+func (f *fakeFolders) ActiveAccountKey() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.accountKey
+}
+
+func (f *fakeFolders) AlertOnBackupFailure(accountKey string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if accountKey == "" {
+		accountKey = f.accountKey
+	}
+	v, ok := f.alertOnBackup[accountKey]
+	if !ok {
+		return true
+	}
+	return v
+}
+
+func (f *fakeFolders) SetAlertOnBackupFailure(accountKey string, alert bool) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.alertOnBackup[accountKey] = alert
+	return "UPDATED", nil
+}
+
+func (f *fakeFolders) BackupInfo(chat string) (bool, int, string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if dir, ok := f.backupDirs[chat]; ok && dir != "" {
+		return true, 24, dir
+	}
+	return false, 24, ""
 }
 
 func TestResolveSessionPipePath(t *testing.T) {
@@ -198,8 +270,11 @@ func TestUDSServerNDJSONProtocol(t *testing.T) {
 	if rep := sendAndRecv(map[string]any{"id": "3", "cmd": "SET_SESSIONS", "keys": []string{"c1", "c2"}}); !rep.OK {
 		t.Fatalf("SET_SESSIONS reply: %#v", rep)
 	}
-	if rep := sendAndRecv(map[string]any{"id": "4", "cmd": "MOUNT_FOLDER", "path": "/work"}); !rep.OK || rep.Status != "NEWLY_CONNECTED" || len(rep.Mounted) != 1 {
+	if rep := sendAndRecv(map[string]any{"id": "4", "cmd": "MOUNT_FOLDER", "path": "/work", "confirmed_path": "/work"}); !rep.OK || rep.Status != "NEWLY_CONNECTED" || rep.Path != "/work" || len(rep.Mounted) != 1 {
 		t.Fatalf("MOUNT_FOLDER reply: %#v", rep)
+	}
+	if rep := sendAndRecv(map[string]any{"id": "4b", "cmd": "MOUNT_FOLDER", "path": "/"}); rep.OK || rep.Status != "FAILED_DRIVE_ROOT" {
+		t.Fatalf("expected FAILED_DRIVE_ROOT for /, got %#v", rep)
 	}
 	if rep := sendAndRecv(map[string]any{"id": "5", "cmd": "ATTACH_FOLDER", "chat": "c1", "path": "/work"}); !rep.OK || len(rep.Attached) != 1 {
 		t.Fatalf("ATTACH_FOLDER reply: %#v", rep)
@@ -208,8 +283,30 @@ func TestUDSServerNDJSONProtocol(t *testing.T) {
 	if rep := sendAndRecv(map[string]any{"id": "6", "cmd": "SET_ALLOW_FOLDER_SEARCH", "allow_folder_search": &allow}); !rep.OK || rep.AllowFolderSearch == nil || !*rep.AllowFolderSearch {
 		t.Fatalf("SET_ALLOW_FOLDER_SEARCH reply: %#v", rep)
 	}
-	if rep := sendAndRecv(map[string]any{"id": "7", "cmd": "LIST_FOLDERS", "chat": "c1"}); !rep.OK || rep.SandboxAvailable == nil || !*rep.SandboxAvailable || len(rep.Attached) != 1 {
+	if rep := sendAndRecv(map[string]any{"id": "7", "cmd": "LIST_FOLDERS", "chat": "c1"}); !rep.OK || rep.SandboxAvailable == nil || !*rep.SandboxAvailable || len(rep.Attached) != 1 || rep.AccountKey != "acct-1" || rep.AlertOnBackupFailure == nil || !*rep.AlertOnBackupFailure {
 		t.Fatalf("LIST_FOLDERS reply: %#v", rep)
+	}
+	alertOff := false
+	if rep := sendAndRecv(map[string]any{"id": "7b", "cmd": "SET_ALERT_ON_BACKUP_FAILURE", "alert_on_backup_failure": &alertOff, "account_key": "acct-1"}); !rep.OK || rep.Status != "UPDATED" || rep.AlertOnBackupFailure == nil || *rep.AlertOnBackupFailure {
+		t.Fatalf("SET_ALERT_ON_BACKUP_FAILURE reply: %#v", rep)
+	}
+	if rep := sendAndRecv(map[string]any{"id": "7c", "cmd": "SET_ALERT_ON_BACKUP_FAILURE", "alert_on_backup_failure": &alertOff}); rep.OK || rep.Error != "alert_on_backup_failure and account_key are required" {
+		t.Fatalf("expected missing account_key error, got %#v", rep)
+	}
+	if rep := sendAndRecv(map[string]any{"id": "7d", "cmd": "LIST_FOLDERS", "chat": "c1"}); !rep.OK || rep.AlertOnBackupFailure == nil || *rep.AlertOnBackupFailure {
+		t.Fatalf("expected LIST_FOLDERS alert_on_backup_failure=false, got %#v", rep)
+	}
+	if rep := sendAndRecv(map[string]any{"id": "7e", "cmd": "GET_BACKUP_INFO", "chat": "c1"}); !rep.OK || rep.HasBackups == nil || *rep.HasBackups || rep.RetentionHours != 24 || rep.BackupDir != "" {
+		t.Fatalf("GET_BACKUP_INFO (empty) reply: %#v", rep)
+	}
+	ff.mu.Lock()
+	ff.backupDirs["c1"] = "/home/user/.local/share/gemini-desktop/tasks/acct-1/c1/backups"
+	ff.mu.Unlock()
+	if rep := sendAndRecv(map[string]any{"id": "7f", "cmd": "GET_BACKUP_INFO", "chat": "c1"}); !rep.OK || rep.HasBackups == nil || !*rep.HasBackups || rep.RetentionHours != 24 || rep.BackupDir != "/home/user/.local/share/gemini-desktop/tasks/acct-1/c1/backups" {
+		t.Fatalf("GET_BACKUP_INFO (present) reply: %#v", rep)
+	}
+	if rep := sendAndRecv(map[string]any{"id": "7g", "cmd": "GET_BACKUP_INFO", "chat": ""}); rep.OK || rep.Error != "chat is required" {
+		t.Fatalf("expected chat required error, got %#v", rep)
 	}
 	if rep := sendAndRecv(map[string]any{"id": "8", "cmd": "DETACH_FOLDER", "chat": "c1", "path": "/work"}); !rep.OK || len(rep.Attached) != 0 {
 		t.Fatalf("DETACH_FOLDER reply: %#v", rep)

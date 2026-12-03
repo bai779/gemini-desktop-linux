@@ -36,7 +36,7 @@
       "pattern": "function $FN($CB) { $$$BODY }",
       "has": {"pattern": "\"Initializing Named Pipe IPC client to GeminiAppLauncher\"", "stopBy": "end"}
     },
-    "fix": "function $FN($CB) { Zo = $CB; Kt = !0; require(\"./linux.cjs\").start($CB, k, f); }"
+    "fix": "function $FN($CB) { _r = $CB; Li = !0; require(\"./linux.cjs\").start($CB, Q, v); }"
   },
   {
     "id": "linux-send-helper",
@@ -60,7 +60,7 @@
       "pattern": "function $FN() { $$$BODY }",
       "has": {"pattern": "\"Cleaning up helper IPC connection\"", "stopBy": "end"}
     },
-    "fix": "function $FN() { require(\"./linux.cjs\").stop(); Kt = !1; }"
+    "fix": "function $FN() { require(\"./linux.cjs\").stop(); Li = !1; }"
   },
   {
     "id": "linux-check-updates",
@@ -108,7 +108,10 @@
     "rule": {
       "kind": "function_declaration",
       "pattern": "function $FN($VER) { $$$BODY }",
-      "has": {"pattern": "Ev(MR($VER))", "stopBy": "end"}
+      "all": [
+        {"has": {"pattern": "$FLAG = !0, $ENSURE(), !$VIEW || !$WIN || $WIN.isDestroyed()", "stopBy": "end"}},
+        {"has": {"pattern": "$SHOW($BUILD($VER))", "stopBy": "end"}}
+      ]
     },
     "fix": "function $FN($VER) {}"
   },
@@ -121,9 +124,9 @@
       "kind": "function_declaration",
       "pattern": "function $FN() { $$$BODY }",
       "all": [
-        {"has": {"pattern": "ic()", "stopBy": "end"}},
-        {"has": {"pattern": "Rf($E.rootDir)", "stopBy": "end"}},
-        {"has": {"pattern": "C_($E.currentVersion, $T)", "stopBy": "end"}}
+        {"has": {"pattern": "let $E = $GET_INFO()", "stopBy": "end"}},
+        {"has": {"pattern": "let $T = $SCAN($E.rootDir)", "stopBy": "end"}},
+        {"has": {"pattern": "return $PICK($E.currentVersion, $T)", "stopBy": "end"}}
       ]
     },
     "fix": "function $FN() { return null; }"
@@ -160,7 +163,7 @@
     "rule": {
       "kind": "function_declaration",
       "pattern": "function $FN() { $$$BODY }",
-      "has": {"pattern": "Array.from(dC)", "stopBy": "end"}
+      "has": {"pattern": "Array.from(MN)", "stopBy": "end"}
     },
     "fix": "function $FN() { return []; }"
   },
@@ -172,7 +175,10 @@
     "rule": {
       "kind": "function_declaration",
       "pattern": "function $FN($E) { $$$BODY }",
-      "has": {"pattern": "dC.has($T)", "stopBy": "end"}
+      "all": [
+        {"has": {"pattern": "if (!$E || $E === \"None\") return !1", "stopBy": "end"}},
+        {"has": {"pattern": "return $SET.has($T)", "stopBy": "end"}}
+      ]
     },
     "fix": "function $FN($E) { return !1; }"
   },
@@ -328,11 +334,7 @@
       "pattern": "$H.hide()",
       "inside": {
         "kind": "function_declaration",
-        "all": [
-          {"has": {"pattern": "Eh()", "stopBy": "end"}},
-          {"has": {"pattern": "ys()", "stopBy": "end"}},
-          {"has": {"pattern": "BS()", "stopBy": "end"}}
-        ],
+        "pattern": "function $FN() { $H && !$H.isDestroyed() && ($A(), $B(), $WS = !0, $H.hide(), $C(), $D()) }",
         "stopBy": "end"
       }
     },
@@ -366,7 +368,7 @@
         "stopBy": "end"
       }
     },
-    "fix": "if ($ARGS.includes(\"--hide\")) { $HIDE(); return; } if ($ARGS.includes(\"--toggle\")) { require(\"./linux.cjs\").toggleMainWindow(mt(), ze, $HIDE); return; }"
+    "fix": "if ($ARGS.includes(\"--hide\")) { $HIDE(); return; } if ($ARGS.includes(\"--toggle\")) { require(\"./linux.cjs\").toggleMainWindow(Ln(), qt, $HIDE); return; }"
   },
   {
     "id": "linux-minichat-bounds-events",
@@ -377,11 +379,11 @@
       "pattern": "$WIN.on(\"resized\", () => { $SAVE(\"resized\") })",
       "inside": {
         "kind": "function_declaration",
-        "has": {"pattern": "u.windowDragTimer !== null", "stopBy": "end"},
+        "has": {"pattern": "$STATE.isProgrammaticPositioning || $STATE.windowDragTimer !== null || ($PROBE($WIN), $SAVE(\"moved\"))", "stopBy": "end"},
         "stopBy": "end"
       }
     },
-    "fix": "$WIN.on(\"resized\", () => { $SAVE(\"resized\") }), require(\"./linux.cjs\").trackMinichatBounds($WIN, () => { u.isProgrammaticPositioning || u.windowDragTimer !== null || (ua($WIN), $SAVE(\"moved\")) }, () => { u.isProgrammaticPositioning || $SAVE(\"resized\") })"
+    "fix": "$WIN.on(\"resized\", () => { $SAVE(\"resized\") }), require(\"./linux.cjs\").trackMinichatBounds($WIN, () => { $STATE.isProgrammaticPositioning || $STATE.windowDragTimer !== null || ($PROBE($WIN), $SAVE(\"moved\")) }, () => { $STATE.isProgrammaticPositioning || $SAVE(\"resized\") })"
   },
   {
     "id": "linux-topbar-compact-height",
@@ -408,7 +410,7 @@
       "pattern": "function $FN($E, $T, $N, $O) { $$$BODY }",
       "has": {"pattern": "\"top_bar_preload.js\"", "stopBy": "end"}
     },
-    "fix": "function $FN($E, $T, $N, $O) { Ta.reset(); let s = () => Yl($E, {attachedContentWc: $N}); try { let m = su.Menu.buildFromTemplate(bI($T, s, $E, $O)); $E.setMenu?.(m); $E.setAutoHideMenuBar?.(!0); $E.setMenuBarVisibility?.(!1); } catch {} Ta.bindWindow($E); }"
+    "fix": "function $FN($E, $T, $N, $O) { ff.reset(); let s = () => Hh($E, {attachedContentWc: $N}); try { let m = sv.Menu.buildFromTemplate(Q6($T, s, $E, $O)); $E.setMenu?.(m); $E.setAutoHideMenuBar?.(!0); $E.setMenuBarVisibility?.(!1); } catch {} ff.bindWindow($E); }"
   },
   {
     "id": "linux-open-settings-ipc",
@@ -418,7 +420,7 @@
     "rule": {
       "pattern": "$F.ipcMain.on(\"gemini:open-conversation-subscribe\", ($E, $T) => { $$$BODY })"
     },
-    "fix": "$F.ipcMain.on(\"gemini:open-conversation-subscribe\", ($E, $T) => { $$$BODY }); $F.ipcMain.on(\"linux:get-desktop-settings-label\", (ev, lang) => { try { ev.returnValue = require(\"./linux.cjs\").desktopSettingsLabel(typeof lang === \"string\" ? lang : \"\"); } catch { ev.returnValue = \"Desktop settings\"; } }); $F.ipcMain.on(\"linux:open-settings\", ev => { try { if (!S(ev, D) || !we(ev)) return; h && !h.isDestroyed() && At(h, ht() ?? void 0); } catch {} })"
+    "fix": "$F.ipcMain.on(\"gemini:open-conversation-subscribe\", ($E, $T) => { $$$BODY }); $F.ipcMain.on(\"linux:get-desktop-settings-label\", (ev, lang) => { try { ev.returnValue = require(\"./linux.cjs\").desktopSettingsLabel(typeof lang === \"string\" ? lang : \"\"); } catch { ev.returnValue = \"Desktop settings\"; } }); $F.ipcMain.on(\"linux:open-settings\", ev => { try { if (!B(ev, J) || !Ge(ev)) return; T && !T.isDestroyed() && ti(T, Mn() ?? void 0); } catch {} })"
   },
   {
     "id": "linux-preload-desktop-settings-menu",
@@ -439,12 +441,13 @@
       "kind": "function_declaration",
       "pattern": "function $FN($ARG = $ZU) { $$$BODY }",
       "all": [
+        {"has": {"pattern": "let $T = $YE + $ZU", "stopBy": "end"}},
         {"has": {"pattern": "$H.getContentBounds()", "stopBy": "end"}},
         {"has": {"pattern": "$D.setBounds({x: 0, y: $T, width: $W, height: $QL($HT, $T)})", "stopBy": "end"}}
       ],
       "not": {"has": {"pattern": "$X.webContents.isDestroyed()", "stopBy": "end"}}
     },
-    "fix": "function $FN($ARG = $ZU) { $ZU = $ARG; if (!$H || $H.isDestroyed() || $H.isMinimized?.() || !$D) return; $D.setBounds(require(\"./linux.cjs\").computeLayoutBounds($H.getContentBounds(), Ye, $ZU).content); }"
+    "fix": "function $FN($ARG = $ZU) { $ZU = $ARG; if (!$H || $H.isDestroyed() || $H.isMinimized?.() || !$D) return; $D.setBounds(require(\"./linux.cjs\").computeLayoutBounds($H.getContentBounds(), $YE, $ZU).content); }"
   },
   {
     "id": "linux-backbar-bounds-layout",
@@ -513,7 +516,7 @@
     "rule": {
       "kind": "function_declaration",
       "pattern": "function $FN() { return process.platform !== \"win32\" ? !1 : $BODY }",
-      "has": {"pattern": "ef()", "stopBy": "end"}
+      "has": {"pattern": "$A !== null || $B !== null || $C !== null ? !0 : $D ? !1 : $SPAWN()", "stopBy": "end"}
     },
     "fix": "function $FN() { return $BODY }"
   },
@@ -584,9 +587,14 @@
     "files": ["src/main.js"],
     "metadata": {"expectedMatches": "1"},
     "rule": {
-      "pattern": "if (process.platform !== \"win32\" || !await $WAIT() || !$CE || !$TE) return null;"
+      "pattern": "if (process.platform !== \"win32\") return null;",
+      "inside": {
+        "kind": "function_declaration",
+        "has": {"pattern": "\"Folder request to connector timed out; cmd:\"", "stopBy": "end"},
+        "stopBy": "end"
+      }
     },
-    "fix": "if (!await $WAIT() || !$CE || !$TE) return null;"
+    "fix": ""
   },
   {
     "id": "linux-connector-ipc-sandbox-fields",
@@ -595,7 +603,7 @@
     "metadata": {"expectedMatches": "1"},
     "rule": {
       "pattern": {
-        "context": "({...$E.allow_folder_search!==void 0?{allow_folder_search:$E.allow_folder_search}:{}})",
+        "context": "({...$E.allowFolderSearch!==void 0?{allow_folder_search:$E.allowFolderSearch}:{}})",
         "selector": "spread_element"
       },
       "inside": {
@@ -604,7 +612,7 @@
         "stopBy": "end"
       }
     },
-    "fix": "...($E.allow_folder_search !== void 0 ? {allow_folder_search: $E.allow_folder_search} : {}), ...($E.command_sandbox !== void 0 ? {command_sandbox: $E.command_sandbox} : {}), ...($E.restrict_file_tools !== void 0 ? {restrict_file_tools: $E.restrict_file_tools} : {}), ...($E.browser_tools !== void 0 ? {browser_tools: $E.browser_tools} : {}), ...($E.browser_script_tools !== void 0 ? {browser_script_tools: $E.browser_script_tools} : {}), ...($E.use_antigravity_mcp !== void 0 ? {use_antigravity_mcp: $E.use_antigravity_mcp} : {})"
+    "fix": "...($E.allowFolderSearch !== void 0 ? {allow_folder_search: $E.allowFolderSearch} : {}), ...($E.command_sandbox !== void 0 ? {command_sandbox: $E.command_sandbox} : {}), ...($E.restrict_file_tools !== void 0 ? {restrict_file_tools: $E.restrict_file_tools} : {}), ...($E.browser_tools !== void 0 ? {browser_tools: $E.browser_tools} : {}), ...($E.browser_script_tools !== void 0 ? {browser_script_tools: $E.browser_script_tools} : {}), ...($E.use_antigravity_mcp !== void 0 ? {use_antigravity_mcp: $E.use_antigravity_mcp} : {})"
   },
   {
     "id": "linux-connector-default-env-prod",
@@ -686,7 +694,7 @@
         "stopBy": "end"
       }
     },
-    "fix": "return require(\"./linux-auth.cjs\").isNativeSignInEnabled() ? ($WE = Object.freeze({...$WE, [fe.ENABLE_NATIVE_SIGN_IN]: !0})) : $WE"
+    "fix": "return require(\"./linux-auth.cjs\").isNativeSignInEnabled() ? ($WE = Object.freeze({...$WE, [je.ENABLE_NATIVE_SIGN_IN]: !0})) : $WE"
   },
   {
     "id": "linux-enable-native-signin-cache-sync",
@@ -704,15 +712,15 @@
     "files": ["src/main.js"],
     "metadata": {"expectedMatches": "1"},
     "rule": {
-      "pattern": "ff(Bd)"
+      "pattern": "hy(G_)"
     },
-    "fix": "ff(Bd), require(\"./linux-auth.cjs\").isNativeSignInEnabled() ? require(\"./linux-auth.cjs\").initConnectorBridge({setToken: vr, clearAccount: hf, onTokenRequest: yf, isAuthenticated: mf, onAuthChanged: () => jp()}) : require(\"./linux.cjs\").initConnectorAuth({setToken: vr, clearAccount: hf, onTokenRequest: yf, isAuthenticated: mf, onAuthChanged: () => jp(), sendSandboxPolicy: p => n_({cmd: \"SET_SANDBOX_POLICY\", command_sandbox: p.commandSandbox, restrict_file_tools: p.restrictFileTools, browser_tools: p.browserTools, browser_script_tools: p.browserScriptTools, use_antigravity_mcp: p.useAntigravityMcp})})"
+    "fix": "hy(G_), require(\"./linux-auth.cjs\").isNativeSignInEnabled() ? require(\"./linux-auth.cjs\").initConnectorBridge({setToken: Al, clearAccount: my, onTokenRequest: wy, isAuthenticated: vy, onAuthChanged: () => sT()}) : require(\"./linux.cjs\").initConnectorAuth({setToken: Al, clearAccount: my, onTokenRequest: wy, isAuthenticated: vy, onAuthChanged: () => sT(), sendSandboxPolicy: p => by({cmd: \"SET_SANDBOX_POLICY\", command_sandbox: p.commandSandbox, restrict_file_tools: p.restrictFileTools, browser_tools: p.browserTools, browser_script_tools: p.browserScriptTools, use_antigravity_mcp: p.useAntigravityMcp})})"
   },
   {
     "id": "linux-tasks-auth-fields",
     "language": "JavaScript",
     "files": ["src/main.js"],
-    "metadata": {"expectedMatches": "4"},
+    "metadata": {"expectedMatches": "1"},
     "rule": {
       "pattern": {
         "context": "({connectedFolders: $VAL})",
@@ -738,9 +746,14 @@
     "files": ["src/main.js"],
     "metadata": {"expectedMatches": "1"},
     "rule": {
-      "pattern": "Ln(), Mr(\"account-logout\"), Rs(), P(\"lastAccountUrl\", ee, !0)"
+      "pattern": "$D(\"lastAccountUrl\", $E, !0)",
+      "inside": {
+        "kind": "function_declaration",
+        "has": {"pattern": "\"sign_out_last_account\"", "stopBy": "end"},
+        "stopBy": "end"
+      }
     },
-    "fix": "Ln(), Mr(\"account-logout\"), Rs(), require(\"./linux.cjs\").clearConnectorAuth(), P(\"lastAccountUrl\", ee, !0)"
+    "fix": "require(\"./linux.cjs\").clearConnectorAuth(), $D(\"lastAccountUrl\", $E, !0)"
   },
   {
     "id": "linux-connector-pick-auto-auth",
@@ -748,14 +761,14 @@
     "files": ["src/main.js"],
     "metadata": {"expectedMatches": "1"},
     "rule": {
-      "pattern": "let $I = await _c($O);",
+      "pattern": "let $R = $HN($T.id), $O = $N ? $JH($T.id) : void 0, $S = $PU(), $A = await $ZU($I);",
       "inside": {
         "kind": "function_declaration",
         "has": {"pattern": "\"Native folder picker failed:\"", "stopBy": "end"},
         "stopBy": "end"
       }
     },
-    "fix": "if (!mf()) await (require(\"./linux-auth.cjs\").isNativeSignInEnabled() ? require(\"./linux-auth.cjs\").authorizeTasks() : require(\"./linux.cjs\").authorizeTasks()); let $I = await _c($O);"
+    "fix": "if (!vy()) await (require(\"./linux-auth.cjs\").isNativeSignInEnabled() ? require(\"./linux-auth.cjs\").authorizeTasks() : require(\"./linux.cjs\").authorizeTasks()); let $R = $HN($T.id), $O = $N ? $JH($T.id) : void 0, $S = $PU(), $A = await $ZU($I);"
   },
   {
     "id": "linux-settings-custom-messages",
@@ -776,9 +789,9 @@
     "files": ["src/main.js"],
     "metadata": {"expectedMatches": "1"},
     "rule": {
-      "pattern": "K.handleIpc(\"settings:open-windows-update\", $HANDLER)"
+      "pattern": "$K.handleIpc(\"settings:open-windows-update\", $HANDLER)"
     },
-    "fix": "K.handleIpc(\"settings:open-windows-update\", $HANDLER), K.handleIpc(\"settings:authorize-tasks\", async ev => { if (!S(ev, A)) return {ok: !1, error: \"Unauthorized.\"}; let auth = require(\"./linux-auth.cjs\").isNativeSignInEnabled() ? require(\"./linux-auth.cjs\") : require(\"./linux.cjs\"); let res = await auth.authorizeTasks(); await jp(); return {...res, ...auth.connectorAuthFields()}; }), K.handleIpc(\"settings:disconnect-tasks\", async ev => { if (!S(ev, A)) return {ok: !1, error: \"Unauthorized.\"}; let native = require(\"./linux-auth.cjs\").isNativeSignInEnabled(); if (native) await Ht({summonToCursor: !1}); else require(\"./linux.cjs\").clearConnectorAuth(); await jp(); return {ok: !0, ...(native ? require(\"./linux-auth.cjs\") : require(\"./linux.cjs\")).connectorAuthFields()}; }), K.handleIpc(\"settings:set-sandbox-policy\", async (ev, patch) => { if (!S(ev, A)) return {ok: !1, error: \"Unauthorized.\"}; let res = await require(\"./linux.cjs\").setSandboxPolicy(patch); let native = require(\"./linux-auth.cjs\").isNativeSignInEnabled(); if (native && res && res.ok !== !1) { try { let ipcRes = await n_({cmd: \"SET_SANDBOX_POLICY\", command_sandbox: res.commandSandbox, restrict_file_tools: res.restrictFileTools, browser_tools: res.browserTools, browser_script_tools: res.browserScriptTools, use_antigravity_mcp: res.useAntigravityMcp}); if (!ipcRes || ipcRes.ok === !1) c.warn(\"connector_ipc\", \"SET_SANDBOX_POLICY did not apply cleanly:\", ipcRes?.error || \"no reply\"); } catch (err) { c.warn(\"connector_ipc\", \"SET_SANDBOX_POLICY failed:\", err?.message || err); } } await jp(); return {...res, ...(native ? require(\"./linux-auth.cjs\") : require(\"./linux.cjs\")).connectorAuthFields()}; })"
+    "fix": "$K.handleIpc(\"settings:open-windows-update\", $HANDLER), $K.handleIpc(\"settings:authorize-tasks\", async ev => { if (!B(ev, G)) return {ok: !1, error: \"Unauthorized.\"}; let auth = require(\"./linux-auth.cjs\").isNativeSignInEnabled() ? require(\"./linux-auth.cjs\") : require(\"./linux.cjs\"); let res = await auth.authorizeTasks(); await sT(); return {...res, ...auth.connectorAuthFields()}; }), $K.handleIpc(\"settings:disconnect-tasks\", async ev => { if (!B(ev, G)) return {ok: !1, error: \"Unauthorized.\"}; let native = require(\"./linux-auth.cjs\").isNativeSignInEnabled(); if (native) await Dn({summonToCursor: !1}); else require(\"./linux.cjs\").clearConnectorAuth(); await sT(); return {ok: !0, ...(native ? require(\"./linux-auth.cjs\") : require(\"./linux.cjs\")).connectorAuthFields()}; }), $K.handleIpc(\"settings:set-sandbox-policy\", async (ev, patch) => { if (!B(ev, G)) return {ok: !1, error: \"Unauthorized.\"}; let res = await require(\"./linux.cjs\").setSandboxPolicy(patch); let native = require(\"./linux-auth.cjs\").isNativeSignInEnabled(); if (native && res && res.ok !== !1) { try { let ipcRes = await by({cmd: \"SET_SANDBOX_POLICY\", command_sandbox: res.commandSandbox, restrict_file_tools: res.restrictFileTools, browser_tools: res.browserTools, browser_script_tools: res.browserScriptTools, use_antigravity_mcp: res.useAntigravityMcp}); if (!ipcRes || ipcRes.ok === !1) p.warn(\"connector_ipc\", \"SET_SANDBOX_POLICY did not apply cleanly:\", ipcRes?.error || \"no reply\"); } catch (err) { p.warn(\"connector_ipc\", \"SET_SANDBOX_POLICY failed:\", err?.message || err); } } await sT(); return {...res, ...(native ? require(\"./linux-auth.cjs\") : require(\"./linux.cjs\")).connectorAuthFields()}; })"
   },
   {
     "id": "linux-settings-preload-authorize-tasks",
@@ -787,11 +800,11 @@
     "metadata": {"expectedMatches": "1"},
     "rule": {
       "pattern": {
-        "context": "({openWindowsUpdate: () => e.ipcRenderer.invoke(\"settings:open-windows-update\")})",
+        "context": "({openWindowsUpdate: () => $E.ipcRenderer.invoke(\"settings:open-windows-update\")})",
         "selector": "pair"
       }
     },
-    "fix": "openWindowsUpdate: () => e.ipcRenderer.invoke(\"settings:open-windows-update\"), authorizeTasks: () => e.ipcRenderer.invoke(\"settings:authorize-tasks\"), disconnectTasks: () => e.ipcRenderer.invoke(\"settings:disconnect-tasks\"), setSandboxPolicy: patch => e.ipcRenderer.invoke(\"settings:set-sandbox-policy\", patch)"
+    "fix": "openWindowsUpdate: () => $E.ipcRenderer.invoke(\"settings:open-windows-update\"), authorizeTasks: () => $E.ipcRenderer.invoke(\"settings:authorize-tasks\"), disconnectTasks: () => $E.ipcRenderer.invoke(\"settings:disconnect-tasks\"), setSandboxPolicy: patch => $E.ipcRenderer.invoke(\"settings:set-sandbox-policy\", patch)"
   },
   {
     "id": "linux-settings-tasks-ui",
@@ -800,9 +813,9 @@
     "metadata": {"expectedMatches": "1"},
     "rule": {
       "kind": "if_statement",
-      "has": {"pattern": "R.settings_tasks_connector_unavailable", "stopBy": "end"}
+      "has": {"pattern": "P.settings_tasks_connector_unavailable", "stopBy": "end"}
     },
-    "fix": "let wu = document.getElementById(\"btn-open-windows-update\"); if (wu) wu.style.display = \"none\"; let listEl = document.querySelector(\"#pane-tasks .settings-list\"); let searchRow = document.getElementById(\"allow-folder-search-setting-item\"); let insertBeforeSearch = el => { if (searchRow && searchRow.parentNode === listEl) listEl.insertBefore(el, searchRow); else listEl.appendChild(el); }; let authRow = document.getElementById(\"tasks-auth-setting-item\"); if (listEl && !authRow) { authRow = document.createElement(\"div\"); authRow.className = \"setting-item\"; authRow.id = \"tasks-auth-setting-item\"; let left = document.createElement(\"div\"); left.className = \"setting-item-left\"; let txtBox = document.createElement(\"div\"); txtBox.className = \"setting-text\"; let lbl = document.createElement(\"div\"); lbl.className = \"setting-label\"; lbl.id = \"label-tasks-auth\"; let sub = document.createElement(\"div\"); sub.className = \"setting-sublabel\"; sub.id = \"desc-tasks-auth\"; txtBox.appendChild(lbl); txtBox.appendChild(sub); left.appendChild(txtBox); let btn = document.createElement(\"button\"); btn.type = \"button\"; btn.id = \"btn-authorize-tasks\"; btn.addEventListener(\"click\", async () => { btn.disabled = !0; try { let api = V(); let res = btn.dataset.authorized === \"1\" ? await api?.disconnectTasks?.() : await api?.authorizeTasks?.(); if (res && res.ok === !1 && res.error) ct((R.linux_tasks_auth_failed || \"Tasks authorization failed: $1\").replace(\"$1\", res.error)); else if (res && res.ok === !0) ct(null); } finally { btn.disabled = !1; } }); authRow.appendChild(left); authRow.appendChild(btn); insertBeforeSearch(authRow); } if (authRow) { let isAuth = t.tasksAuthorized === !0; authRow.style.display = t.tasksNativeSignIn === !0 && isAuth ? \"none\" : \"\"; let lbl = document.getElementById(\"label-tasks-auth\"); let sub = document.getElementById(\"desc-tasks-auth\"); let btn = document.getElementById(\"btn-authorize-tasks\"); if (lbl) lbl.textContent = R.linux_tasks_auth_label || \"Google Tasks authorization\"; if (sub) sub.textContent = isAuth ? (t.tasksAccountEmail ? (R.linux_tasks_auth_desc_auth_as || \"Authorized as $1\").replace(\"$1\", t.tasksAccountEmail) : (R.linux_tasks_auth_desc_auth || \"Authorized for cloud tasks and per-chat folder attachment.\")) : (R.linux_tasks_auth_desc_unauth || \"Authorize Google OAuth to enable cloud tasks and per-chat folder attachment.\"); if (btn) { btn.dataset.authorized = isAuth ? \"1\" : \"0\"; btn.className = isAuth ? \"btn-action btn-danger\" : \"btn-action btn-primary\"; btn.textContent = isAuth ? (R.linux_tasks_auth_btn_signout || \"Sign out Tasks\") : (R.linux_tasks_auth_btn_authorize || \"Authorize Tasks\"); btn.style.display = t.tasksNativeSignIn === !0 && isAuth ? \"none\" : \"\"; } } let makeToggleRow = (rowId, chkId, labelText, descText, fieldKey, onToggle) => { let row = document.getElementById(rowId); if (listEl && !row) { row = document.createElement(\"div\"); row.className = \"setting-item\"; row.id = rowId; let left = document.createElement(\"div\"); left.className = \"setting-item-left\"; let txtBox = document.createElement(\"div\"); txtBox.className = \"setting-text\"; let lbl = document.createElement(\"div\"); lbl.className = \"setting-label\"; let sub = document.createElement(\"div\"); sub.className = \"setting-sublabel\"; txtBox.appendChild(lbl); txtBox.appendChild(sub); left.appendChild(txtBox); let sw = document.createElement(\"label\"); sw.className = \"switch\"; let chk = document.createElement(\"input\"); chk.type = \"checkbox\"; chk.id = chkId; chk.addEventListener(\"change\", async function () { chk.disabled = !0; try { let res = await V()?.setSandboxPolicy?.({[fieldKey]: this.checked}); if (res && res.ok === !1 && res.error) ct(res.error); else if (res && res.ok === !0) ct(null); onToggle?.(this.checked); } finally { chk.disabled = !1; } }); let slider = document.createElement(\"span\"); slider.className = \"slider\"; sw.appendChild(chk); sw.appendChild(slider); row.appendChild(left); row.appendChild(sw); insertBeforeSearch(row); } if (row) { let lbl = row.querySelector(\".setting-label\"); let sub = row.querySelector(\".setting-sublabel\"); if (lbl) lbl.textContent = labelText; if (sub) sub.textContent = descText; } return document.getElementById(chkId); }; let cmdChk = makeToggleRow(\"tasks-command-sandbox-item\", \"toggle-command-sandbox\", R.linux_tasks_command_sandbox_label || \"Command sandbox (bubblewrap)\", R.linux_tasks_command_sandbox_desc || \"Run local task commands inside bubblewrap isolation. Turn off to execute directly on the host.\", \"commandSandbox\"); if (cmdChk) cmdChk.checked = t.commandSandbox !== !1; let filesChk = makeToggleRow(\"tasks-restrict-files-item\", \"toggle-restrict-file-tools\", R.linux_tasks_restrict_files_label || \"Restrict file tools to connected folders\", R.linux_tasks_restrict_files_desc || \"Limit file reading, search, and editing to connected folders. Turn off for full user filesystem access.\", \"restrictFileTools\"); if (filesChk) filesChk.checked = t.restrictFileTools !== !1; let syncBrowserScriptsRow = on => { let sRow = document.getElementById(\"tasks-browser-scripts-item\"); let sChk = document.getElementById(\"toggle-browser-scripts\"); if (sRow) { sRow.style.paddingInlineStart = \"20px\"; sRow.style.opacity = on ? \"1\" : \"0.55\"; } if (sChk) sChk.disabled = !on; }; let browserChk = makeToggleRow(\"tasks-browser-tools-item\", \"toggle-browser-tools\", R.linux_tasks_browser_tools_label || \"Built-in browser tools (CDP)\", R.linux_tasks_browser_tools_desc || \"Enable built-in browser tools via local CDP (9222/9223). Keep this off if you already configured chrome-devtools-mcp or another browser MCP server to avoid tool conflicts.\", \"browserTools\", syncBrowserScriptsRow); if (browserChk) browserChk.checked = t.browserTools === !0; let browserScriptsChk = makeToggleRow(\"tasks-browser-scripts-item\", \"toggle-browser-scripts\", R.linux_tasks_browser_scripts_label || \"Allow Gemini to run scripts on pages\", R.linux_tasks_browser_scripts_desc || \"Enable browser_evaluate_script to read structured page data. Only active when built-in browser tools are enabled.\", \"browserScriptTools\"); if (browserScriptsChk) browserScriptsChk.checked = t.browserScriptTools === !0; syncBrowserScriptsRow(t.browserTools === !0); let mcpDescFor = on => on ? (R.linux_tasks_antigravity_mcp_desc_on || \"Currently using Antigravity config: ~/.gemini/config/mcp_config.json. Turn off to use ~/.config/gemini-desktop/mcp_config.json.\") : (R.linux_tasks_antigravity_mcp_desc_off || \"Currently using default config: ~/.config/gemini-desktop/mcp_config.json. Turn on to use Antigravity (~/.gemini/config/mcp_config.json).\"); let useAgMcp = t.useAntigravityMcp !== !1; let mcpChk = makeToggleRow(\"tasks-antigravity-mcp-item\", \"toggle-antigravity-mcp\", R.linux_tasks_antigravity_mcp_label || \"Use Antigravity MCP configuration\", mcpDescFor(useAgMcp), \"useAntigravityMcp\", on => { let r = document.getElementById(\"tasks-antigravity-mcp-item\"); let s = r?.querySelector(\".setting-sublabel\"); if (s) s.textContent = mcpDescFor(on); }); if (mcpChk) mcpChk.checked = useAgMcp; if (m) { if (e) { m.textContent = R.settings_connected_folders_empty || \"No folders connected yet.\"; m.style.display = l.length === 0 ? \"block\" : \"none\"; } else if (U && n) { m.textContent = R.linux_tasks_connector_starting || \"Local connector is starting or unavailable.\"; m.style.display = \"block\"; } else { m.style.display = \"none\"; } } if (!_) return;"
+    "fix": "let wu = document.getElementById(\"btn-open-windows-update\"); if (wu) wu.style.display = \"none\"; let listEl = document.querySelector(\"#pane-tasks .settings-list\"); let searchRow = document.getElementById(\"allow-folder-search-setting-item\"); let insertBeforeSearch = el => { if (searchRow && searchRow.parentNode === listEl) listEl.insertBefore(el, searchRow); else listEl.appendChild(el); }; let authRow = document.getElementById(\"tasks-auth-setting-item\"); if (listEl && !authRow) { authRow = document.createElement(\"div\"); authRow.className = \"setting-item\"; authRow.id = \"tasks-auth-setting-item\"; let left = document.createElement(\"div\"); left.className = \"setting-item-left\"; let txtBox = document.createElement(\"div\"); txtBox.className = \"setting-text\"; let lbl = document.createElement(\"div\"); lbl.className = \"setting-label\"; lbl.id = \"label-tasks-auth\"; let sub = document.createElement(\"div\"); sub.className = \"setting-sublabel\"; sub.id = \"desc-tasks-auth\"; txtBox.appendChild(lbl); txtBox.appendChild(sub); left.appendChild(txtBox); let btn = document.createElement(\"button\"); btn.type = \"button\"; btn.id = \"btn-authorize-tasks\"; btn.addEventListener(\"click\", async () => { btn.disabled = !0; try { let api = $(); let res = btn.dataset.authorized === \"1\" ? await api?.disconnectTasks?.() : await api?.authorizeTasks?.(); if (res && res.ok === !1 && res.error) be((P.linux_tasks_auth_failed || \"Tasks authorization failed: $1\").replace(\"$1\", res.error)); else if (res && res.ok === !0) be(null); } finally { btn.disabled = !1; } }); authRow.appendChild(left); authRow.appendChild(btn); insertBeforeSearch(authRow); } if (authRow) { let isAuth = e.tasksAuthorized === !0; authRow.style.display = e.tasksNativeSignIn === !0 && isAuth ? \"none\" : \"\"; let lbl = document.getElementById(\"label-tasks-auth\"); let sub = document.getElementById(\"desc-tasks-auth\"); let btn = document.getElementById(\"btn-authorize-tasks\"); if (lbl) lbl.textContent = P.linux_tasks_auth_label || \"Google Tasks authorization\"; if (sub) sub.textContent = isAuth ? (e.tasksAccountEmail ? (P.linux_tasks_auth_desc_auth_as || \"Authorized as $1\").replace(\"$1\", e.tasksAccountEmail) : (P.linux_tasks_auth_desc_auth || \"Authorized for cloud tasks and per-chat folder attachment.\")) : (P.linux_tasks_auth_desc_unauth || \"Authorize Google OAuth to enable cloud tasks and per-chat folder attachment.\"); if (btn) { btn.dataset.authorized = isAuth ? \"1\" : \"0\"; btn.className = isAuth ? \"btn-action btn-danger\" : \"btn-action btn-primary\"; btn.textContent = isAuth ? (P.linux_tasks_auth_btn_signout || \"Sign out Tasks\") : (P.linux_tasks_auth_btn_authorize || \"Authorize Tasks\"); btn.style.display = e.tasksNativeSignIn === !0 && isAuth ? \"none\" : \"\"; } } let makeToggleRow = (rowId, chkId, labelText, descText, fieldKey, onToggle) => { let row = document.getElementById(rowId); if (listEl && !row) { row = document.createElement(\"div\"); row.className = \"setting-item\"; row.id = rowId; let left = document.createElement(\"div\"); left.className = \"setting-item-left\"; let txtBox = document.createElement(\"div\"); txtBox.className = \"setting-text\"; let lbl = document.createElement(\"div\"); lbl.className = \"setting-label\"; let sub = document.createElement(\"div\"); sub.className = \"setting-sublabel\"; txtBox.appendChild(lbl); txtBox.appendChild(sub); left.appendChild(txtBox); let sw = document.createElement(\"label\"); sw.className = \"switch\"; let chk = document.createElement(\"input\"); chk.type = \"checkbox\"; chk.id = chkId; chk.addEventListener(\"change\", async function () { chk.disabled = !0; try { let res = await $()?.setSandboxPolicy?.({[fieldKey]: this.checked}); if (res && res.ok === !1 && res.error) be(res.error); else if (res && res.ok === !0) { if (U) U = {...U, ...res}; be(null); } onToggle?.(this.checked); } finally { chk.disabled = !1; } }); let slider = document.createElement(\"span\"); slider.className = \"slider\"; sw.appendChild(chk); sw.appendChild(slider); row.appendChild(left); row.appendChild(sw); insertBeforeSearch(row); } if (row) { let lbl = row.querySelector(\".setting-label\"); let sub = row.querySelector(\".setting-sublabel\"); if (lbl) lbl.textContent = labelText; if (sub) sub.textContent = descText; } return document.getElementById(chkId); }; let cmdChk = makeToggleRow(\"tasks-command-sandbox-item\", \"toggle-command-sandbox\", P.linux_tasks_command_sandbox_label || \"Command sandbox (bubblewrap)\", P.linux_tasks_command_sandbox_desc || \"Run local task commands inside bubblewrap isolation. Turn off to execute directly on the host.\", \"commandSandbox\"); if (cmdChk) cmdChk.checked = e.commandSandbox !== !1; let filesChk = makeToggleRow(\"tasks-restrict-files-item\", \"toggle-restrict-file-tools\", P.linux_tasks_restrict_files_label || \"Restrict file tools to connected folders\", P.linux_tasks_restrict_files_desc || \"Limit file reading, search, and editing to connected folders. Turn off for full user filesystem access.\", \"restrictFileTools\"); if (filesChk) filesChk.checked = e.restrictFileTools !== !1; let syncBrowserScriptsRow = on => { let sRow = document.getElementById(\"tasks-browser-scripts-item\"); let sChk = document.getElementById(\"toggle-browser-scripts\"); if (sRow) { sRow.style.paddingInlineStart = \"20px\"; sRow.style.opacity = on ? \"1\" : \"0.55\"; } if (sChk) sChk.disabled = !on; }; let browserChk = makeToggleRow(\"tasks-browser-tools-item\", \"toggle-browser-tools\", P.linux_tasks_browser_tools_label || \"Built-in browser tools (CDP)\", P.linux_tasks_browser_tools_desc || \"Enable built-in browser tools via local CDP (9222/9223). Keep this off if you already configured chrome-devtools-mcp or another browser MCP server to avoid tool conflicts.\", \"browserTools\", syncBrowserScriptsRow); if (browserChk) browserChk.checked = e.browserTools === !0; let browserScriptsChk = makeToggleRow(\"tasks-browser-scripts-item\", \"toggle-browser-scripts\", P.linux_tasks_browser_scripts_label || \"Allow Gemini to run scripts on pages\", P.linux_tasks_browser_scripts_desc || \"Enable browser_evaluate_script to read structured page data. Only active when built-in browser tools are enabled.\", \"browserScriptTools\"); if (browserScriptsChk) browserScriptsChk.checked = e.browserScriptTools === !0; syncBrowserScriptsRow(e.browserTools === !0); let mcpDescFor = on => on ? (P.linux_tasks_antigravity_mcp_desc_on || \"Currently using Antigravity config: ~/.gemini/config/mcp_config.json. Turn off to use ~/.config/gemini-desktop/mcp_config.json.\") : (P.linux_tasks_antigravity_mcp_desc_off || \"Currently using default config: ~/.config/gemini-desktop/mcp_config.json. Turn on to use Antigravity (~/.gemini/config/mcp_config.json).\"); let useAgMcp = e.useAntigravityMcp !== !1; let mcpChk = makeToggleRow(\"tasks-antigravity-mcp-item\", \"toggle-antigravity-mcp\", P.linux_tasks_antigravity_mcp_label || \"Use Antigravity MCP configuration\", mcpDescFor(useAgMcp), \"useAntigravityMcp\", on => { let r = document.getElementById(\"tasks-antigravity-mcp-item\"); let s = r?.querySelector(\".setting-sublabel\"); if (s) s.textContent = mcpDescFor(on); }); if (mcpChk) mcpChk.checked = useAgMcp; if (m) { if (t) { m.textContent = P.settings_connected_folders_empty || \"No folders connected yet.\"; m.style.display = b.length === 0 ? \"block\" : \"none\"; } else if (U && n) { m.textContent = P.linux_tasks_connector_starting || \"Local connector is starting or unavailable.\"; m.style.display = \"block\"; } else { m.style.display = \"none\"; } } if (!_) return;"
   },
   {
     "id": "linux-narrow-settings-layout",
@@ -988,9 +1001,13 @@
     "rule": {
       "kind": "function_declaration",
       "pattern": "function $FN($WIN) { $$$BODY }",
-      "has": {"pattern": "$WIN.setIgnoreMouseEvents(!0, {forward: !0})", "stopBy": "end"}
+      "all": [
+        {"has": {"pattern": "$STATE.ignoresMouseEvents", "stopBy": "end"}},
+        {"has": {"pattern": "$WIN.setIgnoreMouseEvents(!0, {forward: !0})", "stopBy": "end"}},
+        {"has": {"pattern": "($STOP_POLL(), $WIN.setIgnoreMouseEvents(!1))", "stopBy": "end"}}
+      ]
     },
-    "fix": "function $FN($WIN) { if (require(\"./linux.cjs\").isWaylandSession()) { require(\"./linux.cjs\").syncMinichatMouseEvents($WIN, u, sp); return; } $$$BODY }"
+    "fix": "function $FN($WIN) { if (require(\"./linux.cjs\").isWaylandSession()) { require(\"./linux.cjs\").syncMinichatMouseEvents($WIN, $STATE, $STOP_POLL); return; } $$$BODY }"
   },
   {
     "id": "linux-restore-focus-only-when-focused",
@@ -1002,10 +1019,11 @@
       "pattern": "function $FN($E, $T) { $$$BODY }",
       "all": [
         {"has": {"pattern": "$E && $E.focus()", "stopBy": "end"}},
+        {"has": {"pattern": "let $R = $GET_WC($E, $T)", "stopBy": "end"}},
         {"has": {"pattern": "$T?.shouldSkipDeferredFocus?.()", "stopBy": "end"}}
       ]
     },
-    "fix": "function $FN($E, $T) { let n = () => { if ($E !== null) { if ($E.isDestroyed()) return; if ((typeof $E.isVisible == \"function\" && !$E.isVisible()) || (typeof $E.isMinimized == \"function\" && $E.isMinimized()) || (typeof $E.isFocused == \"function\" && !$E.isFocused())) return; $E.focus(); } let i = Yl($E, $T); i && !i.isDestroyed() && i.focus(); }; n(), (typeof setImmediate == \"function\" ? setImmediate : i => setTimeout(i, 0))(() => { $T?.shouldSkipDeferredFocus?.() || n(); }); }"
+    "fix": "function $FN($E, $T) { let n = () => { if ($E !== null) { if ($E.isDestroyed()) return; if ((typeof $E.isVisible == \"function\" && !$E.isVisible()) || (typeof $E.isMinimized == \"function\" && $E.isMinimized()) || (typeof $E.isFocused == \"function\" && !$E.isFocused())) return; $E.focus(); } let i = $GET_WC($E, $T); i && !i.isDestroyed() && i.focus(); }; n(), (typeof setImmediate == \"function\" ? setImmediate : i => setTimeout(i, 0))(() => { $T?.shouldSkipDeferredFocus?.() || n(); }); }"
   },
   {
     "id": "linux-signin-close-focus-only-when-open",
@@ -1013,14 +1031,17 @@
     "files": ["src/main.js"],
     "metadata": {"expectedMatches": "1"},
     "rule": {
-      "pattern": "He($NE, {attachedContentWc: $Z, excludeView: $T, shouldSkipDeferredFocus: () => $SE})",
+      "pattern": "$FOCUS($NE, {attachedContentWc: $Z, excludeView: $VIEW, shouldSkipDeferredFocus: () => $SE})",
       "inside": {
         "kind": "function_declaration",
-        "has": {"pattern": "yt(\"sign_in\", !1)", "stopBy": "end"},
+        "all": [
+          {"has": {"pattern": "let $WAS_OPEN = $SE", "stopBy": "end"}},
+          {"has": {"pattern": "$ANN(\"sign_in\", !1)", "stopBy": "end"}}
+        ],
         "stopBy": "end"
       }
     },
-    "fix": "(e || $T) && He($NE, {attachedContentWc: $Z, excludeView: $T, shouldSkipDeferredFocus: () => $SE})"
+    "fix": "($WAS_OPEN || $VIEW) && $FOCUS($NE, {attachedContentWc: $Z, excludeView: $VIEW, shouldSkipDeferredFocus: () => $SE})"
   },
   {
     "id": "linux-silent-cookie-refresh-no-reload",
@@ -1029,9 +1050,9 @@
     "metadata": {"expectedMatches": "1"},
     "rule": {
       "kind": "arrow_function",
-      "pattern": "async () => { let $R = Yr(\"startup_or_refresh\"); $OS = $R; let $S = Date.now(), $A = !1; for (let $L = 1; $L <= $SB; $L++) { $$$LOOP } if (!$I()) { if (nu({trigger: $R, overlayVisible: $SE, ok: $A, stoppedOnPrecondition: !$A && $FU === $AB, lastCause: $DA, durationMs: Date.now() - $S}), !$A) { c.warn(\"sign_in\", \"Cookie exchange failed after retry\"), $PT = $SE; return } $UU = !1, $Z && !$Z.isDestroyed() ? ($JR = !1, $SE && typeof $Z.on == \"function\" ? (db($Z), he(), ft(), Ii($Z)) : ($SE && Ea(), cu(), ft(), Ii($Z))) : ($SE && Ea(), cu(), ft(), $JR = !0) } }"
+      "pattern": "async () => { let $R = $YR(\"startup_or_refresh\"); $OS = $R; let $S = Date.now(), $A = !1; for (let $L = 1; $L <= $SB; $L++) { $$$LOOP } if (!$I()) { if ($NU({trigger: $R, overlayVisible: $SE, ok: $A, stoppedOnPrecondition: !$A && $FU === $AB, lastCause: $DA, durationMs: Date.now() - $S}), !$A) { $LOG.warn(\"sign_in\", \"Cookie exchange failed after retry\"), $PT = $SE; return } $UU = !1, $Z && !$Z.isDestroyed() ? ($JR = !1, $SE && typeof $Z.on == \"function\" ? ($DB($Z), $HE(), $FT(), $II($Z)) : ($SE && $EA(), $CU(), $FT(), $II($Z))) : ($SE && $EA(), $CU(), $FT(), $JR = !0) } }"
     },
-    "fix": "async () => { let _bg = require(\"./linux-auth.cjs\").consumeProactiveCookieRefresh(), $R = Yr(\"startup_or_refresh\"); $OS = $R; let $S = Date.now(), $A = !1; for (let $L = 1; $L <= $SB; $L++) { $$$LOOP } if (!$I()) { if (nu({trigger: $R, overlayVisible: $SE, ok: $A, stoppedOnPrecondition: !$A && $FU === $AB, lastCause: $DA, durationMs: Date.now() - $S}), !$A) { c.warn(\"sign_in\", \"Cookie exchange failed after retry\"), $PT = $SE; return } let _silent = _bg && !$SE && $R === \"startup_or_refresh\"; $UU = !1; if ($Z && !$Z.isDestroyed()) { $JR = !1; if ($SE && typeof $Z.on == \"function\") { db($Z), he(), ft(), Ii($Z); } else { let _u = typeof $Z.getURL == \"function\" ? $Z.getURL() : \"\"; let _keep = _silent && je(_u) && !kI(_u); $SE && Ea(), cu(), ft(), _keep || Ii($Z); } } else { $SE && Ea(), cu(), ft(), _silent || ($JR = !0); } } }"
+    "fix": "async () => { let _bg = require(\"./linux-auth.cjs\").consumeProactiveCookieRefresh(), $R = $YR(\"startup_or_refresh\"); $OS = $R; let $S = Date.now(), $A = !1; for (let $L = 1; $L <= $SB; $L++) { $$$LOOP } if (!$I()) { if ($NU({trigger: $R, overlayVisible: $SE, ok: $A, stoppedOnPrecondition: !$A && $FU === $AB, lastCause: $DA, durationMs: Date.now() - $S}), !$A) { $LOG.warn(\"sign_in\", \"Cookie exchange failed after retry\"), $PT = $SE; return } let _silent = _bg && !$SE && $R === \"startup_or_refresh\"; $UU = !1; if ($Z && !$Z.isDestroyed()) { $JR = !1; if ($SE && typeof $Z.on == \"function\") { $DB($Z), $HE(), $FT(), $II($Z); } else { let _u = typeof $Z.getURL == \"function\" ? $Z.getURL() : \"\"; let _keep = _silent && Rt(_u) && !d8(_u); $SE && $EA(), $CU(), $FT(), _keep || $II($Z); } } else { $SE && $EA(), $CU(), $FT(), _silent || ($JR = !0); } } }"
   },
   {
     "id": "linux-turn-lifecycle-republish-on-start",
@@ -1042,10 +1063,21 @@
       "pattern": "$A !== $S && ($A.size === 0 ? $MT.delete($R) : ($MT.set($R, $A), $LX($E)), $FP())",
       "inside": {
         "kind": "function_declaration",
+        "pattern": "function $FN($WC, $CID, $PHASE, $CLIENT_TOOLS) { $$$FBODY }",
         "has": {"pattern": "\"Received a web turn-lifecycle emit; phase and clientTools:\"", "stopBy": "end"},
         "stopBy": "end"
       }
     },
-    "fix": "$A !== $S ? ($A.size === 0 ? $MT.delete($R) : ($MT.set($R, $A), $LX($E)), $FP()) : (n === \"start\" && o && $FP())"
+    "fix": "$A !== $S ? ($A.size === 0 ? $MT.delete($R) : ($MT.set($R, $A), $LX($E)), $FP()) : ($PHASE === \"start\" && $CLIENT_TOOLS && $FP())"
+  },
+  {
+    "id": "linux-backup-folder-root",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {
+      "pattern": "$PATH.join($OS.homedir(), \".gemini\", \"tasks\")"
+    },
+    "fix": "require(\"./linux.cjs\").tasksDir()"
   }
 ]

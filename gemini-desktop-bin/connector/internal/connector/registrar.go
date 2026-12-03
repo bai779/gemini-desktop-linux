@@ -54,7 +54,7 @@ func BuildCapabilities(netPolicy proto.NetworkAccessPolicy, allowPerChat, vmCoex
 	return caps
 }
 
-// BuildRegisterDeviceRequest builds a RegisterDeviceRequest aligned 1:1 with 1.24.6.
+// BuildRegisterDeviceRequest builds a RegisterDeviceRequest aligned 1:1 with 1.25.1.
 func BuildRegisterDeviceRequest(
 	deviceID string,
 	deviceName string,

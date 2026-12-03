@@ -301,6 +301,43 @@ func (ts *TokenSink) AccessToken(ctx context.Context) (string, error) {
 	}
 }
 
+// AccessTokenForAccount waits for a valid bearer belonging specifically to accountKey.
+// If accountKey is non-empty and the active account is signed out or switched to a
+// different account, it returns tools.ErrAccountSignedOut instead of leaking another account's token.
+func (ts *TokenSink) AccessTokenForAccount(ctx context.Context, accountKey string) (string, error) {
+	want := strings.TrimSpace(accountKey)
+	for {
+		ts.mu.Lock()
+		if want != "" && ts.accountKey != want {
+			ts.mu.Unlock()
+			return "", tools.ErrAccountSignedOut
+		}
+		now := ts.now()
+		if ts.isValidLocked(now) {
+			tok := ts.token
+			ts.mu.Unlock()
+			return tok, nil
+		}
+		var onReq func()
+		if now.Sub(ts.lastRequest) >= tokenRequestMinGap {
+			ts.lastRequest = now
+			onReq = ts.onTokenRequest
+		}
+		ch := ts.changed
+		ts.mu.Unlock()
+
+		if onReq != nil {
+			onReq()
+		}
+
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-ch:
+		}
+	}
+}
+
 // CachedOAuthToken stores loopback dev sign-in tokens in XDG state dir.
 type CachedOAuthToken struct {
 	AccessToken  string    `json:"access_token"`
@@ -352,7 +389,7 @@ func RunLoopbackSignIn(ctx context.Context, stateDir string, logger *log.Logger)
 		"client_id":             {defaultClientID},
 		"redirect_uri":          {redirectURI},
 		"response_type":         {"code"},
-		"scope":                 {"openid email profile https://www.googleapis.com/auth/bard.frontend"},
+		"scope":                 {"openid email profile https://www.googleapis.com/auth/bard.frontend https://www.googleapis.com/auth/drive"},
 		"code_challenge":        {challenge},
 		"code_challenge_method": {"S256"},
 		"access_type":           {"offline"},

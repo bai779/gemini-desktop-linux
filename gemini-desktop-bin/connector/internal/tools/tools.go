@@ -42,6 +42,7 @@ type Dispatcher struct {
 	Browser             *BrowserManager
 	Skills              *SkillManager
 	Attachments         *AttachmentManager
+	Drive               *DriveManager
 	EnableRemoteCommand bool
 	EnablePythonTool    bool
 	RunPythonTimeout    time.Duration
@@ -58,6 +59,7 @@ type Config struct {
 	Browser             *BrowserManager
 	Skills              *SkillManager
 	Attachments         *AttachmentManager
+	Drive               *DriveManager
 	EnableRemoteCommand bool
 	EnablePythonTool    bool
 	RunPythonTimeout    time.Duration
@@ -83,6 +85,7 @@ func NewDispatcher(cfg Config) *Dispatcher {
 		Browser:             cfg.Browser,
 		Skills:              cfg.Skills,
 		Attachments:         cfg.Attachments,
+		Drive:               cfg.Drive,
 		EnableRemoteCommand: cfg.EnableRemoteCommand,
 		EnablePythonTool:    cfg.EnablePythonTool,
 		RunPythonTimeout:    cfg.RunPythonTimeout,
@@ -202,6 +205,21 @@ func (d *Dispatcher) Dispatch(ctx context.Context, execCtx ExecContext, toolName
 			return SoftError("Cloud skills are unavailable on this Linux device.")
 		}
 		return d.Skills.PackageAndUploadSkill(ctx, execCtx, d.Folders, args)
+	case "DownloadFromDrive":
+		if d.Drive == nil {
+			return SoftError("Failed to download the file from Drive: Google Drive is unavailable on this device.")
+		}
+		return d.Drive.DownloadFromDrive(ctx, execCtx, args)
+	case "ExportFromDrive":
+		if d.Drive == nil {
+			return SoftError("Failed to export the file from Drive: Google Drive is unavailable on this device.")
+		}
+		return d.Drive.ExportFromDrive(ctx, execCtx, args)
+	case "UploadToDrive":
+		if d.Drive == nil {
+			return SoftError("Failed to upload the file to Drive: Google Drive is unavailable on this device.")
+		}
+		return d.Drive.UploadToDrive(ctx, execCtx, args)
 	default:
 		return SoftError("Tool %q is not implemented on this Linux device.", toolName)
 	}
@@ -292,6 +310,12 @@ func canonicalToolName(name string) string {
 		return "FindFolders"
 	case "connectfolders", "connect_folders":
 		return "ConnectFolders"
+	case "downloadfromdrive", "download_from_drive":
+		return "DownloadFromDrive"
+	case "exportfromdrive", "export_from_drive":
+		return "ExportFromDrive"
+	case "uploadtodrive", "upload_to_drive":
+		return "UploadToDrive"
 	case "listmcp", "list_mcp", "listmcpservers", "list_mcp_servers":
 		return "ListMcpServers"
 	case "executemcp", "execute_mcp", "runmcptool", "run_mcp_tool":
@@ -576,7 +600,7 @@ func (d *Dispatcher) handleWriteToFile(ctx context.Context, execCtx ExecContext,
 			return SoftError("%s already exists. Set Overwrite to true to overwrite, or use a different path.", target)
 		}
 		if d.Backup != nil {
-			if berr := d.Backup.SaveOriginal("WriteToFile", execCtx.AccountKey, execCtx.ChatID, target, ignoreBackup); berr != nil {
+			if berr := d.Backup.SaveOriginal("write_to_file", execCtx.AccountKey, execCtx.ChatID, target, ignoreBackup); berr != nil {
 				return SoftError("Failed to create backup: %v", berr)
 			}
 		}
@@ -643,7 +667,7 @@ func (d *Dispatcher) handleReplaceFileContent(execCtx ExecContext, args map[stri
 		return SoftError("Failed to edit file: %v", err)
 	}
 	if d.Backup != nil {
-		if berr := d.Backup.SaveOriginal("ReplaceFileContent", execCtx.AccountKey, execCtx.ChatID, target, ignoreBackup); berr != nil {
+		if berr := d.Backup.SaveOriginal("replace_file_content", execCtx.AccountKey, execCtx.ChatID, target, ignoreBackup); berr != nil {
 			return SoftError("Failed to create backup: %v", berr)
 		}
 	}
@@ -681,7 +705,7 @@ func (d *Dispatcher) handleMultiReplaceFileContent(execCtx ExecContext, args map
 		return SoftError("Failed to apply multi-replace: %v", err)
 	}
 	if d.Backup != nil {
-		if berr := d.Backup.SaveOriginal("MultiReplaceFileContent", execCtx.AccountKey, execCtx.ChatID, target, ignoreBackup); berr != nil {
+		if berr := d.Backup.SaveOriginal("multi_replace_file_content", execCtx.AccountKey, execCtx.ChatID, target, ignoreBackup); berr != nil {
 			return SoftError("Failed to create backup: %v", berr)
 		}
 	}

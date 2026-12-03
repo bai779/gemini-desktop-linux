@@ -68,6 +68,7 @@ type App struct {
 	browser       *tools.BrowserManager
 	skills        *tools.SkillManager
 	attachments   *tools.AttachmentManager
+	drive         *tools.DriveManager
 	dispatcher    *tools.Dispatcher
 	tokens     *TokenSink
 	rpcClient  *rpc.Client
@@ -180,6 +181,7 @@ func NewApp(opts Options) (*App, error) {
 		skillsCacheDir = filepath.Join(stateDir, "skills-cache")
 	}
 	app.skills = tools.NewSkillManager(skillsCacheDir, app.tokens, logger)
+	app.drive = tools.NewDriveManager(app.tokens, folders, backupMgr, logger)
 
 	app.dispatcher = tools.NewDispatcher(tools.Config{
 		Folders:             folders,
@@ -189,6 +191,7 @@ func NewApp(opts Options) (*App, error) {
 		Browser:             app.browser,
 		Skills:              app.skills,
 		Attachments:         app.attachments,
+		Drive:               app.drive,
 		EnableRemoteCommand: opts.EnableRemoteCommand,
 		EnablePythonTool:    opts.EnablePythonTool,
 		NetworkPolicy:       opts.NetworkPolicy,
