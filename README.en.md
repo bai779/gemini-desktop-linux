@@ -2,7 +2,7 @@
 
 [中文](README.md) | English
 
-Unofficial Linux (`x86_64`) port of the Google Gemini desktop client. Built on top of Windows Teamfood `1.24.6`, it runs the official application resources via Electron while using a Rust native module and a Go connector for Linux desktop integration and local Tasks.
+Unofficial Linux port of the official Google Gemini desktop app for `x86_64`. Built on top of Windows Teamfood `1.24.6`, it runs the official application resources via Electron while using a Rust native module and a Go connector for Linux desktop integration and local Tasks.
 
 ## Installation
 
