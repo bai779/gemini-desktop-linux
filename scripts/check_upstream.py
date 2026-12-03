@@ -69,6 +69,8 @@ def upstream_version(platform, channel, arch):
         if app["status"] != "ok":
             raise ValueError(f"Omaha 应用状态为 {app['status']!r}")
         check = app["updatecheck"]
+        if check["status"] == "noupdate":
+            return None
         if check["status"] != "ok":
             raise ValueError(f"Omaha 未提供版本，更新状态为 {check['status']!r}")
         return check["manifest"]["version"]
@@ -79,7 +81,7 @@ def upstream_version(platform, channel, arch):
 def main():
     exit_code = 0
     platforms = (
-        ("win", "Windows", windows_baseline, ("teamfood", "dogfood"), ("x64", "arm64")),
+        ("win", "Windows", windows_baseline, ("prod", "teamfood", "dogfood", "dev"), ("x64", "arm64")),
         ("mac", "macOS", mac_baseline, ("prod", "teamfood", "dogfood"), ("arm64",)),
     )
     for platform, name, read_baseline, channels, arches in platforms:
@@ -98,6 +100,9 @@ def main():
                 label = f"{name} / {channel} / {arch}"
                 try:
                     version = upstream_version(platform, channel, arch)
+                    if version is None:
+                        print(f"{label}：暂无可用版本", flush=True)
+                        continue
                     remote_key = version_key(version)
                     status = "无本地基线"
                     if local_key is not None:

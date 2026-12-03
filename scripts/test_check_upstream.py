@@ -23,15 +23,21 @@ class CheckUpstreamTest(unittest.TestCase):
                 "mac": "com.google.GeminiMacOS",
             }[platform])
             version = {
+                ("win", "prod", "x64"): "1.21.1",
+                ("win", "prod", "arm64"): "1.21.1",
                 ("win", "teamfood", "x64"): "1.24.10",
                 ("win", "teamfood", "arm64"): "1.24.6.0",
                 ("win", "dogfood", "x64"): "1.24.5",
-                ("win", "dogfood", "arm64"): None,
+                ("win", "dogfood", "arm64"): "1.24.5",
+                ("win", "dev", "x64"): "1.92.1",
+                ("win", "dev", "arm64"): None,
                 ("mac", "m1-prod", "arm64"): "1.150.3.1601",
                 ("mac", "m1-teamfood", "arm64"): "1.126.0.959",
                 ("mac", "m1-dogfood", "arm64"): "1.151.0.1600",
             }[platform, app["ap"], arch]
             check = {"status": "ok", "manifest": {"version": version}} if version else {"status": "noupdate"}
+            if (app["ap"], arch) == ("dogfood", "arm64"):
+                check = {"status": "error-internal"}
             body = {"response": {"app": [{
                 "appid": app["appid"],
                 "cohortname": app["ap"].removeprefix("m1-").capitalize(),
@@ -56,9 +62,14 @@ class CheckUpstreamTest(unittest.TestCase):
             ]
             self.assertEqual(check_upstream.main(), 1)
 
+        self.assertIn("Windows / prod / x64：1.21.1（无更新）", stdout.getvalue())
+        self.assertIn("Windows / prod / arm64：1.21.1（无更新）", stdout.getvalue())
         self.assertIn("Windows / teamfood / x64：1.24.10（有更新）", stdout.getvalue())
         self.assertIn("Windows / teamfood / arm64：1.24.6.0（无更新）", stdout.getvalue())
         self.assertIn("Windows / dogfood / x64：1.24.5（无更新）", stdout.getvalue())
+        self.assertIn("Windows / dev / x64：1.92.1（有更新）", stdout.getvalue())
+        self.assertIn("Windows / dev / arm64：暂无可用版本", stdout.getvalue())
+        self.assertEqual(len(stderr.getvalue().splitlines()), 1)
         self.assertIn("Windows / dogfood / arm64：检查失败", stderr.getvalue())
         self.assertIn("macOS / prod / arm64：1.150.3.1601（无更新）", stdout.getvalue())
         self.assertIn("macOS / teamfood / arm64：1.126.0.959（无更新）", stdout.getvalue())
