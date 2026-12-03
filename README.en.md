@@ -76,11 +76,12 @@ The notes below summarize the Linux porting work and feature changes since `7595
 <details>
 <summary>Expand upstream update verification workflow and regression check matrix</summary>
 
-> Commit range covered: `75953f2..ddb9216` (53 commits)
+> Commit range covered: `75953f2..a5f8444` (65 commits)
 
 ### Upstream Update Verification Workflow
 
 1. **Build & Patch Anchor Verification**
+   - Run `make check-upstream` to query Google Omaha for Windows Teamfood and Dogfood versions on `x64` and `arm64` and compare them with `pkgver` in `PKGBUILD`. If a newer version is available, obtain its CRX3 separately.
    - After replacing the upstream bundle, verify that the expected `src/main.js` SHA256 in [`gemini-desktop-bin/prepare.cjs`](gemini-desktop-bin/prepare.cjs) and the `expectedMatches` counts for every `ast-grep` rule in [`gemini-desktop-bin/linux-patches.json`](gemini-desktop-bin/linux-patches.json) still match exactly.
    - Run `make test` to verify JS syntax (`prepare.cjs`, `linux.cjs`, `linux-auth.cjs`), Go connector unit tests (`go test ./...`), and the Rust native module (`cargo check --locked`).
    - Run `DEV_PREPARE_ONLY=1 make dev` to complete CRX3 extraction, patch application, and N-API module compilation/load verification (confirming `gemini_native.node` `ping()` returns `gemini-native-linux`).
@@ -132,30 +133,37 @@ The notes below summarize the Linux porting work and feature changes since `7595
 
 #### 4. Native Browser OAuth Sign-In (`argoLib`) & Connector Auth Integration
 
-- **Commits**: `7cb0da7`, `0186538`, `a7fc8f1`, `1dbed7a`
+- **Commits**: `7cb0da7`, `0186538`, `a7fc8f1`, `1dbed7a`, `4d8242e`
 - **Key changes**:
   - Added [`gemini-desktop-bin/linux-auth.cjs`](gemini-desktop-bin/linux-auth.cjs) to emulate upstream's `argoLib` native auth module, implementing system browser OAuth callbacks and `scopedCredentialExchange` (paired with `linux-native-addon-argolib` and `linux-enable-native-signin-*` patches).
   - When native sign-in is active, the connector automatically reuses the signed-in account's OAuth credentials (`linux-connector-auth-init`/`signout`/`pick-auto-auth`) and hides the redundant standalone Tasks authorization row in Settings (`1dbed7a`).
   - Preserved the manual Tasks authorization entry in fallback mode and automatic migration of folders connected prior to authorization (`7cb0da7`).
   - Implemented proactive OAuth token refresh before expiration and on-demand refresh upon unauthorized responses, along with synchronized sign-out cleanup (`0186538`).
+  - Separated background cookie refresh for signed-in sessions from interactive sign-in. Background refresh preserves the current Gemini page and leaves focus where it was, including when the main window is closed or hidden (`4d8242e`, `linux-silent-cookie-refresh-no-reload` and related patches).
 - **Regression checks**:
   - Initial sign-in opens the system browser for OAuth, establishes the application session, and persists across restarts.
   - When native sign-in is active, the redundant standalone Tasks authorization row is hidden in Settings, and local Tasks start the connector using the same account token.
   - Switching or signing out clears both the session and connector credentials with no account crossover or leftover permissions; expired tokens or 401 responses refresh automatically without breaking device registration or the Notify stream.
+  - Leave a conversation open, switch to another app, and trigger a background cookie refresh. Verify that the conversation page stays loaded and focus stays with the other app. Repeat with Gemini in the tray and confirm it stays there. Verify that initial sign-in, account switching, and signing in again after credential invalidation still complete.
   - Re-verify `argoLib` exported status enums/method signatures and OAuth scopes on every upstream update.
 
 #### 5. Local Tasks Connector Core, gRPC Transport & P0 Security Hardening
 
-- **Commits**: `718ce7d`, `7cb0da7`, `3d7c7e4`, `57615b8`, `cdd2db0`, `97de29e`, `782cbaa`, `561e9f3`, `8b50245`
+- **Commits**: `718ce7d`, `7cb0da7`, `3d7c7e4`, `57615b8`, `cdd2db0`, `97de29e`, `782cbaa`, `561e9f3`, `8b50245`, `ffe8ba5`, `455cd27`
 - **Key changes**:
   - Implemented on-demand launching of the Go connector ([`gemini-desktop-bin/connector/`](gemini-desktop-bin/connector/)), Unix Socket IPC, and platform adaptation patches (`linux-connector-*`); hardened UDS shutdown and proactively notified the folder UI on initial connect (`8b50245`).
   - Fixed the `GeminiNotifyService` gRPC service path and added `HTTPS_PROXY`/`HTTP_PROXY`/`NO_PROXY` proxy support and standalone `connector.log` output (`3d7c7e4`).
   - Implemented P0 security hardening (`cdd2db0`, `782cbaa`): `bubblewrap` command sandbox namespace isolation with controlled fallback when `bwrap` is unavailable, symlink-escape-safe file reads/writes (`safeopen.go` / `view_file`), automatic pre-edit backups with retention pruning, `connector.log` rotation (`logrotate.go`), runtime health monitoring and environment recovery (`monitor.go`), and zombie child-process reaping.
   - Added Settings toggles for command sandboxing and full filesystem access (switching between restricted connected folders and reporting `CapabilityFullFSAccess = 497`, `97de29e`, `85f9308`), plus hot-reloading of sandbox policies and real-time capability sync (`SET_SANDBOX_POLICY` forwarding `browser_tools`/`browser_script_tools`, `561e9f3`).
+  - Network monitoring ignores common virtual interfaces from containers and VMs, as well as link-local addresses. Network changes preserve healthy task streams and retry failed sessions. Waking from sleep still reconnects streams. Token refresh preserves established streams, a successful `ConnectAck` resets retry backoff, and HTTP/2 PING detects dead connections (`ffe8ba5`).
+  - A new tool turn in the same conversation republishes `SET_SESSIONS` even when the session keys are unchanged. The connector clears session failure flags and immediately reconciles the required task streams (`455cd27`, `linux-turn-lifecycle-republish-on-start`).
+  - Bounded the exit wait for commands whose descendants hold stdout or stderr pipes open. Command and Python tool waits respond to request cancellation, and command output truncation and protobuf string encoding handle invalid UTF-8. `GEMINI_CONNECTOR_TOOL_LOG` sets tool log detail, with an explicit `--tool_log_detail` taking precedence (`455cd27`).
 - **Regression checks**:
   - Enabling local Tasks launches the connector on demand; `RegisterDevice`, heartbeats, and bidirectional streams work behind proxies, and `connector.log` rotates at expected size thresholds.
+  - While a task runs, add or remove a container interface or trigger a background token refresh. Verify that healthy streams avoid spurious `Client stream disconnected` errors. Check that streams reconnect after network recovery or waking from sleep and can reopen for the next tool turn in the same conversation.
   - With restricted file access enabled, `list_dir`, `view_file`, `write_to_file`, `replace_file_content`, `multi_replace_file_content`, `find_by_name`, `grep_search`, `find_folders`, and `connect_folders` all reject out-of-bounds paths and symlink escapes; enabling full filesystem access reports capability `497`.
   - Pre-edit backups are created before overwriting/replacing files; command tools (`run_command`, `command_status`, `send_command_input`) obey sandbox policy and leave no zombie processes after completion or timeout.
+  - Run a command that leaves a background child holding its output pipes open and verify that the tool returns promptly after the parent exits. Cancel a tool request and verify that its wait ends. With multibyte characters and invalid bytes in the output, verify that truncation and protobuf responses produce valid UTF-8 and the task stream continues.
 
 #### 6. Connector Extended Tools: Local MCP, `run_python`, CDP Browser Tools, Cloud Skills & Multimodal Attachments
 
@@ -175,16 +183,20 @@ The notes below summarize the Linux porting work and feature changes since `7595
 
 #### 7. Development Debugging, Multi-Distro Packaging & CI/CD Releases
 
-- **Commits**: `2f1b6a7`, `1239243`, `0d0f429`, `782cbaa`, `b3f959f`, `6c85a07`, `979d808`, `859a47c`, `fa6e7ef`, `afe83a5`, `fb0b83b`, `7db17b3`, `f2777ea`, `d0d6d5a`, `ddb9216`
+- **Commits**: `2f1b6a7`, `1239243`, `0d0f429`, `782cbaa`, `b3f959f`, `6c85a07`, `979d808`, `859a47c`, `fa6e7ef`, `afe83a5`, `fb0b83b`, `7db17b3`, `f2777ea`, `d0d6d5a`, `ddb9216`, `042f694`, `c5a3044`, `aa819cf`, `21fb820`, `c09e68d`, `88d35e4`, `a5f8444`
 - **Key changes**:
-  - Added [`Makefile`](Makefile), [`scripts/build.sh`](scripts/build.sh), [`scripts/release.sh`](scripts/release.sh), and [`.github/workflows/release.yml`](.github/workflows/release.yml) to unify testing, local dev debugging, multi-distro packaging (`.pkg.tar.zst`, `.deb`, `.rpm`, `.AppImage`), and AUR / GitHub Release publishing (iterated from `1.24.6-2` through `v1.24.6-8` and subsequent releases); `PKGBUILD`, `scripts/aur.sh`, and `scripts/build.sh` support pre-fetching Go modules into `GOMODCACHE` for offline packaging test compatibility (`ddb9216`).
+  - Added [`Makefile`](Makefile), [`scripts/build.sh`](scripts/build.sh), [`scripts/release.sh`](scripts/release.sh), and [`.github/workflows/release.yml`](.github/workflows/release.yml) to unify testing, local dev debugging, multi-distro packaging (`.pkg.tar.zst`, `.deb`, `.rpm`, `.AppImage`), and AUR / GitHub Release publishing (from `1.24.6-2` through `v1.24.6-11`). `PKGBUILD`, `scripts/aur.sh`, and `scripts/build.sh` support pre-fetching Go modules into `GOMODCACHE` for offline packaging tests (`ddb9216`).
   - Automated CI publishing for all three AUR packages (`gemini-desktop-linux`, `-bin`, `-git`) with unofficial notices in package descriptions (`fb0b83b`, `7db17b3`), and ignored `makepkg` build artifacts under `gemini-desktop-bin` in `.gitignore` (`f2777ea`).
   - Updated `make dev` to invoke the real `/usr/lib/electron44/electron` binary directly, bypassing the Arch wrapper that strips debug flags (`1239243`).
   - Installed Arch `PKGBUILD` build dependencies and disabled debug split packages in the CI workflow (`0d0f429`), and enabled container `--init` reaping to prevent test hangs from orphaned/zombie grandchild processes (`782cbaa`).
+  - Updated package metadata, the desktop entry, and both READMEs to describe the project as an unofficial Linux port of the official Google Gemini desktop app (`aa819cf`, `21fb820`, `c09e68d`).
+  - Added [`scripts/check_upstream.py`](scripts/check_upstream.py) and `make check-upstream` to report Windows preview version comparisons for each channel and architecture, with a nonzero exit status if any query fails (`88d35e4`, `a5f8444`).
 - **Regression checks**:
   - `make test` passes completely in both local and containerized environments.
   - `make dev` launches with `--remote-debugging-port=9224` ready for CDP debugging connections.
-  - `make bump PKGVER=... CRX_URL=...` cleanly updates `PKGBUILD` and `.SRCINFO` for upstream upgrades and builds all 4 distribution package formats.
+  - Run `uv run python -m unittest discover -s scripts -p test_check_upstream.py` to verify output and exit status for newer, equal, and older upstream versions and failed queries.
+  - Verify that `PKGBUILD`, `.SRCINFO`, and both English and Chinese desktop entry descriptions identify the app as an unofficial Linux port.
+  - For an upstream upgrade, verify that `make bump PKGVER=... CRX_URL=...` updates `PKGBUILD` and `.SRCINFO` and creates a version tag. Then run `make build` to verify that all four package formats build.
 
 </details>
 
@@ -193,7 +205,7 @@ The notes below summarize the Linux porting work and feature changes since `7595
 <details>
 <summary>Expand full commit log (chronological)</summary>
 
-> Commit range: `75953f2..ddb9216` (53 commits)
+> Commit range: `75953f2..a5f8444` (65 commits)
 
 | Commit | Date | Area | Summary |
 | --- | --- | --- | --- |
@@ -250,6 +262,18 @@ The notes below summarize the Linux porting work and feature changes since `7595
 | `8b50245` | 2026-12-02 | Connector / IPC | Harden UDS shutdown flow and notify folder UI on initial connect |
 | `0718db6` | 2026-12-02 | Wayland / Mini Chat | Support Wayland full-screen sharing and fix Mini Chat UI freeze on reopen |
 | `ddb9216` | 2026-12-02 | Connector / MCP / Attachments | Migrate MCP client to official Go SDK v1.9.0 and support full chat/tool attachments |
+| `9ff3e2a` | 2026-12-02 | Docs | Record Wayland, Unix socket, MCP SDK, and attachment changes |
+| `042f694` | 2026-12-02 | Release | Bump release to `v1.24.6-9` |
+| `957067a` | 2026-12-02 | Docs | Add the English README |
+| `4d8242e` | 2026-12-03 | Auth / Desktop | Preserve focus and the current page during background cookie refresh |
+| `ffe8ba5` | 2026-12-03 | Connector / gRPC | Prevent spurious task stream disconnects during network changes and token refresh |
+| `455cd27` | 2026-12-03 | Tasks / Commands / Protocol | Fix task streams for follow-up turns, child process pipe waits, and UTF-8 encoding |
+| `c5a3044` | 2026-12-03 | Release | Bump release to `v1.24.6-10` |
+| `aa819cf` | 2026-12-03 | Packaging | Identify the app as an unofficial Linux port in package metadata and the desktop entry |
+| `21fb820` | 2026-12-03 | Release | Bump release to `v1.24.6-11` |
+| `c09e68d` | 2026-12-03 | Docs | Clarify in both READMEs that this is a Linux port of the Gemini desktop app |
+| `88d35e4` | 2026-12-03 | Upstream Version Check | Add Windows Teamfood and Dogfood version queries and tests |
+| `a5f8444` | 2026-12-03 | Dev Scripts | Add `make check-upstream` |
 
 </details>
 

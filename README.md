@@ -76,11 +76,12 @@ make test
 <details>
 <summary>展开上游版本跟进验证流程与功能改动检查矩阵</summary>
 
-> 覆盖提交范围：`75953f2..ddb9216`（共 53 个提交）
+> 覆盖提交范围：`75953f2..a5f8444`（共 65 个提交）
 
 ### 上游版本跟进验证流程
 
 1. **构建与补丁锚点校验**
+   - 用 `make check-upstream` 查询 Google Omaha 提供的 Windows Teamfood / Dogfood 渠道（各查 `x64` 和 `arm64`），与 `PKGBUILD` 的 `pkgver` 比较。该命令仅查询版本，发现更新后另行获取对应的 CRX3。
    - 替换上游包后，先核对 [`gemini-desktop-bin/prepare.cjs`](gemini-desktop-bin/prepare.cjs) 中 `src/main.js` 的 SHA256 预期值与 [`gemini-desktop-bin/linux-patches.json`](gemini-desktop-bin/linux-patches.json) 全部 `ast-grep` 规则的 `expectedMatches` 数量是否仍精确匹配。
    - 运行 `make test` 验证 JS 语法（`prepare.cjs`、`linux.cjs`、`linux-auth.cjs`）、Go 连接器单测（`go test ./...`）及 Rust 原生模块（`cargo check --locked`）。
    - 运行 `DEV_PREPARE_ONLY=1 make dev` 完成 CRX3 解包、补丁应用与 N-API 模块编译加载校验（确认 `gemini_native.node` 的 `ping()` 返回 `gemini-native-linux`）。
@@ -132,30 +133,37 @@ make test
 
 #### 4. 原生浏览器 OAuth 登录（`argoLib`）与连接器鉴权联动
 
-- **涉及提交**：`7cb0da7`、`0186538`、`a7fc8f1`、`1dbed7a`
+- **涉及提交**：`7cb0da7`、`0186538`、`a7fc8f1`、`1dbed7a`、`4d8242e`
 - **主要改动**：
   - 新增 [`gemini-desktop-bin/linux-auth.cjs`](gemini-desktop-bin/linux-auth.cjs) 模拟上游 `argoLib` 原生认证模块，实现系统浏览器 OAuth 回调与 `scopedCredentialExchange`（配合 `linux-native-addon-argolib`、`linux-enable-native-signin-*` 补丁）。
   - 原生登录激活时，连接器自动复用对应账号的 OAuth 凭证（`linux-connector-auth-init`/`signout`/`pick-auto-auth`），并在设置页隐藏冗余的 Tasks 独立授权行（`1dbed7a`）。
   - 保留回退模式下的手动 Tasks 授权入口与未授权前已连接目录的自动迁移（`7cb0da7`）。
   - 连接器实现 OAuth 令牌过期前主动刷新及遇到未授权响应时的按需刷新，同时同步清理退出登录态（`0186538`）。
+  - 区分已登录会话的后台 Cookie 刷新与交互式登录。后台刷新时保留当前 Gemini 页面，主窗口关闭或隐藏时也不抢占焦点（`4d8242e`，`linux-silent-cookie-refresh-no-reload` 等补丁）。
 - **回归验证项**：
   - 首次登录点击登录后跳转系统浏览器完成 OAuth，应用会话成功建立且重启保持登录。
   - 原生登录激活时，设置页不显示多余的 Tasks 独立授权行，本地 Tasks 可直接复用同一账号令牌启动连接器。
   - 切换或退出账号能同步清理会话与连接器凭证，无串号或残留权限；令牌过期或收到 401 时可自动刷新而不中断设备注册与 Notify 流。
+  - 保持对话打开并切到其他应用，触发后台 Cookie 刷新，确认对话页不重新加载、焦点不改变；关闭主窗口到托盘后重复，确认 Gemini 不会自动弹出。首次登录、切换账号与凭证失效后的重新登录仍能完成。
   - 每次跟进上游版本时核对 `argoLib` 导出的状态枚举/方法签名与 OAuth scopes 是否变化。
 
 #### 5. 本地 Tasks 连接器核心、gRPC 通信与 P0 安全加固
 
-- **涉及提交**：`718ce7d`、`7cb0da7`、`3d7c7e4`、`57615b8`、`cdd2db0`、`97de29e`、`782cbaa`、`561e9f3`、`8b50245`
+- **涉及提交**：`718ce7d`、`7cb0da7`、`3d7c7e4`、`57615b8`、`cdd2db0`、`97de29e`、`782cbaa`、`561e9f3`、`8b50245`、`ffe8ba5`、`455cd27`
 - **主要改动**：
   - 实现 Go 连接器（[`gemini-desktop-bin/connector/`](gemini-desktop-bin/connector/)）按需拉起、Unix Socket IPC 通信及平台适配补丁（`linux-connector-*`），并加固 UDS 关闭流程及首次连接时主动通知目录 UI 同步状态（`8b50245`）。
   - 修正 `GeminiNotifyService` gRPC 服务路径，支持 `HTTPS_PROXY`/`HTTP_PROXY`/`NO_PROXY` 代理环境变量及独立 `connector.log` 输出（`3d7c7e4`）。
   - 实施 P0 安全加固（`cdd2db0`、`782cbaa`）：`bubblewrap` 命令沙箱命名空间隔离与无 `bwrap` 环境受控降级、防符号链接逃逸的安全文件读写（`safeopen.go` / `view_file`）、文件修改前自动备份与保留清理、`connector.log` 轮转（`logrotate.go`）、运行态健康监控与环境恢复（`monitor.go`）以及僵尸子进程回收。
   - 在设置页提供命令沙箱开关及文件工具全文件系统访问开关（切换受限已连接目录 vs 上报 `CapabilityFullFSAccess = 497`，`97de29e`、`85f9308`），并支持沙箱策略热重载与能力位实时同步（`SET_SANDBOX_POLICY` 透传 `browser_tools`/`browser_script_tools`，`561e9f3`）。
+  - 网络监控忽略常见容器／虚拟机网卡及链路本地地址。网络变更时保留健康的任务流并重试失败的会话，休眠唤醒后仍会重连；刷新令牌期间保留已建立的流，收到成功的 `ConnectAck` 后重置重连退避，并通过 HTTP/2 PING 探测失效连接（`ffe8ba5`）。
+  - 同一对话开始新一轮工具调用时，即使会话键未变也重新发布 `SET_SESSIONS`。连接器清除会话失败标记并立即检查和启动所需的任务流（`455cd27`，`linux-turn-lifecycle-republish-on-start`）。
+  - 限制子进程继承标准输出／错误管道造成的退出等待。命令与 Python 工具的等待响应可随请求取消而返回，命令输出截断和 Protobuf 字符串编码均处理无效 UTF-8。可用 `GEMINI_CONNECTOR_TOOL_LOG` 调整工具日志详细程度，显式的 `--tool_log_detail` 优先（`455cd27`）。
 - **回归验证项**：
   - 启用本地 Tasks 时连接器按需拉起，代理环境下设备注册（`RegisterDevice`）、心跳与双向流正常工作，`connector.log` 按预期大小轮转。
+  - 运行任务时增删容器网卡，或在后台刷新令牌，确认健康的任务流不会误报 `Client stream disconnected`。断网恢复及休眠唤醒后能重连，同一对话的下一轮工具调用能重新建立任务流。
   - 文件访问受限状态下，`list_dir`、`view_file`、`write_to_file`、`replace_file_content`、`multi_replace_file_content`、`find_by_name`、`grep_search`、`find_folders`、`connect_folders` 均拒绝越界路径与 symlink 逃逸；开启全文件系统开关后注册上报 capability `497`。
   - 文件覆写/替换前正确生成备份；命令工具（`run_command`、`command_status`、`send_command_input`）遵守沙箱策略且命令结束或超时后无僵尸进程残留。
+  - 启动会留下持有输出管道的后台子进程的命令，确认主命令退出后能及时返回；取消工具请求时等待能结束。用含多字节字符和非法字节的输出验证截断及 Protobuf 响应，确认返回合法 UTF-8 且任务流继续工作。
 
 #### 6. 连接器扩展工具：本地 MCP、`run_python`、CDP 浏览器工具、云端技能与多模态附件
 
@@ -175,16 +183,20 @@ make test
 
 #### 7. 开发调试、多发行版打包与 CI/CD 发布
 
-- **涉及提交**：`2f1b6a7`、`1239243`、`0d0f429`、`782cbaa`、`b3f959f`、`6c85a07`、`979d808`、`859a47c`、`fa6e7ef`、`afe83a5`、`fb0b83b`、`7db17b3`、`f2777ea`、`d0d6d5a`、`ddb9216`
+- **涉及提交**：`2f1b6a7`、`1239243`、`0d0f429`、`782cbaa`、`b3f959f`、`6c85a07`、`979d808`、`859a47c`、`fa6e7ef`、`afe83a5`、`fb0b83b`、`7db17b3`、`f2777ea`、`d0d6d5a`、`ddb9216`、`042f694`、`c5a3044`、`aa819cf`、`21fb820`、`c09e68d`、`88d35e4`、`a5f8444`
 - **主要改动**：
-  - 新增 [`Makefile`](Makefile)、[`scripts/build.sh`](scripts/build.sh)、[`scripts/release.sh`](scripts/release.sh) 与 [`.github/workflows/release.yml`](.github/workflows/release.yml)，统一管理测试、开发调试、多发行版打包（`.pkg.tar.zst`、`.deb`、`.rpm`、`.AppImage`）以及 AUR / GitHub Release 发布流程（版本从 `1.24.6-2` 迭代至 `v1.24.6-8` 并继续随发布更新）；`PKGBUILD`、`scripts/aur.sh` 与 `scripts/build.sh` 支持预下载 Go 模块至 `GOMODCACHE` 以保持离线打包测试兼容（`ddb9216`）。
+  - 新增 [`Makefile`](Makefile)、[`scripts/build.sh`](scripts/build.sh)、[`scripts/release.sh`](scripts/release.sh) 与 [`.github/workflows/release.yml`](.github/workflows/release.yml)，统一管理测试、开发调试、多发行版打包（`.pkg.tar.zst`、`.deb`、`.rpm`、`.AppImage`）以及 AUR / GitHub Release 发布流程（版本从 `1.24.6-2` 迭代至 `v1.24.6-11`）；`PKGBUILD`、`scripts/aur.sh` 与 `scripts/build.sh` 支持预下载 Go 模块至 `GOMODCACHE` 以保持离线打包测试兼容（`ddb9216`）。
   - CI 自动同步发布 `gemini-desktop-linux`、`-bin`、`-git` 三个 AUR 包并在包描述中标明非官方版本（`fb0b83b`、`7db17b3`）；在 `.gitignore` 中忽略 `gemini-desktop-bin` 下的 `makepkg` 构建产物（`f2777ea`）。
   - `make dev` 优先调用真实 `/usr/lib/electron44/electron` 二进制绕过 Arch wrapper 对调试开关的屏蔽（`1239243`）。
   - CI 工作流安装 Arch `PKGBUILD` 构建依赖并禁用 debug split package（`0d0f429`），启用容器 `--init` reaper 修复孤儿/僵尸孙进程导致的测试挂起（`782cbaa`）。
+  - 在包描述、桌面入口和中英文 README 中明确说明项目是 Google 官方 Gemini 桌面应用的非官方 Linux 移植版（`aa819cf`、`21fb820`、`c09e68d`）。
+  - 新增 [`scripts/check_upstream.py`](scripts/check_upstream.py) 与 `make check-upstream`，逐项报告 Windows 预览渠道及架构的版本比较结果，任一路查询失败时以非零状态退出（`88d35e4`、`a5f8444`）。
 - **回归验证项**：
   - `make test` 在本机与容器环境中全量通过。
   - `make dev` 可正常开启 `--remote-debugging-port=9224` 供 CDP 调试连接。
-  - 上游版本升级时通过 `make bump PKGVER=... CRX_URL=...` 能正常更新 `PKGBUILD`、`.SRCINFO` 并打包产出全部 4 种发行版安装包。
+  - 运行 `uv run python -m unittest discover -s scripts -p test_check_upstream.py`，验证上游版本较新、相同、较旧及查询失败的输出和退出状态。
+  - 核对 `PKGBUILD`、`.SRCINFO` 与桌面入口的说明，确认英文及中文桌面入口均标明为非官方 Linux 移植版。
+  - 上游版本升级时，通过 `make bump PKGVER=... CRX_URL=...` 更新 `PKGBUILD`、`.SRCINFO` 并创建版本标签，再运行 `make build` 验证四种格式的安装包均可构建。
 
 </details>
 
@@ -193,7 +205,7 @@ make test
 <details>
 <summary>展开全部提交记录（按时间正序）</summary>
 
-> 提交范围：`75953f2..ddb9216`（共 53 个提交）
+> 提交范围：`75953f2..a5f8444`（共 65 个提交）
 
 | 提交 | 日期 | 归属模块 | 改动摘要 |
 | --- | --- | --- | --- |
@@ -250,6 +262,18 @@ make test
 | `8b50245` | 2026-12-02 | 连接器 / IPC | 加固 UDS 关闭流程并在首次连接时通知目录 UI |
 | `0718db6` | 2026-12-02 | Wayland / Mini Chat | 支持 Wayland 全屏共享并修复 Mini Chat 重开界面卡死 |
 | `ddb9216` | 2026-12-02 | 连接器 / MCP / 附件 | 迁移 MCP 客户端至官方 Go SDK v1.9.0 并补全聊天与工具附件全链路 |
+| `9ff3e2a` | 2026-12-02 | 文档 | 记录 Wayland、Unix Socket、MCP SDK 与附件改动 |
+| `042f694` | 2026-12-02 | 版本发布 | 发布版本更新至 `v1.24.6-9` |
+| `957067a` | 2026-12-02 | 文档 | 新增英文 README |
+| `4d8242e` | 2026-12-03 | 鉴权 / 桌面窗口 | 后台 Cookie 刷新不抢占焦点、不重载当前页面 |
+| `ffe8ba5` | 2026-12-03 | 连接器 / gRPC | 减少网络变更和令牌刷新引起的任务流误断开 |
+| `455cd27` | 2026-12-03 | Tasks / 命令 / 协议 | 修复同一会话后续轮次的工具流启动、子进程管道等待与 UTF-8 编码 |
+| `c5a3044` | 2026-12-03 | 版本发布 | 发布版本更新至 `v1.24.6-10` |
+| `aa819cf` | 2026-12-03 | 打包 | 将包描述与桌面入口统一为非官方 Linux 移植版 |
+| `21fb820` | 2026-12-03 | 版本发布 | 发布版本更新至 `v1.24.6-11` |
+| `c09e68d` | 2026-12-03 | 文档 | 中英文 README 明确项目是 Gemini 桌面应用的 Linux 移植版 |
+| `88d35e4` | 2026-12-03 | 上游版本检查 | 新增 Windows Teamfood / Dogfood 版本查询与测试 |
+| `a5f8444` | 2026-12-03 | 开发脚本 | 新增 `make check-upstream` |
 
 </details>
 
