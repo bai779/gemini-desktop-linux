@@ -368,7 +368,18 @@
         "stopBy": "end"
       }
     },
-    "fix": "if ($ARGS.includes(\"--hide\")) { $HIDE(); return; } if ($ARGS.includes(\"--toggle\")) { require(\"./linux.cjs\").toggleMainWindow(Ln(), qt, $HIDE); return; }"
+    "fix": "if ($ARGS.includes(\"--hide\")) { $HIDE(); return; } if ($ARGS.includes(\"--toggle\")) { require(\"./linux.cjs\").toggleMainWindow(Ln(), qt, $HIDE); return; } if ($ARGS.includes(\"--toggle-minichat\")) { Xv({cmd: \"MINICHAT_TRIGGER\"}); return; }"
+  },
+  {
+    "id": "linux-minichat-toggle-on-launch",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {
+      "pattern": "$ARGS.includes(\"--open-minichat\") || $ARGS.includes(\"--minichat\")",
+      "inside": {"kind": "ternary_expression"}
+    },
+    "fix": "$ARGS.includes(\"--open-minichat\") || $ARGS.includes(\"--minichat\") || $ARGS.includes(\"--toggle-minichat\")"
   },
   {
     "id": "linux-minichat-bounds-events",
