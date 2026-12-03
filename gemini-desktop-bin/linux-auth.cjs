@@ -116,6 +116,13 @@ let accessTokenTimer = null;
 let cookieRefreshTimer = null;
 let retryRefreshTimer = null;
 let retryAttempt = 0;
+let proactiveCookieRefreshPending = false;
+
+function consumeProactiveCookieRefresh() {
+  const pending = proactiveCookieRefreshPending;
+  proactiveCookieRefreshPending = false;
+  return pending;
+}
 
 // --- Lazy Environment Helpers ---
 
@@ -575,6 +582,7 @@ function scheduleProactiveTimers() {
       if (signinStatus !== SigninStatus.SIGNIN_STATUS_SIGNED_IN) return;
       cur.hasSigninCookies = false;
       cur.signinCookiesExpirationTimeMs = 0;
+      proactiveCookieRefreshPending = true;
       signinStatus = SigninStatus.SIGNIN_STATUS_NEEDS_COOKIE_EXCHANGE;
       stateVersion++;
       persistAccounts();
@@ -603,6 +611,7 @@ function scheduleRetryRefresh() {
 }
 
 function cleanupOnQuit() {
+  proactiveCookieRefreshPending = false;
   clearProactiveTimers();
   cancelPendingOAuthInternal({restoreStatus: false, notify: false});
 }
@@ -674,6 +683,7 @@ function refreshAccessTokenInternal(reason, {silentInit = false} = {}) {
           acct.signinCookiesExpirationTimeMs = 0;
           persistAccounts();
           if (activeUserAlias === targetAlias) {
+            proactiveCookieRefreshPending = false;
             clearProactiveTimers();
             signinStatus = SigninStatus.SIGNIN_STATUS_NEEDS_BROWSER_OAUTH;
             stateVersion++;
@@ -684,7 +694,9 @@ function refreshAccessTokenInternal(reason, {silentInit = false} = {}) {
         if (activeUserAlias === targetAlias) {
           const tokenStillValid = Boolean(acct.accessToken) && Number(acct.accessTokenExpirationTimeMs) > Date.now() + 10_000;
           if (tokenStillValid) {
-            const cookiesValid = Boolean(acct.hasSigninCookies) && Number(acct.signinCookiesExpirationTimeMs) > Date.now() + TOKEN_VALID_MARGIN_MS;
+            const hadSigninCookies = Boolean(acct.hasSigninCookies);
+            const cookiesValid = hadSigninCookies && Number(acct.signinCookiesExpirationTimeMs) > Date.now() + TOKEN_VALID_MARGIN_MS;
+            proactiveCookieRefreshPending = !silentInit && hadSigninCookies && !cookiesValid;
             signinStatus = cookiesValid
               ? SigninStatus.SIGNIN_STATUS_SIGNED_IN
               : SigninStatus.SIGNIN_STATUS_NEEDS_COOKIE_EXCHANGE;
@@ -737,12 +749,14 @@ function refreshAccessTokenInternal(reason, {silentInit = false} = {}) {
       persistAccounts();
 
       if (activeUserAlias === targetAlias) {
+        const hadSigninCookies = Boolean(acct.hasSigninCookies);
         const cookieMargin = silentInit ? COOKIE_VALID_INIT_MARGIN_MS : TOKEN_VALID_MARGIN_MS;
-        const cookiesValid = Boolean(acct.hasSigninCookies) && Number(acct.signinCookiesExpirationTimeMs) > Date.now() + cookieMargin;
+        const cookiesValid = hadSigninCookies && Number(acct.signinCookiesExpirationTimeMs) > Date.now() + cookieMargin;
         if (!cookiesValid) {
           acct.hasSigninCookies = false;
           acct.signinCookiesExpirationTimeMs = 0;
         }
+        proactiveCookieRefreshPending = !silentInit && hadSigninCookies && !cookiesValid;
         signinStatus = cookiesValid
           ? SigninStatus.SIGNIN_STATUS_SIGNED_IN
           : SigninStatus.SIGNIN_STATUS_NEEDS_COOKIE_EXCHANGE;
@@ -757,7 +771,9 @@ function refreshAccessTokenInternal(reason, {silentInit = false} = {}) {
       if (acct && activeUserAlias === targetAlias) {
         const tokenStillValid = Boolean(acct.accessToken) && Number(acct.accessTokenExpirationTimeMs) > Date.now() + 10_000;
         if (tokenStillValid) {
-          const cookiesValid = Boolean(acct.hasSigninCookies) && Number(acct.signinCookiesExpirationTimeMs) > Date.now() + TOKEN_VALID_MARGIN_MS;
+          const hadSigninCookies = Boolean(acct.hasSigninCookies);
+          const cookiesValid = hadSigninCookies && Number(acct.signinCookiesExpirationTimeMs) > Date.now() + TOKEN_VALID_MARGIN_MS;
+          proactiveCookieRefreshPending = !silentInit && hadSigninCookies && !cookiesValid;
           signinStatus = cookiesValid
             ? SigninStatus.SIGNIN_STATUS_SIGNED_IN
             : SigninStatus.SIGNIN_STATUS_NEEDS_COOKIE_EXCHANGE;
@@ -1042,6 +1058,7 @@ function runBrowserOAuthFlow({mode, userAlias, expectedGaiaId, loginHint, callba
           active.signinCookiesExpirationTimeMs = 0;
 
           retryAttempt = 0;
+          proactiveCookieRefreshPending = false;
           signinStatus = SigninStatus.SIGNIN_STATUS_NEEDS_COOKIE_EXCHANGE;
           stateVersion++;
           persistAccounts();
@@ -1070,6 +1087,7 @@ function runBrowserOAuthFlow({mode, userAlias, expectedGaiaId, loginHint, callba
 
             let notifyNeeded = false;
             if (existing.userAlias === activeUserAlias) {
+              proactiveCookieRefreshPending = false;
               const cookiesValid = Boolean(existing.hasSigninCookies) && Number(existing.signinCookiesExpirationTimeMs) > Date.now() + TOKEN_VALID_MARGIN_MS;
               signinStatus = cookiesValid
                 ? SigninStatus.SIGNIN_STATUS_SIGNED_IN
@@ -1120,6 +1138,7 @@ function runBrowserOAuthFlow({mode, userAlias, expectedGaiaId, loginHint, callba
           // First account: auto-activate and trigger cookie exchange
           activeUserAlias = userAlias;
           retryAttempt = 0;
+          proactiveCookieRefreshPending = false;
           signinStatus = SigninStatus.SIGNIN_STATUS_NEEDS_COOKIE_EXCHANGE;
           scheduleProactiveTimers();
           notifyNeeded = true;
@@ -1224,6 +1243,7 @@ const argoLib = {
     }
 
     initialized = true;
+    proactiveCookieRefreshPending = false;
     const {migrated} = loadAccountsFromDisk();
     stateVersion++;
 
@@ -1472,6 +1492,7 @@ const argoLib = {
               persistAccounts();
             }
             if (activeUserAlias === targetAlias) {
+              proactiveCookieRefreshPending = false;
               clearProactiveTimers();
               signinStatus = SigninStatus.SIGNIN_STATUS_NEEDS_BROWSER_OAUTH;
               stateVersion++;
@@ -1512,6 +1533,7 @@ const argoLib = {
   },
 
   reportCookieExchangeComplete(expirationTimeMs) {
+    proactiveCookieRefreshPending = false;
     const active = findAccount(activeUserAlias);
     if (!active) return;
     const exp = Number(expirationTimeMs);
@@ -1532,6 +1554,7 @@ const argoLib = {
     cancelPendingOAuthInternal({restoreStatus: false, notify: false});
     clearProactiveTimers();
     retryAttempt = 0;
+    proactiveCookieRefreshPending = false;
 
     activeUserAlias = target.userAlias;
     target.hasSigninCookies = false;
@@ -1563,6 +1586,7 @@ const argoLib = {
     cancelPendingOAuthInternal({restoreStatus: false, notify: false});
     clearProactiveTimers();
     retryAttempt = 0;
+    proactiveCookieRefreshPending = false;
 
     if (activeUserAlias) {
       accounts = accounts.filter(a => a.userAlias !== activeUserAlias);
@@ -1590,6 +1614,7 @@ const argoLib = {
       cancelPendingOAuthInternal({restoreStatus: false, notify: false});
       clearProactiveTimers();
       retryAttempt = 0;
+      proactiveCookieRefreshPending = false;
       activeUserAlias = '';
       signinStatus = SigninStatus.SIGNIN_STATUS_NO_ACTIVE_ACCOUNT;
     }
@@ -1617,6 +1642,7 @@ const argoLib = {
     cancelPendingOAuthInternal({restoreStatus: false, notify: false});
     clearProactiveTimers();
     retryAttempt = 0;
+    proactiveCookieRefreshPending = false;
 
     accounts = [];
     activeUserAlias = '';
@@ -1773,6 +1799,7 @@ module.exports = {
   argoLib,
   attachArgoLib,
   isNativeSignInEnabled,
+  consumeProactiveCookieRefresh,
   initConnectorBridge,
   connectorAuthFields,
   authorizeTasks,

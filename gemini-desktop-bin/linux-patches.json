@@ -991,5 +991,46 @@
       "has": {"pattern": "$WIN.setIgnoreMouseEvents(!0, {forward: !0})", "stopBy": "end"}
     },
     "fix": "function $FN($WIN) { if (require(\"./linux.cjs\").isWaylandSession()) { require(\"./linux.cjs\").syncMinichatMouseEvents($WIN, u, sp); return; } $$$BODY }"
+  },
+  {
+    "id": "linux-restore-focus-only-when-focused",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {
+      "kind": "function_declaration",
+      "pattern": "function $FN($E, $T) { $$$BODY }",
+      "all": [
+        {"has": {"pattern": "$E && $E.focus()", "stopBy": "end"}},
+        {"has": {"pattern": "$T?.shouldSkipDeferredFocus?.()", "stopBy": "end"}}
+      ]
+    },
+    "fix": "function $FN($E, $T) { let n = () => { if ($E !== null) { if ($E.isDestroyed()) return; if ((typeof $E.isVisible == \"function\" && !$E.isVisible()) || (typeof $E.isMinimized == \"function\" && $E.isMinimized()) || (typeof $E.isFocused == \"function\" && !$E.isFocused())) return; $E.focus(); } let i = Yl($E, $T); i && !i.isDestroyed() && i.focus(); }; n(), (typeof setImmediate == \"function\" ? setImmediate : i => setTimeout(i, 0))(() => { $T?.shouldSkipDeferredFocus?.() || n(); }); }"
+  },
+  {
+    "id": "linux-signin-close-focus-only-when-open",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {
+      "pattern": "He($NE, {attachedContentWc: $Z, excludeView: $T, shouldSkipDeferredFocus: () => $SE})",
+      "inside": {
+        "kind": "function_declaration",
+        "has": {"pattern": "yt(\"sign_in\", !1)", "stopBy": "end"},
+        "stopBy": "end"
+      }
+    },
+    "fix": "(e || $T) && He($NE, {attachedContentWc: $Z, excludeView: $T, shouldSkipDeferredFocus: () => $SE})"
+  },
+  {
+    "id": "linux-silent-cookie-refresh-no-reload",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {
+      "kind": "arrow_function",
+      "pattern": "async () => { let $R = Yr(\"startup_or_refresh\"); $OS = $R; let $S = Date.now(), $A = !1; for (let $L = 1; $L <= $SB; $L++) { $$$LOOP } if (!$I()) { if (nu({trigger: $R, overlayVisible: $SE, ok: $A, stoppedOnPrecondition: !$A && $FU === $AB, lastCause: $DA, durationMs: Date.now() - $S}), !$A) { c.warn(\"sign_in\", \"Cookie exchange failed after retry\"), $PT = $SE; return } $UU = !1, $Z && !$Z.isDestroyed() ? ($JR = !1, $SE && typeof $Z.on == \"function\" ? (db($Z), he(), ft(), Ii($Z)) : ($SE && Ea(), cu(), ft(), Ii($Z))) : ($SE && Ea(), cu(), ft(), $JR = !0) } }"
+    },
+    "fix": "async () => { let _bg = require(\"./linux-auth.cjs\").consumeProactiveCookieRefresh(), $R = Yr(\"startup_or_refresh\"); $OS = $R; let $S = Date.now(), $A = !1; for (let $L = 1; $L <= $SB; $L++) { $$$LOOP } if (!$I()) { if (nu({trigger: $R, overlayVisible: $SE, ok: $A, stoppedOnPrecondition: !$A && $FU === $AB, lastCause: $DA, durationMs: Date.now() - $S}), !$A) { c.warn(\"sign_in\", \"Cookie exchange failed after retry\"), $PT = $SE; return } let _silent = _bg && !$SE && $R === \"startup_or_refresh\"; $UU = !1; if ($Z && !$Z.isDestroyed()) { $JR = !1; if ($SE && typeof $Z.on == \"function\") { db($Z), he(), ft(), Ii($Z); } else { let _u = typeof $Z.getURL == \"function\" ? $Z.getURL() : \"\"; let _keep = _silent && je(_u) && !kI(_u); $SE && Ea(), cu(), ft(), _keep || Ii($Z); } } else { $SE && Ea(), cu(), ft(), _silent || ($JR = !0); } } }"
   }
 ]
