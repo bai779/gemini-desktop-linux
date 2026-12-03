@@ -701,3 +701,224 @@ test('configureCdp handles CLI switch, setting-based random port 0, DevToolsActi
     }
   }
 });
+
+test('built-in scripts run independently of custom enabled flag', async t => {
+  const {root, env} = makeTempEnv(t);
+  const builtinDir = path.join(root, 'builtins');
+  fs.mkdirSync(builtinDir, {recursive: true});
+  fs.writeFileSync(
+    path.join(builtinDir, 'builtin-only.js'),
+    'window.__builtinCleaned = 0; window.__builtinActive = true; return () => { window.__builtinActive = false; window.__builtinCleaned++; };\n',
+    'utf8'
+  );
+
+  const appEmitter = new EventEmitter();
+  const mockElectron = {app: appEmitter, shell: {async openPath() { return ''; }}};
+  const mgr = userscripts._createManagerForTests({
+    env,
+    builtinDir,
+    electron: mockElectron,
+    console: {log() {}, warn() {}, error() {}},
+  });
+  t.after(() => mgr.stopWatcher());
+
+  const userDir = mgr.userscriptsDir();
+  fs.mkdirSync(userDir, {recursive: true});
+  fs.writeFileSync(
+    path.join(userDir, 'custom.js'),
+    'window.__customActive = true; return () => { window.__customActive = false; };\n',
+    'utf8'
+  );
+
+  mgr.init(mockElectron);
+  const wc = makeVmWebContents('https://gemini.google.com/app');
+  appEmitter.emit('web-contents-created', {}, wc);
+
+  const handlers = new Map();
+  mgr.registerSettingsIpc({handleIpc(ch, fn) { handlers.set(ch, fn); }}, () => true);
+
+  // Enable built-in while custom master toggle stays false
+  let state = await handlers.get('settings:set-userscripts-config')(
+    {},
+    {toggleScript: {id: 'builtin:builtin-only.js', filename: 'builtin-only.js', enabled: true}}
+  );
+  assert.equal(state.enabled, false);
+  assert.equal(wc._window.__builtinActive, true);
+  assert.equal(wc._window.__customActive, undefined);
+  assert.equal(state.scripts.find(s => s.id === 'builtin:builtin-only.js').runtimeStatus, 'active');
+  assert.equal(state.scripts.find(s => s.id === 'custom.js').runtimeStatus, 'disabled');
+
+  // Enable custom then disable custom -> built-in remains active
+  await handlers.get('settings:set-userscripts-config')({}, {enabled: true, autoReload: false});
+  assert.equal(wc._window.__builtinActive, true);
+  assert.equal(wc._window.__customActive, true);
+
+  state = await handlers.get('settings:set-userscripts-config')({}, {enabled: false});
+  assert.equal(wc._window.__customActive, false);
+  assert.equal(wc._window.__builtinActive, true);
+  assert.equal(state.scripts.find(s => s.id === 'builtin:builtin-only.js').runtimeStatus, 'active');
+  assert.equal(state.scripts.find(s => s.id === 'custom.js').runtimeStatus, 'disabled');
+});
+
+test('safe mode (env & CLI) pauses all built-in and custom scripts including env-forced custom scripts', async t => {
+  // 1. Env safe mode overrides GEMINI_ENABLE_USERSCRIPTS and built-ins
+  {
+    const {root, env} = makeTempEnv(t);
+    const builtinDir = path.join(root, 'builtins');
+    fs.mkdirSync(builtinDir, {recursive: true});
+    fs.writeFileSync(path.join(builtinDir, 'b.js'), 'window.__bRan = true;\n', 'utf8');
+
+    env.GEMINI_ENABLE_USERSCRIPTS = '1';
+    env.GEMINI_DISABLE_USERSCRIPTS = '1';
+    const appEmitter = new EventEmitter();
+    const mgr = userscripts._createManagerForTests({
+      env,
+      argv: ['node', 'app'],
+      builtinDir,
+      electron: {app: appEmitter},
+      console: {log() {}, warn() {}, error() {}},
+    });
+    t.after(() => mgr.stopWatcher());
+
+    const userDir = mgr.userscriptsDir();
+    fs.mkdirSync(userDir, {recursive: true});
+    fs.writeFileSync(path.join(userDir, 'u.js'), 'window.__uRan = true;\n', 'utf8');
+    mgr.saveConfig({enabled: true, autoReload: true, enabledBuiltins: ['b.js']});
+    mgr.init();
+
+    assert.equal(mgr.isSafeMode(), true);
+    assert.equal(mgr.syncWatcher(), false);
+
+    const wc = makeVmWebContents('https://gemini.google.com/app');
+    const res = await mgr.injectIntoWebContents(wc);
+    assert.equal(res.injected, 0);
+    assert.equal(wc._window.__bRan, undefined);
+    assert.equal(wc._window.__uRan, undefined);
+
+    const state = await mgr.getLiveState();
+    assert.equal(state.safeMode.active, true);
+    assert.equal(state.safeMode.source, 'env');
+    assert.equal(state.scripts.find(s => s.id === 'builtin:b.js').runtimeStatus, 'paused');
+    assert.equal(state.scripts.find(s => s.id === 'u.js').runtimeStatus, 'paused');
+  }
+
+  // 2. CLI --safe-mode & --disable-userscripts
+  for (const flag of ['--safe-mode', '--disable-userscripts']) {
+    const {builtinDir, env} = makeTempEnv(t);
+    const mgr = userscripts._createManagerForTests({
+      env,
+      argv: ['electron', flag],
+      builtinDir,
+      electron: {app: {commandLine: {hasSwitch: () => false}}},
+    });
+    const info = mgr.getSafeModeInfo();
+    assert.equal(info.active, true);
+    assert.equal(info.source, 'cli');
+    assert.equal(info.flag, flag);
+  }
+});
+
+test('render-process-gone crash guard pauses scripts and supports resuming', async t => {
+  const {env, builtinDir} = makeTempEnv(t);
+  const appEmitter = new EventEmitter();
+  let stateNotifications = 0;
+  const mgr = userscripts._createManagerForTests({
+    env,
+    argv: ['node'],
+    builtinDir,
+    electron: {app: appEmitter, shell: {async openPath() { return ''; }}},
+    console: {log() {}, warn() {}, error() {}},
+  });
+  t.after(() => mgr.stopWatcher());
+  mgr.onStateChanged(() => { stateNotifications++; });
+
+  const userDir = mgr.userscriptsDir();
+  fs.mkdirSync(userDir, {recursive: true});
+  fs.writeFileSync(path.join(userDir, 'crasher.js'), 'window.__runs = (window.__runs || 0) + 1;\n', 'utf8');
+  mgr.saveConfig({enabled: true, autoReload: false});
+  mgr.init();
+
+  const wc1 = makeVmWebContents('https://gemini.google.com/app');
+  appEmitter.emit('web-contents-created', {}, wc1);
+
+  // clean-exit does not trip crash guard
+  wc1.emit('render-process-gone', {}, {reason: 'clean-exit'});
+  assert.equal(mgr.getState().crashGuard.paused, false);
+
+  // Inject first, then emit non-clean crash
+  wc1.emit('dom-ready');
+  await new Promise(r => setTimeout(r, 30));
+  assert.equal(wc1._window.__runs, 1);
+
+  wc1.emit('render-process-gone', {}, {reason: 'crashed'});
+  const guardedState = await mgr.getLiveState();
+  assert.equal(guardedState.crashGuard.paused, true);
+  assert.equal(guardedState.crashGuard.reason, 'crashed');
+  assert.deepEqual(guardedState.crashGuard.scripts, ['crasher.js']);
+  assert.equal(guardedState.scripts.find(s => s.id === 'crasher.js').runtimeStatus, 'paused');
+  assert.ok(stateNotifications >= 1);
+
+  // Subsequent dom-ready skips execution while paused
+  const wc2 = makeVmWebContents('https://gemini.google.com/app');
+  appEmitter.emit('web-contents-created', {}, wc2);
+  wc2.emit('dom-ready');
+  await new Promise(r => setTimeout(r, 30));
+  assert.equal(wc2._window.__runs, undefined);
+
+  // Resuming via IPC allows scripts again
+  const handlers = new Map();
+  mgr.registerSettingsIpc({handleIpc(ch, fn) { handlers.set(ch, fn); }}, () => true);
+  const resumed = await handlers.get('settings:set-userscripts-config')({}, {resumeCrashGuard: true});
+  assert.equal(resumed.crashGuard.paused, false);
+  assert.equal(wc2._window.__runs, 1);
+});
+
+test('disableAllScripts turns off custom and built-in scripts, clears crashGuard, and notifies tray listeners', async t => {
+  const {root, env} = makeTempEnv(t);
+  const builtinDir = path.join(root, 'builtins');
+  fs.mkdirSync(builtinDir, {recursive: true});
+  fs.writeFileSync(path.join(builtinDir, 'b.js'), 'window.__b = true; return () => { window.__b = false; };\n', 'utf8');
+
+  const appEmitter = new EventEmitter();
+  const mgr = userscripts._createManagerForTests({
+    env,
+    argv: ['node'],
+    builtinDir,
+    electron: {app: appEmitter},
+    console: {log() {}, warn() {}, error() {}},
+  });
+  t.after(() => mgr.stopWatcher());
+
+  const userDir = mgr.userscriptsDir();
+  fs.mkdirSync(userDir, {recursive: true});
+  fs.writeFileSync(path.join(userDir, 'u.js'), 'window.__u = true; return () => { window.__u = false; };\n', 'utf8');
+  mgr.saveConfig({enabled: true, autoReload: false, enabledBuiltins: ['b.js']});
+  mgr.init();
+
+  let trayRefreshes = 0;
+  mgr.onStateChanged(() => { trayRefreshes++; });
+
+  const wc = makeVmWebContents('https://gemini.google.com/app');
+  let reloads = 0;
+  wc.reload = () => { reloads++; };
+  appEmitter.emit('web-contents-created', {}, wc);
+  wc.emit('dom-ready');
+  await new Promise(r => setTimeout(r, 30));
+  assert.equal(wc._window.__b, true);
+  assert.equal(wc._window.__u, true);
+
+  // Trip crash guard first, then emergency-disable everything
+  wc.emit('render-process-gone', {}, {reason: 'oom'});
+  assert.equal(mgr.getState().crashGuard.paused, true);
+  assert.equal(mgr.hasAnyEnabledScripts(), true);
+
+  const afterDisable = await mgr.disableAllScripts({reloadPages: true});
+  assert.equal(afterDisable.enabled, false);
+  assert.deepEqual(afterDisable.enabledBuiltins, []);
+  assert.equal(afterDisable.hasAnyEnabledScripts, false);
+  assert.equal(afterDisable.crashGuard.paused, false);
+  assert.equal(wc._window.__b, false);
+  assert.equal(wc._window.__u, false);
+  assert.equal(reloads, 1);
+  assert.ok(trayRefreshes >= 2);
+});

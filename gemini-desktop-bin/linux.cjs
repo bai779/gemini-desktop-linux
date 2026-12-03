@@ -167,6 +167,22 @@ function isDevToolsMenuEnabled() {
   }
 }
 
+function hasAnyEnabledUserscripts() {
+  try {
+    return require('./linux-userscripts.cjs').hasAnyEnabledScripts() === true;
+  } catch {
+    return false;
+  }
+}
+
+function disableAllUserscriptsFromTray() {
+  try {
+    return require('./linux-userscripts.cjs').disableAllScripts({reloadPages: true}).catch(err => {
+      console.warn('[linux] Failed to disable all userscripts:', err?.message || err);
+    });
+  } catch {}
+}
+
 function openDevTools(targetWc) {
   let wc = targetWc && !targetWc.isDestroyed?.() ? targetWc : null;
   if (!wc) {
@@ -576,6 +592,7 @@ function refreshTrayMenu() {
     {type: 'separator'},
     {label: translate('tray_settings'), click: () => emit({cmd: 'OPEN_SETTINGS'})},
     ...(isDevToolsMenuEnabled() ? [{label: trayDevToolsLabel(), click: () => openDevTools()}] : []),
+    ...(hasAnyEnabledUserscripts() ? [{label: trayDisableAllScriptsLabel(), click: () => disableAllUserscriptsFromTray()}] : []),
     {label: translate('switch_account'), click: () => emit({cmd: 'SWITCH_ACCOUNT'})},
     {label: translate('sign_out'), click: () => emit({cmd: 'SIGN_OUT'})},
     {type: 'separator'},
@@ -598,7 +615,7 @@ function start(callback, getSetting, getTranslation) {
   tray.setToolTip('Gemini');
   refreshTrayMenu();
   try {
-    require('./linux-userscripts.cjs').onDevToolsMenuChanged(() => refreshTrayMenu());
+    require('./linux-userscripts.cjs').onStateChanged(() => refreshTrayMenu());
   } catch {}
   tray.on('click', () => emit({cmd: 'SHOW'}));
   registerMainShortcut();
@@ -905,6 +922,7 @@ const LINUX_SETTINGS_MESSAGES = {
     linux_oauth_failed_detail: 'Unable to authorize local tasks. Please try again from Gemini.',
     linux_desktop_settings_menu_item: 'Desktop settings',
     linux_tray_devtools: 'Open DevTools',
+    linux_tray_disable_all_scripts: 'Disable all scripts',
     linux_capture_entire_screen: 'Entire screen',
     linux_capture_shared_source: 'Shared screen or window',
   },
@@ -936,6 +954,7 @@ const LINUX_SETTINGS_MESSAGES = {
     linux_oauth_failed_detail: '无法授权本地任务，请返回 Gemini 重试。',
     linux_desktop_settings_menu_item: '桌面版设置',
     linux_tray_devtools: '打开开发者工具',
+    linux_tray_disable_all_scripts: '禁用全部脚本',
     linux_capture_entire_screen: '整个屏幕',
     linux_capture_shared_source: '共享的屏幕或窗口',
   },
@@ -967,6 +986,7 @@ const LINUX_SETTINGS_MESSAGES = {
     linux_oauth_failed_detail: '無法授權本機任務，請返回 Gemini 重試。',
     linux_desktop_settings_menu_item: '桌面版設定',
     linux_tray_devtools: '開啟開發人員工具',
+    linux_tray_disable_all_scripts: '停用全部腳本',
     linux_capture_entire_screen: '整個螢幕',
     linux_capture_shared_source: '共用的螢幕或視窗',
   },
@@ -998,6 +1018,7 @@ const LINUX_SETTINGS_MESSAGES = {
     linux_oauth_failed_detail: 'ローカル タスクを認証できませんでした。Gemini からもう一度お試しください。',
     linux_desktop_settings_menu_item: 'デスクトップ設定',
     linux_tray_devtools: '開発者ツールを開く',
+    linux_tray_disable_all_scripts: 'すべてのスクリプトを無効化',
     linux_capture_entire_screen: '画面全体',
     linux_capture_shared_source: '共有画面またはウィンドウ',
   },
@@ -1029,6 +1050,7 @@ const LINUX_SETTINGS_MESSAGES = {
     linux_oauth_failed_detail: '로컬 작업을 인증할 수 없습니다. Gemini에서 다시 시도하세요.',
     linux_desktop_settings_menu_item: '데스크톱 설정',
     linux_tray_devtools: '개발자 도구 열기',
+    linux_tray_disable_all_scripts: '모든 스크립트 비활성화',
     linux_capture_entire_screen: '전체 화면',
     linux_capture_shared_source: '공유 화면 또는 창',
   },
@@ -1061,6 +1083,11 @@ function desktopSettingsLabel(preferredLocale) {
 function trayDevToolsLabel() {
   const dict = LINUX_SETTINGS_MESSAGES[resolveLocale()] || LINUX_SETTINGS_MESSAGES.en;
   return dict.linux_tray_devtools;
+}
+
+function trayDisableAllScriptsLabel() {
+  const dict = LINUX_SETTINGS_MESSAGES[resolveLocale()] || LINUX_SETTINGS_MESSAGES.en;
+  return dict.linux_tray_disable_all_scripts;
 }
 
 function settingsMessages() {

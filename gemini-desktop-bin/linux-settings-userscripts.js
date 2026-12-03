@@ -8,7 +8,7 @@
     tab_desc: 'Manage built-in and custom userscripts, plus developer debugging options.',
     section_title: 'Custom scripts',
     master_label: 'Enable custom userscripts',
-    master_desc: 'Inject enabled scripts into Gemini pages. Only enable custom scripts you trust.',
+    master_desc: 'Inject enabled scripts from your custom folder into Gemini pages (does not affect built-in scripts). Only enable custom scripts you trust.',
     master_env_forced: 'Forced on by GEMINI_ENABLE_USERSCRIPTS environment variable.',
     auto_reload_label: 'Auto-reload on file changes',
     auto_reload_desc: 'Watch the scripts folder and reload matching pages automatically when .js files change.',
@@ -21,16 +21,26 @@
     btn_reload: 'Reload',
     btn_view: 'View',
     btn_hide: 'Hide',
+    btn_close: 'Close',
     btn_open_file: 'Open',
     btn_delete: 'Delete',
     btn_confirm_delete: 'Confirm delete?',
     btn_copy: 'Copy',
+    btn_copy_code: 'Copy code',
     btn_copied: 'Copied',
+    btn_disable_all: 'Disable all scripts',
+    btn_resume_scripts: 'Resume scripts',
     btn_done: 'Done',
+    viewer_lines: '$1 lines',
+    safe_mode_banner_cli: 'Safe mode ($1) is active. All built-in and custom scripts are paused for this session.',
+    safe_mode_banner_env: 'Safe mode (GEMINI_DISABLE_USERSCRIPTS) is active. All built-in and custom scripts are paused for this session.',
+    crash_guard_banner: 'A Gemini page crashed ($1) while scripts were active. All scripts have been paused for this session to prevent crash loops.',
+    disable_all_done: 'All scripts have been disabled.',
     empty_list: 'No custom .js scripts found. Drop .js files into the folder and click Reload.',
     target_main: 'main',
     target_minichat: 'minichat',
     status_active: 'Active',
+    status_paused: 'Paused',
     status_error: 'Error',
     status_idle: 'Idle',
     status_disabled: 'Disabled',
@@ -60,7 +70,8 @@
   let lastState = null;
   let statusNotice = null; // {text: string, isError: boolean} | null
   let copyTimer = null;
-  const expandedPreviews = new Map(); // scriptId -> source
+  let viewerCopyTimer = null;
+  let activeViewer = null; // {script, content, size} | null
   const pendingDeletes = new Map(); // scriptId -> timeoutId
 
   function msg(state, key) {
@@ -110,11 +121,17 @@
     const style = document.createElement('style');
     style.id = 'linux-userscripts-styles';
     style.textContent = `
+.userscripts-pane-header{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:4px}
+.userscripts-pane-header .tab-title{margin-bottom:0}
+.userscripts-guard-banner{background:color-mix(in srgb,var(--warning-color) 10%,var(--setting-card-bg));border:1px solid var(--warning-color);border-radius:var(--shape-corner-lg);padding:12px 16px;display:none;flex-direction:column;gap:10px}
+.userscripts-guard-text{font-size:clamp(11.5px,0.92vw,12.5px);line-height:1.45;color:var(--text-primary);font-weight:500}
+.userscripts-guard-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .userscript-entry{display:flex;flex-direction:column;gap:8px;width:100%}
 .userscript-header-actions{display:flex;align-items:center;gap:8px;flex-shrink:0;flex-wrap:wrap}
 .userscript-title-line{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .userscript-badge{display:inline-flex;align-items:center;padding:2px 8px;border-radius:var(--shape-corner-full);font-size:11px;font-weight:500;line-height:1.4;white-space:nowrap}
 .userscript-badge-active{background:color-mix(in srgb,#1ea446 16%,transparent);color:#146c2e}
+.userscript-badge-paused{background:color-mix(in srgb,var(--warning-color) 18%,transparent);color:var(--warning-color)}
 .userscript-badge-error{background:var(--md-sys-color-error-container,#f9dedc);color:var(--md-sys-color-on-error-container,#410e0b)}
 .userscript-badge-idle{background:var(--md-sys-color-surface-container-highest,#dde3ea);color:var(--text-secondary)}
 .userscript-badge-disabled{background:var(--md-sys-color-surface-container-high,#e9eef6);color:var(--text-tertiary)}
@@ -122,7 +139,17 @@
 .userscript-badge-builtin{background:color-mix(in srgb,var(--primary-blue) 12%,transparent);color:var(--primary-blue)}
 .userscript-row-actions{display:flex;align-items:center;gap:6px;flex-shrink:0;flex-wrap:wrap}
 .userscript-row-actions .btn-action{padding:4px 10px;font-size:11px}
-.userscript-preview{background:var(--preview-bg);border:1px solid var(--card-border);border-radius:var(--shape-corner-md);padding:10px 12px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px;line-height:1.45;color:var(--text-primary);max-height:240px;overflow:auto;white-space:pre;user-select:text;-webkit-user-select:text}
+.userscripts-viewer-backdrop{position:fixed;inset:0;z-index:1000;background:var(--bg-backdrop,rgba(0,0,0,0.55));backdrop-filter:blur(6px);display:none;align-items:center;justify-content:center;padding:20px}
+.userscripts-viewer-dialog{width:min(760px,100%);height:min(540px,100%);max-width:calc(100vw - 24px);max-height:calc(100vh - 24px);background:var(--card-bg);border:1px solid var(--card-border);border-radius:var(--shape-corner-lg);box-shadow:var(--shadow-elevation-3);display:flex;flex-direction:column;overflow:hidden}
+.userscripts-viewer-header{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;padding:14px 18px;border-bottom:1px solid var(--divider-color);flex-shrink:0}
+.userscripts-viewer-heading{display:flex;flex-direction:column;gap:3px;min-width:0;flex:1}
+.userscripts-viewer-title-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.userscripts-viewer-title{font-size:14px;font-weight:600;color:var(--text-primary);word-break:break-word}
+.userscripts-viewer-meta{font-size:11.5px;color:var(--text-tertiary);word-break:break-all}
+.userscripts-viewer-actions{display:flex;align-items:center;gap:8px;flex-shrink:0;flex-wrap:wrap}
+.userscripts-viewer-body{flex:1;overflow:auto;display:flex;align-items:stretch;background:var(--preview-bg);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;line-height:1.55}
+.userscripts-viewer-gutter{margin:0;padding:12px 10px 12px 14px;text-align:right;color:var(--text-tertiary);border-inline-end:1px solid var(--divider-color);user-select:none;-webkit-user-select:none;white-space:pre;flex-shrink:0;font:inherit}
+.userscripts-viewer-code{margin:0;padding:12px 16px;flex:1;min-width:0;color:var(--text-primary);white-space:pre;user-select:text;-webkit-user-select:text;font:inherit}
 .userscripts-cdp-endpoint-row{margin-top:6px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .userscripts-cdp-endpoint{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px;padding:3px 8px;border-radius:var(--shape-corner-sm);background:var(--preview-bg);border:1px solid var(--card-border);color:var(--text-primary);user-select:text;-webkit-user-select:text}
 .userscripts-cdp-endpoint-row .btn-action{padding:3px 10px;font-size:11px}
@@ -132,6 +159,8 @@
 @media (max-width:640px){
   .connected-folder-row.userscript-row{flex-direction:column;align-items:stretch}
   .userscript-row-actions{justify-content:flex-end}
+  .userscripts-viewer-header{flex-direction:column;align-items:stretch}
+  .userscripts-viewer-actions{justify-content:flex-end}
 }
 `;
     (document.head || document.documentElement).appendChild(style);
@@ -267,9 +296,24 @@
       pane.className = 'tab-content';
       pane.id = 'pane-userscripts';
 
+      const paneHeader = document.createElement('div');
+      paneHeader.className = 'userscripts-pane-header';
+
       const title = document.createElement('div');
       title.className = 'tab-title';
       title.id = 'title-pane-userscripts';
+
+      const disableAllBtn = document.createElement('button');
+      disableAllBtn.type = 'button';
+      disableAllBtn.className = 'btn-action btn-danger';
+      disableAllBtn.id = 'btn-disable-all-scripts';
+      disableAllBtn.style.display = 'none';
+      disableAllBtn.addEventListener('click', () => {
+        handleDisableAll(disableAllBtn);
+      });
+
+      paneHeader.appendChild(title);
+      paneHeader.appendChild(disableAllBtn);
 
       const desc = document.createElement('div');
       desc.className = 'tab-desc';
@@ -279,33 +323,39 @@
       listEl.className = 'settings-list';
       listEl.id = 'userscripts-settings-list';
 
-      // 1. Master toggle
-      const masterToggle = createToggleSettingItem({
-        itemId: 'userscripts-enabled-item',
-        labelId: 'label-userscripts-enabled',
-        descId: 'desc-userscripts-enabled',
-        warnId: 'userscripts-env-forced-warning',
-        warnSpanId: 'text-userscripts-env-forced',
-        switchId: 'toggle-userscripts-enabled',
-        onToggle() {
-          applyConfigUpdate({enabled: this.checked}, this);
-        },
-      });
-      listEl.appendChild(masterToggle.item);
+      // 0. Guard / Safe Mode / Crash protection banner
+      const guardBanner = document.createElement('div');
+      guardBanner.className = 'userscripts-guard-banner';
+      guardBanner.id = 'userscripts-guard-banner';
+      const guardText = document.createElement('div');
+      guardText.className = 'userscripts-guard-text';
+      guardText.id = 'text-userscripts-guard';
+      const guardActions = document.createElement('div');
+      guardActions.className = 'userscripts-guard-actions';
 
-      // 2. Auto-reload toggle
-      const autoToggle = createToggleSettingItem({
-        itemId: 'userscripts-autoreload-item',
-        labelId: 'label-userscripts-autoreload',
-        descId: 'desc-userscripts-autoreload',
-        switchId: 'toggle-userscripts-autoreload',
-        onToggle() {
-          applyConfigUpdate({autoReload: this.checked}, this);
-        },
+      const btnGuardDisableAll = document.createElement('button');
+      btnGuardDisableAll.type = 'button';
+      btnGuardDisableAll.className = 'btn-action btn-danger';
+      btnGuardDisableAll.id = 'btn-guard-disable-all';
+      btnGuardDisableAll.addEventListener('click', () => {
+        handleDisableAll(btnGuardDisableAll);
       });
-      listEl.appendChild(autoToggle.item);
 
-      // 3. Built-in scripts card
+      const btnGuardResume = document.createElement('button');
+      btnGuardResume.type = 'button';
+      btnGuardResume.className = 'btn-action btn-primary';
+      btnGuardResume.id = 'btn-guard-resume';
+      btnGuardResume.addEventListener('click', () => {
+        applyConfigUpdate({resumeCrashGuard: true}, btnGuardResume);
+      });
+
+      guardActions.appendChild(btnGuardDisableAll);
+      guardActions.appendChild(btnGuardResume);
+      guardBanner.appendChild(guardText);
+      guardBanner.appendChild(guardActions);
+      listEl.appendChild(guardBanner);
+
+      // 1. Built-in scripts card (top)
       const builtinCard = document.createElement('div');
       builtinCard.className = 'setting-item connected-folders-card';
       builtinCard.id = 'userscripts-builtin-card';
@@ -332,7 +382,39 @@
       builtinCard.appendChild(builtinList);
       listEl.appendChild(builtinCard);
 
-      // 4. Custom scripts folder & list card
+      // 2. Custom scripts section
+      const customHeader = document.createElement('div');
+      customHeader.className = 'settings-section-header';
+      customHeader.id = 'userscripts-custom-header';
+      listEl.appendChild(customHeader);
+
+      // 3. Custom scripts master toggle
+      const masterToggle = createToggleSettingItem({
+        itemId: 'userscripts-enabled-item',
+        labelId: 'label-userscripts-enabled',
+        descId: 'desc-userscripts-enabled',
+        warnId: 'userscripts-env-forced-warning',
+        warnSpanId: 'text-userscripts-env-forced',
+        switchId: 'toggle-userscripts-enabled',
+        onToggle() {
+          applyConfigUpdate({enabled: this.checked}, this);
+        },
+      });
+      listEl.appendChild(masterToggle.item);
+
+      // 4. Auto-reload toggle
+      const autoToggle = createToggleSettingItem({
+        itemId: 'userscripts-autoreload-item',
+        labelId: 'label-userscripts-autoreload',
+        descId: 'desc-userscripts-autoreload',
+        switchId: 'toggle-userscripts-autoreload',
+        onToggle() {
+          applyConfigUpdate({autoReload: this.checked}, this);
+        },
+      });
+      listEl.appendChild(autoToggle.item);
+
+      // 5. Custom scripts folder & list card
       const card = document.createElement('div');
       card.className = 'setting-item connected-folders-card';
       card.id = 'userscripts-list-card';
@@ -529,7 +611,7 @@
       });
       footer.appendChild(doneBtn);
 
-      pane.appendChild(title);
+      pane.appendChild(paneHeader);
       pane.appendChild(desc);
       pane.appendChild(listEl);
       pane.appendChild(footer);
@@ -542,7 +624,243 @@
       }
     }
 
+    ensureViewerModal();
     return {navBtn, pane};
+  }
+
+  function ensureViewerModal() {
+    let modal = document.getElementById('userscripts-viewer-modal');
+    if (modal) return modal;
+
+    modal = document.createElement('div');
+    modal.className = 'userscripts-viewer-backdrop';
+    modal.id = 'userscripts-viewer-modal';
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
+    modal.addEventListener('click', ev => {
+      if (ev.target === modal) closeCodeViewer();
+    });
+
+    const dialog = document.createElement('div');
+    dialog.className = 'userscripts-viewer-dialog';
+
+    const header = document.createElement('div');
+    header.className = 'userscripts-viewer-header';
+
+    const heading = document.createElement('div');
+    heading.className = 'userscripts-viewer-heading';
+
+    const titleRow = document.createElement('div');
+    titleRow.className = 'userscripts-viewer-title-row';
+
+    const titleEl = document.createElement('span');
+    titleEl.className = 'userscripts-viewer-title';
+    titleEl.id = 'userscripts-viewer-title';
+
+    const builtinBadge = document.createElement('span');
+    builtinBadge.className = 'userscript-badge userscript-badge-builtin';
+    builtinBadge.id = 'userscripts-viewer-builtin-badge';
+    builtinBadge.style.display = 'none';
+
+    titleRow.appendChild(titleEl);
+    titleRow.appendChild(builtinBadge);
+
+    const metaEl = document.createElement('div');
+    metaEl.className = 'userscripts-viewer-meta';
+    metaEl.id = 'userscripts-viewer-meta';
+
+    heading.appendChild(titleRow);
+    heading.appendChild(metaEl);
+
+    const actions = document.createElement('div');
+    actions.className = 'userscripts-viewer-actions';
+
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'btn-action btn-primary';
+    copyBtn.id = 'btn-viewer-copy';
+    copyBtn.addEventListener('click', async () => {
+      if (!activeViewer) return;
+      const ok = await copyTextToClipboard(activeViewer.content);
+      if (!ok) return;
+      if (viewerCopyTimer) clearTimeout(viewerCopyTimer);
+      copyBtn.textContent = msg(lastState, 'btn_copied');
+      viewerCopyTimer = setTimeout(() => {
+        viewerCopyTimer = null;
+        if (copyBtn.isConnected) {
+          copyBtn.textContent = msg(lastState, 'btn_copy_code');
+        }
+      }, 1800);
+    });
+
+    const openBtn = document.createElement('button');
+    openBtn.type = 'button';
+    openBtn.className = 'btn-action btn-primary';
+    openBtn.id = 'btn-viewer-open';
+    openBtn.addEventListener('click', async () => {
+      if (!activeViewer || !activeViewer.script || activeViewer.script.builtin) return;
+      const api = window.settingsApi;
+      if (!api || typeof api.openUserscriptFile !== 'function') return;
+      const scriptId = activeViewer.script.id || activeViewer.script.filename;
+      openBtn.disabled = true;
+      try {
+        const res = await api.openUserscriptFile(scriptId);
+        if (res && res.ok === false && res.error) {
+          statusNotice = {text: msg(lastState, 'open_file_failed').replace('$1', String(res.error)), isError: true};
+          renderStatusNotice();
+        }
+      } catch (err) {
+        statusNotice = {
+          text: msg(lastState, 'open_file_failed').replace('$1', err && err.message ? String(err.message) : String(err)),
+          isError: true,
+        };
+        renderStatusNotice();
+      } finally {
+        openBtn.disabled = false;
+      }
+    });
+
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'btn-action btn-primary';
+    closeBtn.id = 'btn-viewer-close';
+    closeBtn.addEventListener('click', closeCodeViewer);
+
+    actions.appendChild(copyBtn);
+    actions.appendChild(openBtn);
+    actions.appendChild(closeBtn);
+
+    header.appendChild(heading);
+    header.appendChild(actions);
+
+    const body = document.createElement('div');
+    body.className = 'userscripts-viewer-body';
+    body.id = 'userscripts-viewer-body';
+
+    const gutter = document.createElement('pre');
+    gutter.className = 'userscripts-viewer-gutter';
+    gutter.id = 'userscripts-viewer-gutter';
+    gutter.setAttribute('aria-hidden', 'true');
+
+    const codePre = document.createElement('pre');
+    codePre.className = 'userscripts-viewer-code';
+    codePre.id = 'userscripts-viewer-code';
+
+    body.appendChild(gutter);
+    body.appendChild(codePre);
+
+    dialog.appendChild(header);
+    dialog.appendChild(body);
+    modal.appendChild(dialog);
+    document.body.appendChild(modal);
+
+    document.addEventListener('keydown', ev => {
+      if (ev.key === 'Escape' && activeViewer) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        closeCodeViewer();
+      }
+    }, true);
+
+    return modal;
+  }
+
+  function renderCodeViewerContent() {
+    const modal = ensureViewerModal();
+    if (!activeViewer) {
+      modal.style.display = 'none';
+      return;
+    }
+    const {script, content, size} = activeViewer;
+    const titleEl = document.getElementById('userscripts-viewer-title');
+    const badgeEl = document.getElementById('userscripts-viewer-builtin-badge');
+    const metaEl = document.getElementById('userscripts-viewer-meta');
+    const copyBtn = document.getElementById('btn-viewer-copy');
+    const openBtn = document.getElementById('btn-viewer-open');
+    const closeBtn = document.getElementById('btn-viewer-close');
+    const gutter = document.getElementById('userscripts-viewer-gutter');
+    const codePre = document.getElementById('userscripts-viewer-code');
+    const body = document.getElementById('userscripts-viewer-body');
+
+    if (titleEl) titleEl.textContent = script.name || script.filename;
+    if (badgeEl) {
+      if (script.builtin) {
+        badgeEl.textContent = msg(lastState, 'builtin_badge');
+        badgeEl.style.display = 'inline-flex';
+      } else {
+        badgeEl.style.display = 'none';
+      }
+    }
+
+    const lineCount = content === '' ? 0 : content.split(/\r?\n/).length;
+    const linesLabel = msg(lastState, 'viewer_lines').replace('$1', String(lineCount));
+    const sizeLabel = formatSize(size);
+    const metaParts = [script.filename, linesLabel];
+    if (sizeLabel) metaParts.push(sizeLabel);
+    if (metaEl) metaEl.textContent = metaParts.join(' · ');
+
+    if (copyBtn && !viewerCopyTimer) copyBtn.textContent = msg(lastState, 'btn_copy_code');
+    if (openBtn) {
+      openBtn.textContent = msg(lastState, 'btn_open_file');
+      openBtn.style.display = script.builtin ? 'none' : '';
+    }
+    if (closeBtn) closeBtn.textContent = msg(lastState, 'btn_close');
+
+    const totalLines = Math.max(1, lineCount);
+    const lineNumbers = [];
+    for (let i = 1; i <= totalLines; i++) lineNumbers.push(String(i));
+    if (gutter) gutter.textContent = lineNumbers.join('\n');
+    if (codePre) codePre.textContent = content;
+    modal.style.display = 'flex';
+    if (body) {
+      body.scrollTop = 0;
+      body.scrollLeft = 0;
+    }
+  }
+
+  function openCodeViewer(script, res) {
+    if (viewerCopyTimer) {
+      clearTimeout(viewerCopyTimer);
+      viewerCopyTimer = null;
+    }
+    activeViewer = {
+      script,
+      content: String((res && res.content) || ''),
+      size: res && res.size !== undefined ? res.size : script.size,
+    };
+    renderCodeViewerContent();
+  }
+
+  function closeCodeViewer() {
+    if (viewerCopyTimer) {
+      clearTimeout(viewerCopyTimer);
+      viewerCopyTimer = null;
+    }
+    activeViewer = null;
+    const modal = document.getElementById('userscripts-viewer-modal');
+    if (modal) modal.style.display = 'none';
+  }
+
+  async function handleDisableAll(button) {
+    const api = window.settingsApi;
+    if (!api || typeof api.setUserscriptsConfig !== 'function') return;
+    if (button) button.disabled = true;
+    try {
+      const next = await api.setUserscriptsConfig({disableAll: true, reloadPages: false});
+      if (next && typeof next === 'object') {
+        if (next.ok === false && next.error) {
+          statusNotice = {text: String(next.error), isError: true};
+        } else {
+          statusNotice = {text: msg(next, 'disable_all_done'), isError: false};
+        }
+        render(next);
+      }
+    } catch (err) {
+      statusNotice = {text: err && err.message ? String(err.message) : String(err), isError: true};
+      render(lastState);
+    } finally {
+      if (button && button.isConnected) button.disabled = false;
+    }
   }
 
   function renderStatusNotice() {
@@ -571,6 +889,8 @@
     switch (runtimeStatus) {
       case 'active':
         return {cls: 'userscript-badge userscript-badge-active', label: msg(state, 'status_active')};
+      case 'paused':
+        return {cls: 'userscript-badge userscript-badge-paused', label: msg(state, 'status_paused')};
       case 'error':
         return {cls: 'userscript-badge userscript-badge-error', label: msg(state, 'status_error')};
       case 'disabled':
@@ -580,7 +900,7 @@
     }
   }
 
-  function renderScriptList(container, scripts, state, emptyKey) {
+  function renderScriptList(container, scripts, state, emptyKey, isBuiltinList) {
     if (!container) return;
     while (container.firstChild) container.removeChild(container.firstChild);
 
@@ -601,7 +921,7 @@
 
       const row = document.createElement('div');
       row.className = 'connected-folder-row userscript-row';
-      row.style.opacity = masterEnabled ? '1' : '0.55';
+      row.style.opacity = isBuiltinList || masterEnabled ? '1' : '0.55';
 
       const info = document.createElement('div');
       info.className = 'connected-folder-info';
@@ -657,26 +977,20 @@
       const actions = document.createElement('div');
       actions.className = 'userscript-row-actions';
 
-      const isExpanded = expandedPreviews.has(scriptId);
       const btnView = document.createElement('button');
       btnView.type = 'button';
       btnView.className = 'btn-action btn-primary';
-      btnView.textContent = isExpanded ? msg(state, 'btn_hide') : msg(state, 'btn_view');
+      btnView.textContent = msg(state, 'btn_view');
       btnView.addEventListener('click', async () => {
-        if (expandedPreviews.has(scriptId)) {
-          expandedPreviews.delete(scriptId);
-          render(lastState);
-          return;
-        }
         const api = window.settingsApi;
         if (!api || typeof api.readUserscript !== 'function') return;
         btnView.disabled = true;
         try {
           const res = await api.readUserscript(scriptId);
           if (res && res.ok) {
-            expandedPreviews.set(scriptId, String(res.content || ''));
             statusNotice = null;
-            render(lastState);
+            renderStatusNotice();
+            openCodeViewer(script, res);
           } else {
             const errMsg = (res && res.error) || 'unknown';
             statusNotice = {text: msg(lastState, 'read_failed').replace('$1', String(errMsg)), isError: true};
@@ -743,7 +1057,9 @@
           try {
             const next = await api.deleteUserscript(scriptId);
             if (next && typeof next === 'object') {
-              expandedPreviews.delete(scriptId);
+              if (activeViewer && activeViewer.script && (activeViewer.script.id || activeViewer.script.filename) === scriptId) {
+                closeCodeViewer();
+              }
               if (next.ok === false && next.error) {
                 statusNotice = {text: msg(lastState, 'delete_failed').replace('$1', String(next.error)), isError: true};
               } else {
@@ -766,7 +1082,7 @@
         actions.appendChild(btnDelete);
       }
 
-      const sw = createSwitch(null, script.enabled === true, !masterEnabled, function () {
+      const sw = createSwitch(null, script.enabled === true, isBuiltinList ? false : !masterEnabled, function () {
         applyConfigUpdate({
           toggleScript: {
             id: scriptId,
@@ -780,13 +1096,6 @@
       row.appendChild(info);
       row.appendChild(actions);
       entry.appendChild(row);
-
-      if (isExpanded) {
-        const pre = document.createElement('pre');
-        pre.className = 'userscript-preview';
-        pre.textContent = expandedPreviews.get(scriptId) || '';
-        entry.appendChild(pre);
-      }
 
       container.appendChild(entry);
     }
@@ -803,8 +1112,50 @@
     const titlePane = document.getElementById('title-pane-userscripts');
     if (titlePane) titlePane.textContent = msg(state, 'tab_title');
 
+    const disableAllBtn = document.getElementById('btn-disable-all-scripts');
+    if (disableAllBtn) {
+      disableAllBtn.textContent = msg(state, 'btn_disable_all');
+      disableAllBtn.style.display = state.hasAnyEnabledScripts ? '' : 'none';
+    }
+
     const descPane = document.getElementById('desc-pane-userscripts');
     if (descPane) descPane.textContent = msg(state, 'tab_desc');
+
+    const guardBanner = document.getElementById('userscripts-guard-banner');
+    const guardText = document.getElementById('text-userscripts-guard');
+    const guardDisableAll = document.getElementById('btn-guard-disable-all');
+    const guardResume = document.getElementById('btn-guard-resume');
+    const safeMode = state.safeMode || {};
+    const crashGuard = state.crashGuard || {};
+    if (guardBanner && guardText) {
+      if (safeMode.active) {
+        guardText.textContent = safeMode.source === 'env'
+          ? msg(state, 'safe_mode_banner_env')
+          : msg(state, 'safe_mode_banner_cli').replace('$1', safeMode.flag || '--safe-mode');
+        if (guardDisableAll) {
+          guardDisableAll.textContent = msg(state, 'btn_disable_all');
+          guardDisableAll.style.display = state.hasAnyEnabledScripts ? '' : 'none';
+        }
+        if (guardResume) guardResume.style.display = 'none';
+        guardBanner.style.display = 'flex';
+      } else if (crashGuard.paused) {
+        guardText.textContent = msg(state, 'crash_guard_banner').replace('$1', crashGuard.reason || 'crashed');
+        if (guardDisableAll) {
+          guardDisableAll.textContent = msg(state, 'btn_disable_all');
+          guardDisableAll.style.display = state.hasAnyEnabledScripts ? '' : 'none';
+        }
+        if (guardResume) {
+          guardResume.textContent = msg(state, 'btn_resume_scripts');
+          guardResume.style.display = '';
+        }
+        guardBanner.style.display = 'flex';
+      } else {
+        guardBanner.style.display = 'none';
+      }
+    }
+
+    const customHeader = document.getElementById('userscripts-custom-header');
+    if (customHeader) customHeader.textContent = msg(state, 'section_title');
 
     const masterLabel = document.getElementById('label-userscripts-enabled');
     if (masterLabel) masterLabel.textContent = msg(state, 'master_label');
@@ -867,14 +1218,16 @@
 
     const allScripts = Array.isArray(state.scripts) ? state.scripts : [];
     const presentIds = new Set(allScripts.map(s => s.id || s.filename));
-    for (const cachedId of [...expandedPreviews.keys()]) {
-      if (!presentIds.has(cachedId)) expandedPreviews.delete(cachedId);
+    if (activeViewer && activeViewer.script && !presentIds.has(activeViewer.script.id || activeViewer.script.filename)) {
+      closeCodeViewer();
+    } else if (activeViewer) {
+      renderCodeViewerContent();
     }
 
     const builtinScripts = allScripts.filter(s => s.builtin === true);
     const customScripts = allScripts.filter(s => s.builtin !== true);
-    renderScriptList(document.getElementById('userscripts-builtin-list'), builtinScripts, state, 'builtin_empty');
-    renderScriptList(document.getElementById('userscripts-list'), customScripts, state, 'empty_list');
+    renderScriptList(document.getElementById('userscripts-builtin-list'), builtinScripts, state, 'builtin_empty', true);
+    renderScriptList(document.getElementById('userscripts-list'), customScripts, state, 'empty_list', false);
 
     // Developer tools section
     const devHeader = document.getElementById('userscripts-devtools-header');
@@ -1003,6 +1356,7 @@
     if (window.settingsApi && typeof window.settingsApi.onOpened === 'function') {
       window.settingsApi.onOpened(() => {
         statusNotice = null;
+        closeCodeViewer();
         refresh();
       });
     }

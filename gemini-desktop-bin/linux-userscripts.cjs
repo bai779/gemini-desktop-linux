@@ -16,7 +16,7 @@ const MESSAGES = {
     tab_desc: 'Manage built-in and custom userscripts, plus developer debugging options.',
     section_title: 'Custom scripts',
     master_label: 'Enable custom userscripts',
-    master_desc: 'Inject enabled scripts into Gemini pages. Only enable custom scripts you trust.',
+    master_desc: 'Inject enabled scripts from your custom folder into Gemini pages (does not affect built-in scripts). Only enable custom scripts you trust.',
     master_env_forced: 'Forced on by GEMINI_ENABLE_USERSCRIPTS environment variable.',
     auto_reload_label: 'Auto-reload on file changes',
     auto_reload_desc: 'Watch the scripts folder and reload matching pages automatically when .js files change.',
@@ -29,16 +29,26 @@ const MESSAGES = {
     btn_reload: 'Reload',
     btn_view: 'View',
     btn_hide: 'Hide',
+    btn_close: 'Close',
     btn_open_file: 'Open',
     btn_delete: 'Delete',
     btn_confirm_delete: 'Confirm delete?',
     btn_copy: 'Copy',
+    btn_copy_code: 'Copy code',
     btn_copied: 'Copied',
+    btn_disable_all: 'Disable all scripts',
+    btn_resume_scripts: 'Resume scripts',
     btn_done: 'Done',
+    viewer_lines: '$1 lines',
+    safe_mode_banner_cli: 'Safe mode ($1) is active. All built-in and custom scripts are paused for this session.',
+    safe_mode_banner_env: 'Safe mode (GEMINI_DISABLE_USERSCRIPTS) is active. All built-in and custom scripts are paused for this session.',
+    crash_guard_banner: 'A Gemini page crashed ($1) while scripts were active. All scripts have been paused for this session to prevent crash loops.',
+    disable_all_done: 'All scripts have been disabled.',
     empty_list: 'No custom .js scripts found. Drop .js files into the folder and click Reload.',
     target_main: 'main',
     target_minichat: 'minichat',
     status_active: 'Active',
+    status_paused: 'Paused',
     status_error: 'Error',
     status_idle: 'Idle',
     status_disabled: 'Disabled',
@@ -68,8 +78,8 @@ const MESSAGES = {
     tab_title: '脚本',
     tab_desc: '管理注入到 Gemini 页面的内置与自定义脚本，以及开发者调试选项。',
     section_title: '自定义脚本',
-    master_label: '启用用户脚本系统',
-    master_desc: '将已启用的脚本注入 Gemini 页面。自定义脚本请仅启用您信任的代码。',
+    master_label: '启用自定义用户脚本',
+    master_desc: '将自定义目录中已启用的脚本注入 Gemini 页面（不影响内置脚本）。自定义脚本请仅启用您信任的代码。',
     master_env_forced: '已通过环境变量 GEMINI_ENABLE_USERSCRIPTS 强制启用。',
     auto_reload_label: '监听文件改动自动热重载',
     auto_reload_desc: '当自定义脚本目录中的 .js 文件发生变化时，自动重新加载匹配页面中的脚本。',
@@ -82,16 +92,26 @@ const MESSAGES = {
     btn_reload: '重载脚本',
     btn_view: '查看',
     btn_hide: '收起',
+    btn_close: '关闭',
     btn_open_file: '打开',
     btn_delete: '删除',
     btn_confirm_delete: '确认删除？',
     btn_copy: '复制',
+    btn_copy_code: '复制代码',
     btn_copied: '已复制',
+    btn_disable_all: '禁用全部脚本',
+    btn_resume_scripts: '恢复运行',
     btn_done: '完成',
+    viewer_lines: '$1 行',
+    safe_mode_banner_cli: '当前处于安全模式（$1），本次会话已暂停加载所有内置与自定义脚本。',
+    safe_mode_banner_env: '当前处于安全模式（环境变量 GEMINI_DISABLE_USERSCRIPTS），本次会话已暂停加载所有内置与自定义脚本。',
+    crash_guard_banner: '检测到 Gemini 页面在脚本运行期间发生崩溃（$1），为防止循环崩溃已自动暂停本次会话中的所有脚本。',
+    disable_all_done: '已禁用全部脚本。',
     empty_list: '未找到自定义 .js 脚本。将 .js 文件放入该目录后点击“重载脚本”。',
     target_main: '主窗口',
     target_minichat: '迷你聊天',
     status_active: '已生效',
+    status_paused: '已暂停',
     status_error: '报错',
     status_idle: '待命中',
     status_disabled: '已禁用',
@@ -121,8 +141,8 @@ const MESSAGES = {
     tab_title: '腳本',
     tab_desc: '管理注入至 Gemini 頁面的內建與自訂腳本，以及開發人員除錯選項。',
     section_title: '自訂腳本',
-    master_label: '啟用使用者腳本系統',
-    master_desc: '將已啟用的腳本注入 Gemini 頁面。自訂腳本請僅啟用您信任的程式碼。',
+    master_label: '啟用自訂使用者腳本',
+    master_desc: '將自訂目錄中已啟用的腳本注入 Gemini 頁面（不影響內建腳本）。自訂腳本請僅啟用您信任的程式碼。',
     master_env_forced: '已透過環境變數 GEMINI_ENABLE_USERSCRIPTS 強制啟用。',
     auto_reload_label: '監聽檔案變更自動熱重載',
     auto_reload_desc: '當自訂腳本目錄中的 .js 檔案發生變化時，自動重新載入對應頁面中的腳本。',
@@ -135,16 +155,26 @@ const MESSAGES = {
     btn_reload: '重新載入',
     btn_view: '檢視',
     btn_hide: '收起',
+    btn_close: '關閉',
     btn_open_file: '開啟',
     btn_delete: '刪除',
     btn_confirm_delete: '確定刪除？',
     btn_copy: '複製',
+    btn_copy_code: '複製程式碼',
     btn_copied: '已複製',
+    btn_disable_all: '停用全部腳本',
+    btn_resume_scripts: '恢復執行',
     btn_done: '完成',
+    viewer_lines: '$1 行',
+    safe_mode_banner_cli: '目前處於安全模式（$1），本次工作階段已暫停載入所有內建與自訂腳本。',
+    safe_mode_banner_env: '目前處於安全模式（環境變數 GEMINI_DISABLE_USERSCRIPTS），本次工作階段已暫停載入所有內建與自訂腳本。',
+    crash_guard_banner: '偵測到 Gemini 頁面在腳本執行期間發生當機（$1），為防止循環當機已自動暫停本次工作階段中的所有腳本。',
+    disable_all_done: '已停用全部腳本。',
     empty_list: '找不到自訂 .js 腳本。將 .js 檔案放入該目錄後點擊「重新載入」。',
     target_main: '主視窗',
     target_minichat: '迷你聊天',
     status_active: '已生效',
+    status_paused: '已暫停',
     status_error: '錯誤',
     status_idle: '待命中',
     status_disabled: '已停用',
@@ -413,6 +443,7 @@ ${script.source}
 function createUserscriptsManager(deps = {}) {
   const fs = deps.fs || defaultFs;
   const env = deps.env || process.env;
+  const argv = Array.isArray(deps.argv) ? deps.argv : process.argv;
   const homedir = deps.homedir || os.homedir;
   const logger = deps.console || console;
 
@@ -519,13 +550,21 @@ function createUserscriptsManager(deps = {}) {
 
   const trackedContents = new Set();
   const injectSeq = new WeakMap();
+  const wcInjectedScripts = new WeakMap();
   const lastErrors = new Map();
   const devToolsMenuListeners = new Set();
+  const stateListeners = new Set();
   let initialized = false;
   let ipcRegistered = false;
   let dirWatcher = null;
   let watchTimer = null;
   const WATCH_DEBOUNCE_MS = 300;
+  let crashGuard = {
+    paused: false,
+    reason: '',
+    at: 0,
+    scripts: [],
+  };
 
   let cdpConfigured = false;
   let cdpRuntime = {
@@ -572,6 +611,60 @@ function createUserscriptsManager(deps = {}) {
         logger.warn('[userscripts] DevTools menu listener failed:', err?.message || err);
       }
     }
+  }
+
+  function onStateChanged(cb) {
+    if (typeof cb !== 'function') return () => {};
+    stateListeners.add(cb);
+    return () => stateListeners.delete(cb);
+  }
+
+  function notifyStateChanged() {
+    for (const cb of [...stateListeners]) {
+      try {
+        cb();
+      } catch (err) {
+        logger.warn('[userscripts] State listener failed:', err?.message || err);
+      }
+    }
+  }
+
+  function getSafeModeInfo() {
+    if (isTruthyEnvValue(env.GEMINI_DISABLE_USERSCRIPTS)) {
+      return {active: true, source: 'env', flag: 'GEMINI_DISABLE_USERSCRIPTS'};
+    }
+    let hasSafeSwitch = false;
+    let hasDisableSwitch = false;
+    try {
+      const electron = cachedElectron || require('electron');
+      const cmdLine = electron?.app?.commandLine;
+      if (cmdLine && typeof cmdLine.hasSwitch === 'function') {
+        hasSafeSwitch = cmdLine.hasSwitch('safe-mode');
+        hasDisableSwitch = cmdLine.hasSwitch('disable-userscripts');
+      }
+    } catch {}
+    if (hasSafeSwitch || argv.includes('--safe-mode')) {
+      return {active: true, source: 'cli', flag: '--safe-mode'};
+    }
+    if (hasDisableSwitch || argv.includes('--disable-userscripts')) {
+      return {active: true, source: 'cli', flag: '--disable-userscripts'};
+    }
+    return {active: false, source: null, flag: ''};
+  }
+
+  function isSafeMode() {
+    return getSafeModeInfo().active;
+  }
+
+  function hasAnyEnabledScripts(cfg = getConfig()) {
+    return Boolean(cfg.enabled || cfg.savedEnabled || (Array.isArray(cfg.enabledBuiltins) && cfg.enabledBuiltins.length > 0));
+  }
+
+  function isScriptEligible(script, cfg) {
+    if (!script || !script.enabled) return false;
+    if (isSafeMode() || crashGuard.paused) return false;
+    if (script.builtin) return true;
+    return cfg.enabled === true;
   }
 
   function getUserDataPath() {
@@ -786,6 +879,9 @@ function createUserscriptsManager(deps = {}) {
       enabledBuiltins: cfg.enabledBuiltins,
       dir: userscriptsDir(),
       builtinDir: builtinUserscriptsDir(),
+      safeMode: getSafeModeInfo(),
+      crashGuard: {...crashGuard, scripts: [...crashGuard.scripts]},
+      hasAnyEnabledScripts: hasAnyEnabledScripts(cfg),
       cdp: getCdpInfo(cfg),
       messages: getMessages(locale),
       scripts,
@@ -794,6 +890,7 @@ function createUserscriptsManager(deps = {}) {
 
   async function getLiveState() {
     const state = getState();
+    const pausedByGuard = Boolean(state.safeMode?.active || state.crashGuard?.paused);
     const byScript = new Map();
     const targets = [...trackedContents].filter(isLiveAllowedWebContents);
 
@@ -831,8 +928,11 @@ function createUserscriptsManager(deps = {}) {
       if (!lastError && errView && errView.error) {
         lastError = errView.error;
       }
-      if (!state.enabled || !script.enabled) {
+      const individuallyOn = script.builtin ? script.enabled === true : (state.enabled === true && script.enabled === true);
+      if (!individuallyOn) {
         runtimeStatus = 'disabled';
+      } else if (pausedByGuard) {
+        runtimeStatus = 'paused';
       } else if (lastError || errView) {
         runtimeStatus = 'error';
       } else if (runtimeViews.some(v => v.status === 'active')) {
@@ -890,9 +990,9 @@ function createUserscriptsManager(deps = {}) {
     const isStale = () => injectSeq.get(wc) !== seq || !isLiveAllowedWebContents(wc);
 
     const cfg = getConfig();
-    if (!cfg.enabled) {
-      lastErrors.clear();
-      if (cleanupWhenDisabled && typeof wc.executeJavaScript === 'function') {
+    if (isSafeMode() || crashGuard.paused) {
+      wcInjectedScripts.delete(wc);
+      if ((cleanupWhenDisabled || forceReload) && typeof wc.executeJavaScript === 'function') {
         try {
           await wc.executeJavaScript('(() => { try { window.__geminiUserscripts?.cleanupAll?.(); } catch {} return true; })()');
         } catch {}
@@ -904,12 +1004,22 @@ function createUserscriptsManager(deps = {}) {
     const url = wc.getURL();
     const surface = detectSurface(url);
     const allScripts = readScriptsInternal(cfg, true, locale);
-    const activeScripts = allScripts.filter(s => s.enabled && (s.target === 'all' || s.target === surface));
+    const activeScripts = allScripts.filter(s => isScriptEligible(s, cfg) && (s.target === 'all' || s.target === surface));
 
     for (const s of allScripts) {
-      if (!s.enabled) {
+      if (!isScriptEligible(s, cfg)) {
         lastErrors.delete(s.id || s.filename);
       }
+    }
+
+    if (activeScripts.length === 0) {
+      wcInjectedScripts.delete(wc);
+      if ((cleanupWhenDisabled || forceReload) && typeof wc.executeJavaScript === 'function') {
+        try {
+          await wc.executeJavaScript('(() => { try { window.__geminiUserscripts?.cleanupAll?.(); } catch {} return true; })()');
+        } catch {}
+      }
+      return {ok: true, skipped: false, injected: 0};
     }
 
     if (typeof wc.executeJavaScript !== 'function') {
@@ -963,6 +1073,13 @@ function createUserscriptsManager(deps = {}) {
         logger.warn(`[userscripts] Failed to execute ${errKey}:`, msg);
       }
     }
+    if (!isStale()) {
+      if (injected > 0) {
+        wcInjectedScripts.set(wc, {ids: activeScripts.map(s => s.id || s.filename), at: Date.now()});
+      } else {
+        wcInjectedScripts.delete(wc);
+      }
+    }
     return {ok: true, skipped: false, injected};
   }
 
@@ -988,6 +1105,7 @@ function createUserscriptsManager(deps = {}) {
     if (typeof wc.once === 'function') {
       wc.once('destroyed', () => {
         trackedContents.delete(wc);
+        wcInjectedScripts.delete(wc);
       });
     }
     if (typeof wc.on === 'function') {
@@ -995,6 +1113,24 @@ function createUserscriptsManager(deps = {}) {
         injectIntoWebContents(wc, {forceReload: false, cleanupWhenDisabled: false}).catch(err => {
           logger.warn('[userscripts] dom-ready injection error:', err?.message || err);
         });
+      });
+      wc.on('render-process-gone', (_ev, details) => {
+        if (!details || details.reason === 'clean-exit') return;
+        const info = wcInjectedScripts.get(wc);
+        wcInjectedScripts.delete(wc);
+        if (!isSafeMode() && info && Array.isArray(info.ids) && info.ids.length > 0) {
+          crashGuard = {
+            paused: true,
+            reason: String(details.reason || 'crashed'),
+            at: Date.now(),
+            scripts: [...info.ids],
+          };
+          syncWatcher();
+          notifyStateChanged();
+          logger.warn(
+            `[userscripts] Renderer exited (${crashGuard.reason}) while scripts were active; paused all userscripts for this session.`
+          );
+        }
       });
     }
   }
@@ -1017,7 +1153,7 @@ function createUserscriptsManager(deps = {}) {
     watchTimer = setTimeout(() => {
       watchTimer = null;
       const cfg = getConfig();
-      if (!cfg.enabled || !cfg.autoReload) return;
+      if (!cfg.enabled || !cfg.autoReload || isSafeMode() || crashGuard.paused) return;
       reloadAll({forceReload: true, cleanupWhenDisabled: true}).catch(err => {
         logger.warn('[userscripts] Auto-reload error:', err?.message || err);
       });
@@ -1027,7 +1163,7 @@ function createUserscriptsManager(deps = {}) {
 
   function syncWatcher() {
     const cfg = getConfig();
-    if (!initialized || !cfg.enabled || !cfg.autoReload) {
+    if (!initialized || !cfg.enabled || !cfg.autoReload || isSafeMode() || crashGuard.paused) {
       stopWatcher();
       return false;
     }
@@ -1071,6 +1207,14 @@ function createUserscriptsManager(deps = {}) {
     const prevEffectiveDevTools = isDevToolsMenuEnabled();
     const next = loadRawConfig();
     if (patch && typeof patch === 'object') {
+      if (patch.disableAll === true) {
+        next.enabled = false;
+        next.enabledBuiltins = [];
+        crashGuard = {paused: false, reason: '', at: 0, scripts: []};
+      }
+      if (patch.resumeCrashGuard === true) {
+        crashGuard = {paused: false, reason: '', at: 0, scripts: []};
+      }
       if (typeof patch.enabled === 'boolean') next.enabled = patch.enabled;
       if (typeof patch.autoReload === 'boolean') next.autoReload = patch.autoReload;
       if (typeof patch.showDevToolsMenu === 'boolean') next.showDevToolsMenu = patch.showDevToolsMenu;
@@ -1101,7 +1245,24 @@ function createUserscriptsManager(deps = {}) {
     if (updated.showDevToolsMenu !== prevEffectiveDevTools) {
       notifyDevToolsMenuChanged(updated.showDevToolsMenu);
     }
+    notifyStateChanged();
     return updated;
+  }
+
+  async function disableAllScripts(options = {}) {
+    applyConfigPatch({disableAll: true});
+    lastErrors.clear();
+    syncWatcher();
+    await reloadAll({forceReload: true, cleanupWhenDisabled: true});
+    if (options.reloadPages === true) {
+      for (const wc of [...trackedContents].filter(isLiveAllowedWebContents)) {
+        try {
+          wc.reload?.();
+        } catch {}
+      }
+    }
+    notifyStateChanged();
+    return getLiveState();
   }
 
   function registerSettingsIpc(ipcHelper, isAuthorized) {
@@ -1119,6 +1280,9 @@ function createUserscriptsManager(deps = {}) {
     ipcHelper.handleIpc('settings:set-userscripts-config', async (ev, patch) => {
       if (!guard(ev)) return {ok: false, error: 'Unauthorized.'};
       try {
+        if (patch && typeof patch === 'object' && patch.disableAll === true) {
+          return await disableAllScripts({reloadPages: patch.reloadPages === true});
+        }
         applyConfigPatch(patch);
         syncWatcher();
         await reloadAll({forceReload: true, cleanupWhenDisabled: true});
@@ -1221,8 +1385,13 @@ function createUserscriptsManager(deps = {}) {
     getConfig,
     saveConfig,
     applyConfigPatch,
+    disableAllScripts,
+    getSafeModeInfo,
+    isSafeMode,
+    hasAnyEnabledScripts,
     isDevToolsMenuEnabled,
     onDevToolsMenuChanged,
+    onStateChanged,
     configureCdp,
     getCdpInfo,
     listScripts,
