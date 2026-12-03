@@ -147,6 +147,8 @@ stage_app() {
   GEMINI_PKGVER="${PKGVER}" node "${SRC_DIR}/prepare.cjs" "$app_dir" "${SRC_DIR}/linux-patches.json"
   install -Dm644 "${SRC_DIR}/linux.cjs" "${app_dir}/src/linux.cjs"
   install -Dm644 "${SRC_DIR}/linux-auth.cjs" "${app_dir}/src/linux-auth.cjs"
+  install -Dm644 "${SRC_DIR}/linux-userscripts.cjs" "${app_dir}/src/linux-userscripts.cjs"
+  install -Dm644 "${SRC_DIR}/linux-settings-userscripts.js" "${app_dir}/src/settings/linux-settings-userscripts.js"
 
   local cargo_target="${CACHE_DIR}/cargo-target"
   local go_cache="${CACHE_DIR}/go-cache"
@@ -175,6 +177,8 @@ stage_app() {
   node --check "${app_dir}/src/main.js"
   node --check "${app_dir}/src/linux.cjs"
   node --check "${app_dir}/src/linux-auth.cjs"
+  node --check "${app_dir}/src/linux-userscripts.cjs"
+  node --check "${app_dir}/src/settings/linux-settings-userscripts.js"
 }
 
 ensure_electron() {
@@ -370,7 +374,7 @@ stage_release_once() {
   echo "Running Go connector tests..."
   (
     cd "${SRC_DIR}/connector"
-    CGO_ENABLED=0 GOPROXY=off GOCACHE="${CACHE_DIR}/go-cache" GOMODCACHE="${CACHE_DIR}/go-mod" go test ./...
+    CGO_ENABLED=0 GOPROXY=off GOCACHE="${CACHE_DIR}/go-cache" GOMODCACHE="${CACHE_DIR}/go-mod" go test -count=1 ./...
   )
 
   stage_app "$stage_dir" release
@@ -396,6 +400,9 @@ cmd_test() {
   node --check "${SRC_DIR}/prepare.cjs"
   node --check "${SRC_DIR}/linux.cjs"
   node --check "${SRC_DIR}/linux-auth.cjs"
+  node --check "${SRC_DIR}/linux-userscripts.cjs"
+  node --check "${SRC_DIR}/linux-settings-userscripts.js"
+  node --test "${SRC_DIR}/linux-userscripts.test.cjs"
   ensure_go_deps
   echo "Running Go connector tests..."
   (
@@ -716,7 +723,7 @@ cmd_rpm() {
 %global debug_package %{nil}
 %global _build_id_links none
 %global __strip /bin/true
-%global _binary_payload w6.xzdio
+%global _binary_payload w6T4.xzdio
 
 Name:           ${PKGNAME}
 Version:        ${PKGVER}

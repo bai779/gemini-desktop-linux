@@ -23,6 +23,7 @@ const sandboxConfigFile = () => path.join(configDir(), 'sandbox.json');
 const autostartFile = () => path.join((process.env.XDG_CONFIG_HOME || '').trim() || path.join(os.homedir(), '.config'), 'autostart', desktopId);
 
 function configureUserData() {
+  require('./linux-userscripts.cjs').init();
   if (app.commandLine.hasSwitch('user-data-dir')) return app.getPath('userData');
   const dir = electronUserDataDir();
   try { fs.mkdirSync(dir, {recursive: true, mode: 0o700}); } catch {}

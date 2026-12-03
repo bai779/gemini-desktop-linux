@@ -802,7 +802,7 @@
     "rule": {
       "pattern": "$K.handleIpc(\"settings:open-windows-update\", $HANDLER)"
     },
-    "fix": "$K.handleIpc(\"settings:open-windows-update\", $HANDLER), $K.handleIpc(\"settings:authorize-tasks\", async ev => { if (!B(ev, G)) return {ok: !1, error: \"Unauthorized.\"}; let auth = require(\"./linux-auth.cjs\").isNativeSignInEnabled() ? require(\"./linux-auth.cjs\") : require(\"./linux.cjs\"); let res = await auth.authorizeTasks(); await sT(); return {...res, ...auth.connectorAuthFields()}; }), $K.handleIpc(\"settings:disconnect-tasks\", async ev => { if (!B(ev, G)) return {ok: !1, error: \"Unauthorized.\"}; let native = require(\"./linux-auth.cjs\").isNativeSignInEnabled(); if (native) await Dn({summonToCursor: !1}); else require(\"./linux.cjs\").clearConnectorAuth(); await sT(); return {ok: !0, ...(native ? require(\"./linux-auth.cjs\") : require(\"./linux.cjs\")).connectorAuthFields()}; }), $K.handleIpc(\"settings:set-sandbox-policy\", async (ev, patch) => { if (!B(ev, G)) return {ok: !1, error: \"Unauthorized.\"}; let res = await require(\"./linux.cjs\").setSandboxPolicy(patch); let native = require(\"./linux-auth.cjs\").isNativeSignInEnabled(); if (native && res && res.ok !== !1) { try { let ipcRes = await by({cmd: \"SET_SANDBOX_POLICY\", command_sandbox: res.commandSandbox, restrict_file_tools: res.restrictFileTools, browser_tools: res.browserTools, browser_script_tools: res.browserScriptTools, use_antigravity_mcp: res.useAntigravityMcp, file_backups: res.fileBackups}); if (!ipcRes || ipcRes.ok === !1) p.warn(\"connector_ipc\", \"SET_SANDBOX_POLICY did not apply cleanly:\", ipcRes?.error || \"no reply\"); } catch (err) { p.warn(\"connector_ipc\", \"SET_SANDBOX_POLICY failed:\", err?.message || err); } } await sT(); return {...res, ...(native ? require(\"./linux-auth.cjs\") : require(\"./linux.cjs\")).connectorAuthFields()}; })"
+    "fix": "$K.handleIpc(\"settings:open-windows-update\", $HANDLER), $K.handleIpc(\"settings:authorize-tasks\", async ev => { if (!B(ev, G)) return {ok: !1, error: \"Unauthorized.\"}; let auth = require(\"./linux-auth.cjs\").isNativeSignInEnabled() ? require(\"./linux-auth.cjs\") : require(\"./linux.cjs\"); let res = await auth.authorizeTasks(); await sT(); return {...res, ...auth.connectorAuthFields()}; }), $K.handleIpc(\"settings:disconnect-tasks\", async ev => { if (!B(ev, G)) return {ok: !1, error: \"Unauthorized.\"}; let native = require(\"./linux-auth.cjs\").isNativeSignInEnabled(); if (native) await Dn({summonToCursor: !1}); else require(\"./linux.cjs\").clearConnectorAuth(); await sT(); return {ok: !0, ...(native ? require(\"./linux-auth.cjs\") : require(\"./linux.cjs\")).connectorAuthFields()}; }), $K.handleIpc(\"settings:set-sandbox-policy\", async (ev, patch) => { if (!B(ev, G)) return {ok: !1, error: \"Unauthorized.\"}; let res = await require(\"./linux.cjs\").setSandboxPolicy(patch); let native = require(\"./linux-auth.cjs\").isNativeSignInEnabled(); if (native && res && res.ok !== !1) { try { let ipcRes = await by({cmd: \"SET_SANDBOX_POLICY\", command_sandbox: res.commandSandbox, restrict_file_tools: res.restrictFileTools, browser_tools: res.browserTools, browser_script_tools: res.browserScriptTools, use_antigravity_mcp: res.useAntigravityMcp, file_backups: res.fileBackups}); if (!ipcRes || ipcRes.ok === !1) p.warn(\"connector_ipc\", \"SET_SANDBOX_POLICY did not apply cleanly:\", ipcRes?.error || \"no reply\"); } catch (err) { p.warn(\"connector_ipc\", \"SET_SANDBOX_POLICY failed:\", err?.message || err); } } await sT(); return {...res, ...(native ? require(\"./linux-auth.cjs\") : require(\"./linux.cjs\")).connectorAuthFields()}; }), require(\"./linux-userscripts.cjs\").registerSettingsIpc($K, ev => B(ev, G))"
   },
   {
     "id": "linux-settings-preload-authorize-tasks",
@@ -815,7 +815,7 @@
         "selector": "pair"
       }
     },
-    "fix": "openWindowsUpdate: () => $E.ipcRenderer.invoke(\"settings:open-windows-update\"), authorizeTasks: () => $E.ipcRenderer.invoke(\"settings:authorize-tasks\"), disconnectTasks: () => $E.ipcRenderer.invoke(\"settings:disconnect-tasks\"), setSandboxPolicy: patch => $E.ipcRenderer.invoke(\"settings:set-sandbox-policy\", patch)"
+    "fix": "openWindowsUpdate: () => $E.ipcRenderer.invoke(\"settings:open-windows-update\"), authorizeTasks: () => $E.ipcRenderer.invoke(\"settings:authorize-tasks\"), disconnectTasks: () => $E.ipcRenderer.invoke(\"settings:disconnect-tasks\"), setSandboxPolicy: patch => $E.ipcRenderer.invoke(\"settings:set-sandbox-policy\", patch), getUserscripts: () => $E.ipcRenderer.invoke(\"settings:get-userscripts\"), setUserscriptsConfig: patch => $E.ipcRenderer.invoke(\"settings:set-userscripts-config\", patch), reloadUserscripts: () => $E.ipcRenderer.invoke(\"settings:reload-userscripts\"), openUserscriptsFolder: () => $E.ipcRenderer.invoke(\"settings:open-userscripts-folder\")"
   },
   {
     "id": "linux-settings-tasks-ui",
@@ -1101,5 +1101,13 @@
       "pattern": "$PATH.join($OS.homedir(), \".gemini\", \"tasks\")"
     },
     "fix": "require(\"./linux.cjs\").tasksDir()"
+  },
+  {
+    "id": "linux-settings-userscripts-script",
+    "language": "Html",
+    "files": ["src/settings/settings.html"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {"pattern": "<script src=\"settings.js\"></script>"},
+    "fix": "<script src=\"settings.js\"></script><script src=\"linux-settings-userscripts.js\"></script>"
   }
 ]
