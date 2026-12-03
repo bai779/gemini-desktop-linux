@@ -67,7 +67,7 @@ jobs:
           chown -R builder:builder "$GITHUB_WORKSPACE"
           git config --system --add safe.directory "$GITHUB_WORKSPACE"
 
-          if [[ "${GITHUB_REF_TYPE}" == "tag" || -n "${{ inputs.tag }}" ]]; then
+          if [[ "${{ startsWith(github.ref, 'refs/tags/v') || inputs.tag != '' }}" == true ]]; then
             su - builder -c "
               set -euo pipefail
               cd '$GITHUB_WORKSPACE'
