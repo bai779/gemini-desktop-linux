@@ -18,7 +18,7 @@ help:
 	@echo "Gemini Desktop Linux workflow targets:"
 	@echo "  make dev             Stage debug build and launch Electron (CDP port: $(DEV_DEBUG_PORT))"
 	@echo "  make test            Run JS syntax check, Go tests, and cargo check"
-	@echo "  make check-upstream  Check for Windows Teamfood and Dogfood updates"
+	@echo "  make check-upstream  Check for Windows and macOS upstream updates"
 	@echo "  make build           Build .pkg.tar.zst, .deb, .rpm, and AppImage into dist/"
 	@echo "  make build-arch      Build Arch Linux package (.pkg.tar.zst) into dist/"
 	@echo "  make build-deb       Build Debian/Ubuntu package (.deb) into dist/"

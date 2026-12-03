@@ -1,14 +1,17 @@
 # SPDX-License-Identifier: MIT
 import json
+import plistlib
 import re
 import sys
 from http.client import HTTPException
 from pathlib import Path
 from urllib.request import Request, urlopen
+from xml.parsers.expat import ExpatError
 
-APP_ID = "{533DD80C-942A-4464-B6A9-2E59428D784E}"
 OMAHA_URL = "https://update.googleapis.com/service/update2/json"
-PKGBUILD = Path(__file__).resolve().parents[1] / "gemini-desktop-bin" / "PKGBUILD"
+REPO_ROOT = Path(__file__).resolve().parents[1]
+PKGBUILD = REPO_ROOT / "gemini-desktop-bin" / "PKGBUILD"
+MAC_SNAPSHOTS = REPO_ROOT / "current"
 
 
 def version_key(version):
@@ -18,7 +21,25 @@ def version_key(version):
     return parts + (0,) * (4 - len(parts))
 
 
-def upstream_version(channel, arch):
+def windows_baseline():
+    match = re.search(r"^pkgver=(.+)$", PKGBUILD.read_text(encoding="utf-8"), re.MULTILINE)
+    if match is None:
+        raise ValueError("PKGBUILD 缺少 pkgver")
+    return match[1].strip()
+
+
+def mac_baseline():
+    snapshots = MAC_SNAPSHOTS.glob("mac-*/Gemini.app/Contents/Info.plist")
+    versions = (plistlib.loads(path.read_bytes())["CFBundleVersion"] for path in snapshots)
+    return max(versions, key=version_key, default=None)
+
+
+def upstream_version(platform, channel, arch):
+    if platform == "win":
+        app_id, os_version, tag = "{533DD80C-942A-4464-B6A9-2E59428D784E}", "10.0.26100.0", channel
+    else:
+        app_id, os_version, tag = "com.google.GeminiMacOS", "15.6.0", f"m1-{channel}"
+
     body = {
         "request": {
             "protocol": "3.1",
@@ -26,12 +47,12 @@ def upstream_version(channel, arch):
             "updaterversion": "159.0.8140.0",
             "ismachine": False,
             "arch": arch,
-            "os": {"platform": "win", "version": "10.0.26100.0", "arch": arch},
+            "os": {"platform": platform, "version": os_version, "arch": arch},
             "app": [{
-                "appid": APP_ID,
-                # Ask for the channel's offered version even when it is older than pkgver.
+                "appid": app_id,
+                # Ask for the channel's offered version even when it is older than the baseline.
                 "version": "0.0.0.0",
-                "ap": channel,
+                "ap": tag,
                 "lang": "en-US",
                 "updatecheck": {},
             }],
@@ -43,7 +64,7 @@ def upstream_version(channel, arch):
 
     try:
         app, = data["response"]["app"]
-        if app["appid"].upper() != APP_ID or app["cohortname"] != channel:
+        if app["appid"].lower() != app_id.lower() or app["cohortname"].lower() != channel:
             raise ValueError("Omaha 返回了其他应用或渠道")
         if app["status"] != "ok":
             raise ValueError(f"Omaha 应用状态为 {app['status']!r}")
@@ -56,27 +77,35 @@ def upstream_version(channel, arch):
 
 
 def main():
-    try:
-        match = re.search(r"^pkgver=(.+)$", PKGBUILD.read_text(encoding="utf-8"), re.MULTILINE)
-        if match is None:
-            raise ValueError("PKGBUILD 缺少 pkgver")
-        local_version = match[1].strip()
-        local_key = version_key(local_version)
-    except (OSError, ValueError) as exc:
-        print(f"读取本地版本失败：{exc}", file=sys.stderr)
-        return 1
-
-    print(f"本地上游基线（PKGBUILD）：{local_version}", flush=True)
     exit_code = 0
-    for channel in ("teamfood", "dogfood"):
-        for arch in ("x64", "arm64"):
-            try:
-                version = upstream_version(channel, arch)
-                status = "有更新" if version_key(version) > local_key else "无更新"
-                print(f"{channel} / {arch}：{version}（{status}）", flush=True)
-            except (OSError, HTTPException, ValueError) as exc:
-                print(f"{channel} / {arch}：检查失败（{exc}）", file=sys.stderr)
-                exit_code = 1
+    platforms = (
+        ("win", "Windows", windows_baseline, ("teamfood", "dogfood"), ("x64", "arm64")),
+        ("mac", "macOS", mac_baseline, ("prod", "teamfood", "dogfood"), ("arm64",)),
+    )
+    for platform, name, read_baseline, channels, arches in platforms:
+        local_key = None
+        try:
+            baseline = read_baseline()
+            if baseline is not None:
+                local_key = version_key(baseline)
+                print(f"{name} 本地基线：{baseline}", flush=True)
+        except (OSError, KeyError, TypeError, ValueError, plistlib.InvalidFileException, ExpatError) as exc:
+            print(f"{name}：读取本地版本失败（{exc}）", file=sys.stderr)
+            exit_code = 1
+
+        for channel in channels:
+            for arch in arches:
+                label = f"{name} / {channel} / {arch}"
+                try:
+                    version = upstream_version(platform, channel, arch)
+                    remote_key = version_key(version)
+                    status = "无本地基线"
+                    if local_key is not None:
+                        status = "有更新" if remote_key > local_key else "无更新"
+                    print(f"{label}：{version}（{status}）", flush=True)
+                except (OSError, HTTPException, ValueError) as exc:
+                    print(f"{label}：检查失败（{exc}）", file=sys.stderr)
+                    exit_code = 1
     return exit_code
 
 
