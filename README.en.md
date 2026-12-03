@@ -31,6 +31,7 @@ After installation, launch **Gemini** from your application menu or run `gemini-
 - Supports Mini Chat, launch on startup, and silent startup with `--hide`. You can open Settings directly with `gemini-desktop --open-settings`, or toggle the main window and Mini Chat with `--toggle` / `--toggle-minichat`.
 - Global shortcuts on Wayland rely on your desktop environment's `xdg-desktop-portal` backend providing `GlobalShortcuts`. Window context and text insertion rely on AT-SPI support in the target application. X11 can fall back to the clipboard and XTEST; fallback text insertion overwrites the current clipboard contents.
 - Experimental **Speak to Window** can be enabled with `GEMINI_ENABLE_SPEAK_TO_WINDOW=true gemini-desktop` (default shortcut: `Alt+Shift+D`).
+- **Settings → Scripts** manages built-in scripts (such as full-width chat layout [`userscripts/wide-chat.js`](userscripts/wide-chat.js), disabled by default and independent from the custom scripts toggle) and opt-in custom userscripts (`${XDG_CONFIG_HOME:-~/.config}/gemini-desktop/userscripts/*.js`, with `fs.watch` hot reload and a modal source viewer with line numbers), a master toggle for Developer Tools entries in tray and main/Mini Chat context menus, and random-port local CDP debugging bound to `127.0.0.1`; for recovery from faulty scripts, it supports Safe Mode (`--safe-mode` / `--disable-userscripts` / `GEMINI_DISABLE_USERSCRIPTS=1`), one-click "Disable all scripts" in Settings and the tray menu, and automatic renderer crash protection.
 
 ## Local Tasks
 
@@ -48,7 +49,7 @@ Command isolation uses `bubblewrap`; installing it and ensuring your system supp
 
 | Path or Variable | Purpose |
 | --- | --- |
-| `${XDG_CONFIG_HOME:-~/.config}/gemini-desktop/` | Tasks authorization, sandbox, MCP, and browser config, plus app settings and session data under `electron/` |
+| `${XDG_CONFIG_HOME:-~/.config}/gemini-desktop/` | Tasks authorization, sandbox, MCP, browser, and userscripts config (`userscripts.json` and `userscripts/`), plus app settings and session data under `electron/` |
 | `${XDG_DATA_HOME:-~/.local/share}/gemini-desktop/` | Connected folders and Tasks data |
 | `${XDG_STATE_HOME:-~/.local/state}/gemini-desktop/` | Application log `logs/gemini.log` and connector log `connector.log` |
 | `${XDG_CACHE_HOME:-~/.cache}/gemini-desktop/` | Cloud skills cache |
@@ -68,7 +69,7 @@ make test
 
 - `make build-arch`, `make build-deb`, `make build-rpm`, and `make build-appimage` build their respective formats; `make build` builds all formats, outputting artifacts to `dist/`.
 - Packaging extracts `app.asar` from Google's Windows CRX3 distribution package, verifies the download, applies Linux patches, and compiles the Rust native module and Go connector. See [`PKGBUILD`](gemini-desktop-bin/PKGBUILD) for Arch build dependencies and the [release workflow](.github/workflows/release.yml) for the CI build environment for other formats.
-- The core implementation lives in [`gemini-desktop-bin/`](gemini-desktop-bin/): `prepare.cjs` and `linux-patches.json` handle build-time patching, `linux.cjs` handles Electron main-process integration, `linux-auth.cjs` handles native browser OAuth sign-in and credential management, `native*.rs` provides native desktop bindings, and `connector/` implements local Tasks.
+- The core implementation lives in [`gemini-desktop-bin/`](gemini-desktop-bin/): `prepare.cjs` and `linux-patches.json` handle build-time patching, `linux.cjs` handles Electron main-process integration, `linux-auth.cjs` handles native browser OAuth sign-in and credential management, `linux-userscripts.cjs` and `linux-settings-userscripts.js` handle built-in/custom userscript injection, Developer Tools menu toggles, and local CDP debugging (with bundled scripts in [`userscripts/`](userscripts/)), `native*.rs` provides native desktop bindings, and `connector/` implements local Tasks.
 
 ## Change History & Upstream Regression Checklist
 
@@ -77,14 +78,14 @@ The notes below summarize the Linux porting work and feature changes since `7595
 <details>
 <summary>Expand upstream update verification workflow and regression check matrix</summary>
 
-> Commit range covered: `75953f2..dc4857b` (77 commits)
+> Commit range covered: `75953f2..f371e85` (90 commits)
 
 ### Upstream Update Verification Workflow
 
 1. **Build & Patch Anchor Verification**
    - Run `make check-upstream` to query Google Omaha for Windows (`prod` / `teamfood` / `dogfood` / `dev` on `x64` and `arm64`) and macOS (`prod` / `teamfood` / `dogfood` on `arm64`) versions and compare them against `pkgver` in `PKGBUILD` and local macOS snapshots. If a newer version is available, obtain its CRX3 separately.
-   - After replacing the upstream bundle, verify that the expected `src/main.js` SHA256 in [`gemini-desktop-bin/prepare.cjs`](gemini-desktop-bin/prepare.cjs) and the `expectedMatches` counts for every `ast-grep` rule in [`gemini-desktop-bin/linux-patches.json`](gemini-desktop-bin/linux-patches.json) (currently 84 rules) still match exactly, and audit any minified identifiers inside `fix` strings for drift.
-   - Run `make test` to verify JS syntax (`prepare.cjs`, `linux.cjs`, `linux-auth.cjs`), Go connector unit tests (`go test ./...`), and the Rust native module (`cargo check --locked`).
+   - After replacing the upstream bundle, verify that the expected `src/main.js` SHA256 in [`gemini-desktop-bin/prepare.cjs`](gemini-desktop-bin/prepare.cjs) and the `expectedMatches` counts for every `ast-grep` rule in [`gemini-desktop-bin/linux-patches.json`](gemini-desktop-bin/linux-patches.json) (currently 88 rules) still match exactly, and audit any minified identifiers inside `fix` strings for drift.
+   - Run `make test` to verify JS syntax (`prepare.cjs`, `linux.cjs`, `linux-auth.cjs`, `linux-userscripts.cjs`, `linux-settings-userscripts.js`), `linux-userscripts.test.cjs` unit tests, Go connector unit tests (`go test ./...`), and the Rust native module (`cargo check --locked`).
    - Run `DEV_PREPARE_ONLY=1 make dev` to complete CRX3 extraction, patch application, and N-API module compilation/load verification (confirming `gemini_native.node` `ping()` returns `gemini-native-linux`).
 2. **Protocol & Upstream Diff Inspection**
    - Compare against the new Windows / macOS artifacts to verify `ClientCapability` IDs (currently emitted: core `379/451/467/453/491/506/524`, toggleable `471/497/503/559/567/569/570`; `1.25.1` added enum value `618` `CAPABILITY_JANUS_NETWORK_ACCESS_ALWAYS_ALLOW`, not yet emitted upstream), `GeminiNotifyService` gRPC paths, and protobuf message fields.
@@ -103,7 +104,7 @@ The notes below summarize the Linux porting work and feature changes since `7595
   - Removed connector source symlinks, switched `PKGBUILD` source to the GitHub `gemini-desktop-linux` repository, trimmed tracked directories, and updated documentation.
   - Upstream `1.25.1` Windows bundles Electron `45.5.0`; since Arch `extra` currently ships `electron44` (`44.11.2-1`) as the latest stable version, both the Arch package and bundled Linux packages remain on `44.11.2` for now.
 - **Regression checks**:
-  - `prepare.cjs` strictly matches and applies all 84 `ast-grep` patches without match drift, missed replacements, or stale minified identifiers.
+  - `prepare.cjs` strictly matches and applies all 88 `ast-grep` patches without match drift, missed replacements, or stale minified identifiers.
   - `gemini_native.node` loads cleanly under both system `electron44` and bundled Electron, and running `1.25.1` assets produces no Electron 44/45 compatibility errors.
   - Upstream built-in auto-updates (check, install, timer, notifications, and staged updates via `linux-check-updates` and related rules) remain disabled without error dialogs.
 
@@ -193,20 +194,34 @@ The notes below summarize the Linux porting work and feature changes since `7595
 
 #### 7. Development Debugging, Multi-Distro Packaging & CI/CD Releases
 
-- **Commits**: `2f1b6a7`, `1239243`, `0d0f429`, `782cbaa`, `b3f959f`, `6c85a07`, `979d808`, `859a47c`, `fa6e7ef`, `afe83a5`, `fb0b83b`, `7db17b3`, `f2777ea`, `d0d6d5a`, `ddb9216`, `042f694`, `c5a3044`, `aa819cf`, `21fb820`, `c09e68d`, `88d35e4`, `a5f8444`, `f4f675d`, `672fa8c`, `e4bcea6`
+- **Commits**: `2f1b6a7`, `1239243`, `0d0f429`, `782cbaa`, `b3f959f`, `6c85a07`, `979d808`, `859a47c`, `fa6e7ef`, `afe83a5`, `fb0b83b`, `7db17b3`, `f2777ea`, `d0d6d5a`, `ddb9216`, `042f694`, `c5a3044`, `aa819cf`, `21fb820`, `c09e68d`, `88d35e4`, `a5f8444`, `f4f675d`, `672fa8c`, `e4bcea6`, `966b3d7`, `45b6873`, `e8b13b5`, `70f1c34`, `b4e5402`
 - **Key changes**:
-  - Added [`Makefile`](Makefile), [`scripts/build.sh`](scripts/build.sh), [`scripts/release.sh`](scripts/release.sh), and [`.github/workflows/release.yml`](.github/workflows/release.yml) to unify testing, local dev debugging, multi-distro packaging (`.pkg.tar.zst`, `.deb`, `.rpm`, `.AppImage`), and AUR / GitHub Release publishing (from `1.24.6-2` through `v1.24.6-11`, now bumped to `1.25.1-1`). `PKGBUILD`, `scripts/aur.sh`, and `scripts/build.sh` support pre-fetching Go modules into `GOMODCACHE` for offline packaging tests (`ddb9216`).
-  - Automated CI publishing for all three AUR packages (`gemini-desktop-linux`, `-bin`, `-git`) with unofficial notices in package descriptions (`fb0b83b`, `7db17b3`), and ignored `makepkg` build artifacts under `gemini-desktop-bin` in `.gitignore` (`f2777ea`).
-  - Updated `make dev` to invoke the real `/usr/lib/electron44/electron` binary directly, bypassing the Arch wrapper that strips debug flags (`1239243`).
+  - Added [`Makefile`](Makefile), [`scripts/build.sh`](scripts/build.sh), [`scripts/release.sh`](scripts/release.sh), and [`.github/workflows/release.yml`](.github/workflows/release.yml) to unify testing, local dev debugging, multi-distro packaging (`.pkg.tar.zst`, `.deb`, `.rpm`, `.AppImage`), and AUR / GitHub Release publishing (`1.25.1` released at `v1.25.1-2` and bumped to `v1.25.1-3`); `PKGBUILD`, `scripts/aur.sh`, and `scripts/build.sh` support pre-fetching Go modules into `GOMODCACHE` for offline packaging tests (`ddb9216`, `70f1c34`).
+  - Automated CI publishing for all three AUR packages (`gemini-desktop-linux`, `-bin`, `-git`) with unofficial notices in package descriptions (`fb0b83b`, `7db17b3`), ignored `makepkg` build artifacts under `gemini-desktop-bin` in `.gitignore` (`f2777ea`), warmed Go and Rust release caches on `main` (`45b6873`), and built handwritten test tags directly from checked-out sources (`e8b13b5`).
+  - Updated `make dev` to invoke the real `/usr/lib/electron44/electron` binary directly, bypassing the Arch wrapper that strips debug flags (`1239243`), and cached the patched `app` bundle across incremental dev launches (`70f1c34`); batched `ast-grep scan` execution in `prepare.cjs` and lowered `.deb` compression in `build.sh` to speed up builds (`b4e5402`).
   - Installed Arch `PKGBUILD` build dependencies and disabled debug split packages in the CI workflow (`0d0f429`), and enabled container `--init` reaping to prevent test hangs from orphaned/zombie grandchild processes (`782cbaa`).
   - Updated package metadata, the desktop entry, and both READMEs to describe the project as an unofficial Linux port of the official Google Gemini desktop app (`aa819cf`, `21fb820`, `c09e68d`).
   - Added [`scripts/check_upstream.py`](scripts/check_upstream.py) and `make check-upstream` to report Windows (`prod`/`teamfood`/`dogfood`/`dev` on `x64`/`arm64`) and macOS (`prod`/`teamfood`/`dogfood` on `arm64`) upstream version comparisons, with a nonzero exit status if any query fails (`88d35e4`, `a5f8444`, `f4f675d`, `672fa8c`).
 - **Regression checks**:
   - `make test` passes completely in both local and containerized environments.
-  - `make dev` launches with `--remote-debugging-port=9224` ready for CDP debugging connections.
+  - Incremental cached `make dev` launches cleanly with `--remote-debugging-port=9224` ready for CDP debugging connections, and batched `ast-grep` scanning matches per-file rule outputs.
   - Run `uv run python -m unittest discover -s scripts -p test_check_upstream.py` to verify output and exit status for newer, equal, and older upstream versions and failed queries.
   - Verify that `PKGBUILD`, `.SRCINFO`, and both English and Chinese desktop entry descriptions identify the app as an unofficial Linux port.
   - For an upstream upgrade, verify that `make bump PKGVER=... CRX_URL=...` updates `PKGBUILD` and `.SRCINFO` and creates a version tag. Then run `make build` to verify that all four package formats build.
+
+#### 8. Built-in & Custom Userscripts, Developer Tools Menus & Local CDP Debugging
+
+- **Commits**: `f87eb77`, `5676e02`, `e5d8101`, `9f9a63c`, `ca67a15`, `8f1e6a8`, `f371e85`
+- **Key changes**:
+  - **Script injection & decoupled controls**: Added [`gemini-desktop-bin/linux-userscripts.cjs`](gemini-desktop-bin/linux-userscripts.cjs) and [`gemini-desktop-bin/linux-settings-userscripts.js`](gemini-desktop-bin/linux-settings-userscripts.js) to inject enabled scripts strictly into `https://gemini.google.com/` (`main` and `minichat` surfaces); placed **Built-in scripts** at the top of **Settings → Scripts** with independent toggles (shipping [`userscripts/wide-chat.js`](userscripts/wide-chat.js), disabled by default, with `@name:<lang>`/`@description:<lang>` localization headers and runtime `geminiUserscript.locale`/`t()`), while scoping the master toggle and `fs.watch` (300ms debounce) auto-reload below it strictly to custom scripts in `~/.config/gemini-desktop/userscripts/*.js` (`f87eb77`, `9f9a63c`, `ca67a15`, `f371e85`).
+  - **Modal code viewer & file management**: Clicking `View` opens a full modal code viewer with line numbers, line/size metadata, `Copy code`, `Open` (custom scripts only), and `Esc`/backdrop dismiss; custom scripts support opening the scripts folder and two-step delete confirmation, while built-in scripts are read-only and syntax-checked/bundled during packaging (`9f9a63c`, `ca67a15`, `f371e85`).
+  - **Three-layer safety & recovery**: Added Safe Mode startup (`--safe-mode`, `--disable-userscripts`, or `GEMINI_DISABLE_USERSCRIPTS=1`) to pause all built-in and custom scripts for the session with a top Settings banner; added one-click **Disable all scripts** in the Settings header, guard banner, and system tray menu (shown when any script is enabled); and added `render-process-gone` crash protection (ignoring `clean-exit`) that pauses all session scripts and surfaces resume/disable-all actions if a page crashes after script injection (`f371e85`).
+  - **Developer Tools menus & random-port local CDP**: Added `Inspect Element` and `Open DevTools` actions across the tray menu, main/child page context menus, and Mini Chat context menu (`5676e02`, `e5d8101`), all gated live by the **Show developer tools menu** (`showDevToolsMenu` / `GEMINI_SHOW_DEVTOOLS`, default off) master toggle; added **Enable local CDP debugging (random port)** (`cdpEnabled` / `GEMINI_ENABLE_CDP`, configuring `--remote-debugging-port=0` and `--remote-debugging-address=127.0.0.1` via `linux-cdp-configure` and reading `DevToolsActivePort` for the copyable endpoint), with distinct enable/disable restart warnings and a CLI `--remote-debugging-port` override notice (`ca67a15`, `8f1e6a8`).
+- **Regression checks**:
+  - Scripts inject only into `https://gemini.google.com/` (never internal Settings/overlay views or third-party origins); toggling off custom userscripts leaves enabled built-in scripts active; `userscripts/wide-chat.js` starts disabled and widens the main chat layout when enabled.
+  - Editing custom scripts with auto-reload enabled invokes prior `onCleanup` callbacks before re-injection; opening the modal code viewer displays line numbers, copies source cleanly, and closes on `Esc` without closing Settings.
+  - Safe Mode flags/env (`--safe-mode`, `--disable-userscripts`, `GEMINI_DISABLE_USERSCRIPTS=1`) pause all built-in and custom scripts; non-`clean-exit` `render-process-gone` events pause execution until resumed or disabled; **Disable all scripts** disables both custom and built-in scripts across Settings and the tray.
+  - **Show developer tools menu** toggles tray and main/Mini Chat context-menu DevTools items immediately without breaking Mini Chat auto-hide on menu popup; local CDP displays accurate enable/disable restart notices and CLI override warnings; all 17 unit tests in [`gemini-desktop-bin/linux-userscripts.test.cjs`](gemini-desktop-bin/linux-userscripts.test.cjs) pass.
 
 </details>
 
@@ -215,7 +230,7 @@ The notes below summarize the Linux porting work and feature changes since `7595
 <details>
 <summary>Expand full commit log (chronological)</summary>
 
-> Commit range: `75953f2..dc4857b` (77 commits)
+> Commit range: `75953f2..f371e85` (90 commits)
 
 | Commit | Date | Area | Summary |
 | --- | --- | --- | --- |
@@ -296,6 +311,19 @@ The notes below summarize the Linux porting work and feature changes since `7595
 | `d34f88a` | 2026-12-03 | Auth | Exclude `flexible-api` meta-scope from `REQUIRED_UPSTREAM_SCOPES` to stop restart re-login loop |
 | `ce80a12` | 2026-12-03 | Docs | Update READMEs for file backup toggle and OAuth scope fix |
 | `dc4857b` | 2026-12-03 | Auth | Retry failed cookie exchange with backoff and re-sync timers on system resume |
+| `fc245d7` | 2026-12-03 | Docs | Update READMEs for auth resume and cookie retry hardening |
+| `966b3d7` | 2026-12-03 | Release | Bump release to `v1.25.1-2` (fix OAuth scope loop, Mini Chat auth sync, and wake/retry refresh) |
+| `f87eb77` | 2026-12-03 | Userscripts | Add opt-in custom userscripts injection and initial Settings controls |
+| `45b6873` | 2026-12-03 | CI | Warm Go and Rust release caches on `main` |
+| `e8b13b5` | 2026-12-03 | CI | Build handwritten test tags from the checked-out sources |
+| `5676e02` | 2026-12-03 | System Tray | Add Open DevTools item to Linux tray menu |
+| `e5d8101` | 2026-12-03 | Context Menu | Add Inspect Element and Open DevTools items |
+| `70f1c34` | 2026-12-03 | Dev / Build | Cache patched `make dev` app bundle and fix offline Go dep check |
+| `9f9a63c` | 2026-12-03 | Scripts Settings | Add dedicated Scripts tab, live status, code preview, and auto-reload |
+| `b4e5402` | 2026-12-03 | Build Perf | Batch `ast-grep` patches and lower `.deb` compression |
+| `ca67a15` | 2026-12-03 | Scripts / DevTools / CDP | Add bundled scripts (`wide-chat.js`), script i18n, DevTools menu toggle, Mini Chat context menu, and random-port local CDP |
+| `8f1e6a8` | 2026-12-03 | Scripts Settings / CDP | Clarify CDP restart and CLI override notices in Settings |
+| `f371e85` | 2026-12-03 | Scripts / Safety | Move built-in scripts to top independently, add modal code viewer, safe mode, crash guard, and emergency disable-all |
 
 </details>
 

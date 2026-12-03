@@ -31,6 +31,7 @@ yay -S gemini-desktop-linux-git   # 开发版（跟踪最新 main 分支）
 - 支持 Mini Chat、开机自启和 `--hide` 静默启动。可用 `gemini-desktop --open-settings` 直接打开设置，或用 `--toggle` / `--toggle-minichat` 切换主窗口与 Mini Chat。
 - Wayland 全局快捷键依赖桌面环境的 `xdg-desktop-portal` 后端提供 `GlobalShortcuts`。窗口上下文和文本输入依赖目标应用的 AT-SPI 支持。X11 可回退到剪贴板和 XTEST，回退输入会覆盖当前剪贴板内容。
 - 实验性 **Speak to Window** 可用 `GEMINI_ENABLE_SPEAK_TO_WINDOW=true gemini-desktop` 启用，默认快捷键为 `Alt+Shift+D`。
+- **设置 → 脚本** 提供内置脚本（如全宽聊天界面 [`userscripts/wide-chat.js`](userscripts/wide-chat.js)，默认关闭，独立于自定义脚本开关）与自定义用户脚本注入（`${XDG_CONFIG_HOME:-~/.config}/gemini-desktop/userscripts/*.js`，支持 `fs.watch` 热重载与带行号的大窗口源码预览）、系统托盘/主窗口/Mini Chat 右键“开发者工具”菜单总开关，以及仅监听 `127.0.0.1` 随机端口的本地 CDP 调试；如脚本导致页面异常或崩溃，可通过 `--safe-mode` / `--disable-userscripts` / `GEMINI_DISABLE_USERSCRIPTS=1` 安全模式、托盘/设置“禁用全部脚本”以及内置渲染进程崩溃保护快速恢复。
 
 ## 本地 Tasks
 
@@ -48,7 +49,7 @@ yay -S gemini-desktop-linux-git   # 开发版（跟踪最新 main 分支）
 
 | 位置或变量 | 用途 |
 | --- | --- |
-| `${XDG_CONFIG_HOME:-~/.config}/gemini-desktop/` | Tasks 授权、沙箱、MCP 和浏览器配置，以及 `electron/` 下的应用设置与会话数据 |
+| `${XDG_CONFIG_HOME:-~/.config}/gemini-desktop/` | Tasks 授权、沙箱、MCP、浏览器与用户脚本配置（含 `userscripts.json` 与 `userscripts/`），以及 `electron/` 下的应用设置与会话数据 |
 | `${XDG_DATA_HOME:-~/.local/share}/gemini-desktop/` | 已连接目录和任务数据 |
 | `${XDG_STATE_HOME:-~/.local/state}/gemini-desktop/` | 应用日志 `logs/gemini.log` 和连接器日志 `connector.log` |
 | `${XDG_CACHE_HOME:-~/.cache}/gemini-desktop/` | 云端技能缓存 |
@@ -68,7 +69,7 @@ make test
 
 - `make build-arch`、`make build-deb`、`make build-rpm`、`make build-appimage` 分别构建对应格式，`make build` 构建全部格式，产物位于 `dist/`。
 - 打包从 Google 的 Windows CRX3 分发包中提取 `app.asar`，校验下载并应用 Linux 补丁，再编译 Rust 原生模块和 Go 连接器。Arch 的构建依赖见 [`PKGBUILD`](gemini-desktop-bin/PKGBUILD)，其他格式的 CI 构建环境见 [发布工作流](.github/workflows/release.yml)。
-- 主要实现位于 [`gemini-desktop-bin/`](gemini-desktop-bin/)。`prepare.cjs` 和 `linux-patches.json` 负责构建时补丁，`linux.cjs` 负责 Electron 主进程集成，`linux-auth.cjs` 负责原生浏览器 OAuth 登录与凭据管理，`native*.rs` 负责原生桌面接口，`connector/` 负责本地任务。
+- 主要实现位于 [`gemini-desktop-bin/`](gemini-desktop-bin/)。`prepare.cjs` 和 `linux-patches.json` 负责构建时补丁，`linux.cjs` 负责 Electron 主进程集成，`linux-auth.cjs` 负责原生浏览器 OAuth 登录与凭据管理，`linux-userscripts.cjs` 与 `linux-settings-userscripts.js` 负责内置/自定义脚本注入、开发者工具菜单与本地 CDP 调试控制（内置脚本位于 [`userscripts/`](userscripts/)），`native*.rs` 负责原生桌面接口，`connector/` 负责本地任务。
 
 ## 改动记录与上游回归验证参考
 
@@ -77,14 +78,14 @@ make test
 <details>
 <summary>展开上游版本跟进验证流程与功能改动检查矩阵</summary>
 
-> 覆盖提交范围：`75953f2..dc4857b`（共 77 个提交）
+> 覆盖提交范围：`75953f2..f371e85`（共 90 个提交）
 
 ### 上游版本跟进验证流程
 
 1. **构建与补丁锚点校验**
    - 用 `make check-upstream` 查询 Google Omaha 提供的 Windows（`prod` / `teamfood` / `dogfood` / `dev`，各查 `x64` 和 `arm64`）与 macOS（`prod` / `teamfood` / `dogfood`，`arm64`）渠道版本，并分别与 `PKGBUILD` 的 `pkgver` 及本地 macOS 快照比较。该命令仅查询版本，发现更新后另行获取对应的 CRX3。
-   - 替换上游包后，先核对 [`gemini-desktop-bin/prepare.cjs`](gemini-desktop-bin/prepare.cjs) 中 `src/main.js` 的 SHA256 预期值与 [`gemini-desktop-bin/linux-patches.json`](gemini-desktop-bin/linux-patches.json) 全部 `ast-grep` 规则（当前 84 条）的 `expectedMatches` 数量是否仍精确匹配，并排查每条 `fix` 中的压缩标识符是否漂移。
-   - 运行 `make test` 验证 JS 语法（`prepare.cjs`、`linux.cjs`、`linux-auth.cjs`）、Go 连接器单测（`go test ./...`）及 Rust 原生模块（`cargo check --locked`）。
+   - 替换上游包后，先核对 [`gemini-desktop-bin/prepare.cjs`](gemini-desktop-bin/prepare.cjs) 中 `src/main.js` 的 SHA256 预期值与 [`gemini-desktop-bin/linux-patches.json`](gemini-desktop-bin/linux-patches.json) 全部 `ast-grep` 规则（当前 88 条）的 `expectedMatches` 数量是否仍精确匹配，并排查每条 `fix` 中的压缩标识符是否漂移。
+   - 运行 `make test` 验证 JS 语法（`prepare.cjs`、`linux.cjs`、`linux-auth.cjs`、`linux-userscripts.cjs`、`linux-settings-userscripts.js`）、`linux-userscripts.test.cjs` 单测、Go 连接器单测（`go test ./...`）及 Rust 原生模块（`cargo check --locked`）。
    - 运行 `DEV_PREPARE_ONLY=1 make dev` 完成 CRX3 解包、补丁应用与 N-API 模块编译加载校验（确认 `gemini_native.node` 的 `ping()` 返回 `gemini-native-linux`）。
 2. **协议与上游变更比对**
    - 对照新版 Windows / macOS 产物核对 `ClientCapability` ID（当前实际注册：核心 `379/451/467/453/491/506/524`，开关能力 `471/497/503/559/567/569/570`；`1.25.1` proto 枚举新增 `618` `CAPABILITY_JANUS_NETWORK_ACCESS_ALWAYS_ALLOW`，上游连接器尚未上报）、`GeminiNotifyService` gRPC 路径与 protobuf 消息字段。
@@ -103,7 +104,7 @@ make test
   - 移除连接器源码符号链接，将 `PKGBUILD` 切换至 GitHub 源码源 `gemini-desktop-linux`，精简仓库跟踪目录并更新文档说明。
   - 上游 `1.25.1` Windows 产物内置 Electron `45.5.0`；鉴于 Arch `extra` 仓库当前最新稳定版仍为 `electron44`（`44.11.2-1`），Arch 包与内置 Electron 发行包暂继续使用 `44.11.2`。
 - **回归验证项**：
-  - `prepare.cjs` 能严格匹配并应用全部 84 条 `ast-grep` 补丁，无匹配漂移、漏改或残留旧版压缩标识符。
+  - `prepare.cjs` 能严格匹配并应用全部 88 条 `ast-grep` 补丁，无匹配漂移、漏改或残留旧版压缩标识符。
   - `gemini_native.node` 在系统 `electron44` 与内置 Electron 环境下均能正常加载，且运行 `1.25.1` 资源无 Electron 44/45 兼容报错。
   - 上游内置自动更新（检查、安装、定时器、通知及 staged update：`linux-check-updates` 等规则）保持禁用且不会弹窗报错。
 
@@ -193,20 +194,34 @@ make test
 
 #### 7. 开发调试、多发行版打包与 CI/CD 发布
 
-- **涉及提交**：`2f1b6a7`、`1239243`、`0d0f429`、`782cbaa`、`b3f959f`、`6c85a07`、`979d808`、`859a47c`、`fa6e7ef`、`afe83a5`、`fb0b83b`、`7db17b3`、`f2777ea`、`d0d6d5a`、`ddb9216`、`042f694`、`c5a3044`、`aa819cf`、`21fb820`、`c09e68d`、`88d35e4`、`a5f8444`、`f4f675d`、`672fa8c`、`e4bcea6`
+- **涉及提交**：`2f1b6a7`、`1239243`、`0d0f429`、`782cbaa`、`b3f959f`、`6c85a07`、`979d808`、`859a47c`、`fa6e7ef`、`afe83a5`、`fb0b83b`、`7db17b3`、`f2777ea`、`d0d6d5a`、`ddb9216`、`042f694`、`c5a3044`、`aa819cf`、`21fb820`、`c09e68d`、`88d35e4`、`a5f8444`、`f4f675d`、`672fa8c`、`e4bcea6`、`966b3d7`、`45b6873`、`e8b13b5`、`70f1c34`、`b4e5402`
 - **主要改动**：
-  - 新增 [`Makefile`](Makefile)、[`scripts/build.sh`](scripts/build.sh)、[`scripts/release.sh`](scripts/release.sh) 与 [`.github/workflows/release.yml`](.github/workflows/release.yml)，统一管理测试、开发调试、多发行版打包（`.pkg.tar.zst`、`.deb`、`.rpm`、`.AppImage`）以及 AUR / GitHub Release 发布流程（版本从 `1.24.6-2` 迭代至 `v1.24.6-11`，现已升级基线至 `1.25.1-1`）；`PKGBUILD`、`scripts/aur.sh` 与 `scripts/build.sh` 支持预下载 Go 模块至 `GOMODCACHE` 以保持离线打包测试兼容（`ddb9216`）。
-  - CI 自动同步发布 `gemini-desktop-linux`、`-bin`、`-git` 三个 AUR 包并在包描述中标明非官方版本（`fb0b83b`、`7db17b3`）；在 `.gitignore` 中忽略 `gemini-desktop-bin` 下的 `makepkg` 构建产物（`f2777ea`）。
-  - `make dev` 优先调用真实 `/usr/lib/electron44/electron` 二进制绕过 Arch wrapper 对调试开关的屏蔽（`1239243`）。
+  - 新增 [`Makefile`](Makefile)、[`scripts/build.sh`](scripts/build.sh)、[`scripts/release.sh`](scripts/release.sh) 与 [`.github/workflows/release.yml`](.github/workflows/release.yml)，统一管理测试、开发调试、多发行版打包（`.pkg.tar.zst`、`.deb`、`.rpm`、`.AppImage`）以及 AUR / GitHub Release 发布流程（`1.25.1` 已发布至 `v1.25.1-2` 并推进至 `v1.25.1-3`）；`PKGBUILD`、`scripts/aur.sh` 与 `scripts/build.sh` 支持预下载 Go 模块至 `GOMODCACHE` 以保持离线打包测试兼容（`ddb9216`、`70f1c34`）。
+  - CI 自动同步发布 `gemini-desktop-linux`、`-bin`、`-git` 三个 AUR 包并在包描述中标明非官方版本（`fb0b83b`、`7db17b3`）；在 `.gitignore` 中忽略 `gemini-desktop-bin` 下的 `makepkg` 构建产物（`f2777ea`）；发布工作流在 `main` 预热 Go 与 Rust 构建缓存（`45b6873`）并直接从当前检出源码构建手写测试标签（`e8b13b5`）。
+  - `make dev` 优先调用真实 `/usr/lib/electron44/electron` 二进制绕过 Arch wrapper 对调试开关的屏蔽（`1239243`），缓存已补丁的 `app` 目录以加速增量开发启动（`70f1c34`）；`prepare.cjs` 批量应用 `ast-grep` 规则（按文件分组运行 `ast-grep scan`）且 `build.sh` 调低 `.deb` 压缩等级以缩短构建耗时（`b4e5402`）。
   - CI 工作流安装 Arch `PKGBUILD` 构建依赖并禁用 debug split package（`0d0f429`），启用容器 `--init` reaper 修复孤儿/僵尸孙进程导致的测试挂起（`782cbaa`）。
   - 在包描述、桌面入口和中英文 README 中明确说明项目是 Google 官方 Gemini 桌面应用的非官方 Linux 移植版（`aa819cf`、`21fb820`、`c09e68d`）。
   - 新增 [`scripts/check_upstream.py`](scripts/check_upstream.py) 与 `make check-upstream`，逐项报告 Windows（`prod`/`teamfood`/`dogfood`/`dev`，`x64`/`arm64`）与 macOS（`prod`/`teamfood`/`dogfood`，`arm64`）渠道及架构的版本比较结果，任一路查询失败时以非零状态退出（`88d35e4`、`a5f8444`、`f4f675d`、`672fa8c`）。
 - **回归验证项**：
   - `make test` 在本机与容器环境中全量通过。
-  - `make dev` 可正常开启 `--remote-debugging-port=9224` 供 CDP 调试连接。
+  - `make dev` 增量缓存命中时正常启动且保持 `--remote-debugging-port=9224` 供 CDP 调试连接；`prepare.cjs` 批量扫描与单文件规则匹配结果完全一致。
   - 运行 `uv run python -m unittest discover -s scripts -p test_check_upstream.py`，验证上游版本较新、相同、较旧及查询失败的输出和退出状态。
   - 核对 `PKGBUILD`、`.SRCINFO` 与桌面入口的说明，确认英文及中文桌面入口均标明为非官方 Linux 移植版。
   - 上游版本升级时，通过 `make bump PKGVER=... CRX_URL=...` 更新 `PKGBUILD`、`.SRCINFO` 并创建版本标签，再运行 `make build` 验证四种格式的安装包均可构建。
+
+#### 8. 内置与自定义用户脚本、开发者工具菜单与本地 CDP 调试
+
+- **涉及提交**：`f87eb77`、`5676e02`、`e5d8101`、`9f9a63c`、`ca67a15`、`8f1e6a8`、`f371e85`
+- **主要改动**：
+  - **脚本注入与独立控制**：新增 [`gemini-desktop-bin/linux-userscripts.cjs`](gemini-desktop-bin/linux-userscripts.cjs) 与 [`gemini-desktop-bin/linux-settings-userscripts.js`](gemini-desktop-bin/linux-settings-userscripts.js)，仅向 `https://gemini.google.com/`（区分 `main` 与 `minichat` 视图）注入启用的脚本；在 **设置 → 脚本** 将**内置脚本**置顶并独立控制（随包附带 [`userscripts/wide-chat.js`](userscripts/wide-chat.js)，默认关闭，支持 `@name:<lang>`/`@description:<lang>` 头部与运行时 `geminiUserscript.locale`/`t()` 国际化），下方“启用自定义用户脚本”总开关及 `fs.watch`（300ms 防抖）热重载仅作用于自定义目录 `~/.config/gemini-desktop/userscripts/*.js`（`f87eb77`、`9f9a63c`、`ca67a15`、`f371e85`）。
+  - **大图层弹窗代码查看器与文件操作**：点击“查看”弹出带行号、行数/大小统计、“复制代码”、“外部打开”（仅自定义脚本）与 `Esc`/遮罩关闭的弹窗预览；支持打开脚本目录与二次确认删除自定义脚本（内置脚本受保护不可改删，打包脚本校验 `userscripts/*.js` 语法并安装至包内）（`9f9a63c`、`ca67a15`、`f371e85`）。
+  - **三层安全恢复机制**：支持启动安全模式（`--safe-mode`、`--disable-userscripts` 或环境变量 `GEMINI_DISABLE_USERSCRIPTS=1`，暂停全部内置与自定义脚本并在设置页提示）；在设置页右上角、警示横幅及系统托盘菜单（存在已启用脚本时显示）提供一键**禁用全部脚本**；监听 `render-process-gone`（排除 `clean-exit`），若页面已注入脚本则自动暂停本次会话所有脚本并提供恢复/禁用入口（`f371e85`）。
+  - **开发者工具菜单与随机端口本地 CDP**：新增托盘、主界面/子窗口及 Mini Chat 右键菜单中的“检查元素”与“打开开发者工具”入口（`5676e02`、`e5d8101`），并由 **显示开发者工具菜单**（`showDevToolsMenu` / `GEMINI_SHOW_DEVTOOLS`，默认关闭）总开关实时控制全部菜单显隐；新增 **启用本地 CDP 调试（随机端口）**（`cdpEnabled` / `GEMINI_ENABLE_CDP`，通过 `linux-cdp-configure` 绑定 `--remote-debugging-port=0` 与 `--remote-debugging-address=127.0.0.1`，读取 `DevToolsActivePort` 显示可复制的监听地址），并在 UI 中区分开启/关闭重启提示与命令行 `--remote-debugging-port` 覆盖提示（`ca67a15`、`8f1e6a8`）。
+- **回归验证项**：
+  - 仅在 `https://gemini.google.com/` 页面生效（不注入内部设置页/叠加层或第三方站点）；自定义总开关关闭时不影响已启用的内置脚本；`userscripts/wide-chat.js` 默认关闭，开启后主聊天框全宽生效。
+  - 修改自定义脚本后若开启热重载能自动清理旧副作用（`onCleanup` / 返回清理函数）并重新执行；点击“查看”可正常弹窗阅读/复制源码并按 `Esc` 关闭。
+  - 传入 `--safe-mode` / `--disable-userscripts` / `GEMINI_DISABLE_USERSCRIPTS=1` 时跳过全部脚本执行；触发非 `clean-exit` 渲染进程崩溃或点击托盘/设置“禁用全部脚本”时正确暂停或关闭全部脚本。
+  - **显示开发者工具菜单**关闭时托盘与主窗口/Mini Chat 右键不显示开发者工具项，开启后实时出现且 Mini Chat 弹出右键菜单时不误触发失焦隐藏；开启或关闭本地 CDP 均提示需重启生效，且当命令行已指定 `--remote-debugging-port`（如 `make dev`）时正确显示覆盖提示；[`gemini-desktop-bin/linux-userscripts.test.cjs`](gemini-desktop-bin/linux-userscripts.test.cjs) 全部 17 项单测通过。
 
 </details>
 
@@ -215,7 +230,7 @@ make test
 <details>
 <summary>展开全部提交记录（按时间正序）</summary>
 
-> 提交范围：`75953f2..dc4857b`（共 77 个提交）
+> 提交范围：`75953f2..f371e85`（共 90 个提交）
 
 | 提交 | 日期 | 归属模块 | 改动摘要 |
 | --- | --- | --- | --- |
@@ -296,6 +311,19 @@ make test
 | `d34f88a` | 2026-12-03 | 鉴权 | 从 `REQUIRED_UPSTREAM_SCOPES` 移除不会在令牌响应中回写的 `flexible-api` 元 scope，修复重启反复要求重登 |
 | `ce80a12` | 2026-12-03 | 文档 | 更新中英文 README 记录文件备份开关与 OAuth scope 修复 |
 | `dc4857b` | 2026-12-03 | 鉴权 | 新增 Cookie 交换失败指数退避重试与系统休眠唤醒后按挂钟时间重同步刷新定时器 |
+| `fc245d7` | 2026-12-03 | 文档 | 更新中英文 README 记录唤醒重同步与 Cookie 退避重试 |
+| `966b3d7` | 2026-12-03 | 版本发布 | 发布版本更新至 `v1.25.1-2`（修复 OAuth 作用域循环、Mini Chat 鉴权同步与唤醒/重试刷新） |
+| `f87eb77` | 2026-12-03 | 用户脚本 | 新增默认关闭的自定义用户脚本注入与设置页基础控制 |
+| `45b6873` | 2026-12-03 | CI | 在 `main` 分支预热 Go 与 Rust 发布缓存 |
+| `e8b13b5` | 2026-12-03 | CI | 直接从检出源码构建手写测试标签 |
+| `5676e02` | 2026-12-03 | 系统托盘 | 在 Linux 托盘菜单新增“打开开发者工具” |
+| `e5d8101` | 2026-12-03 | 右键菜单 | 在页面右键菜单新增“检查元素”与“打开开发者工具” |
+| `70f1c34` | 2026-12-03 | 开发脚本 | 缓存 `make dev` 已补丁的 app 包并修复离线 Go 依赖检查 |
+| `9f9a63c` | 2026-12-03 | 脚本设置 | 新增独立“脚本”设置标签页、运行状态展示、代码预览与文件改动自动热重载 |
+| `b4e5402` | 2026-12-03 | 构建性能 | 批量执行 `ast-grep` 补丁并降低 `.deb` 压缩耗时 |
+| `ca67a15` | 2026-12-03 | 脚本 / 调试 / CDP | 新增内置脚本（`wide-chat.js`）、脚本国际化、开发者工具菜单总开关、Mini Chat 右键菜单与随机端口本地 CDP |
+| `8f1e6a8` | 2026-12-03 | 脚本设置 / CDP | 明确 CDP 开启/关闭重启提示与启动参数覆盖提示 |
+| `f371e85` | 2026-12-03 | 脚本 / 安全 | 内置脚本置顶并解耦自定义开关、新增弹窗源码查看器、安全模式、渲染崩溃保护与一键禁用全部脚本 |
 
 </details>
 
