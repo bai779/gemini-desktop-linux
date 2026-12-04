@@ -27,11 +27,11 @@ After installation, launch **Gemini** from your application menu or run `gemini-
 
 ## Desktop Features
 
-- The tray menu supports showing/hiding the window, opening settings, switching accounts, and quitting. The default toggle shortcut is `Alt+G` and can be customized in Settings.
+- The tray menu supports showing/hiding the window, reloading Gemini, opening settings, switching accounts, and quitting. The default toggle shortcut is `Alt+G`, and shortcuts and desktop preferences are managed in a full-window Settings view.
 - Supports Mini Chat, launch on startup, and silent startup with `--hide`. You can open Settings directly with `gemini-desktop --open-settings`, or toggle the main window and Mini Chat with `--toggle` / `--toggle-minichat`.
 - Global shortcuts on Wayland rely on your desktop environment's `xdg-desktop-portal` backend providing `GlobalShortcuts`. Window context and text insertion rely on AT-SPI support in the target application. X11 can fall back to the clipboard and XTEST; fallback text insertion overwrites the current clipboard contents.
 - Experimental **Speak to Window** can be enabled with `GEMINI_ENABLE_SPEAK_TO_WINDOW=true gemini-desktop` (default shortcut: `Alt+Shift+D`).
-- **Settings → Scripts** manages built-in scripts (such as full-width chat layout [`userscripts/wide-chat.js`](userscripts/wide-chat.js), disabled by default and independent from the custom scripts toggle) and opt-in custom userscripts (`${XDG_CONFIG_HOME:-~/.config}/gemini-desktop/userscripts/*.js`, with `fs.watch` hot reload and a modal source viewer with line numbers), a master toggle for Developer Tools entries in tray and main/Mini Chat context menus, and random-port local CDP debugging bound to `127.0.0.1`; for recovery from faulty scripts, it supports Safe Mode (`--safe-mode` / `--disable-userscripts` / `GEMINI_DISABLE_USERSCRIPTS=1`), one-click "Disable all scripts" in Settings and the tray menu, and automatic renderer crash protection.
+- **Settings → Scripts** manages built-in scripts (full-width chat layout [`userscripts/wide-chat.js`](userscripts/wide-chat.js), conversation export [`userscripts/export-chat.js`](userscripts/export-chat.js), and auto-allow actions [`userscripts/auto-allow-actions.js`](userscripts/auto-allow-actions.js), all disabled by default and independent from the custom scripts toggle) and opt-in custom userscripts (`${XDG_CONFIG_HOME:-~/.config}/gemini-desktop/userscripts/*.js`, with `fs.watch` hot reload and a modal source viewer with line numbers and word wrap), a master toggle for Developer Tools entries in tray and main/Mini Chat context menus, and random-port local CDP debugging bound to `127.0.0.1`; for recovery from faulty scripts, it supports Safe Mode (`--safe-mode` / `--disable-userscripts` / `GEMINI_DISABLE_USERSCRIPTS=1`), one-click "Disable all scripts" in Settings and the tray menu, and automatic renderer crash protection.
 
 ## Local Tasks
 
@@ -78,7 +78,7 @@ The notes below summarize the Linux porting work and feature changes since `7595
 <details>
 <summary>Expand upstream update verification workflow and regression check matrix</summary>
 
-> Commit range covered: `75953f2..f371e85` (90 commits)
+> Commit range covered: `75953f2..2d1678b` (103 commits)
 
 ### Upstream Update Verification Workflow
 
@@ -110,7 +110,7 @@ The notes below summarize the Linux porting work and feature changes since `7595
 
 #### 2. Window Frame, Top Bar Layout, Shortcuts, Window Persistence & Localization
 
-- **Commits**: `a654d12`, `718ce7d`, `20eace9`, `66e7419`, `8bf691e`, `97cd068`, `32124b2`, `561e9f3`, `0718db6`, `e4bcea6`, `c4c126e`, `039f6ee`, `9245581`
+- **Commits**: `a654d12`, `718ce7d`, `20eace9`, `66e7419`, `8bf691e`, `97cd068`, `32124b2`, `561e9f3`, `0718db6`, `e4bcea6`, `c4c126e`, `039f6ee`, `9245581`, `b4ebc50`, `2d1678b`
 - **Key changes**:
   - Enabled native Linux window frames (`linux-native-window-frame`), disabled Windows titlebar overlay updates (`linux-disable-titlebar-overlay-update`), and raised the `BaseWindow` max listeners limit (`linux-basewindow-max-listeners`).
   - Fixed coordinate overlap between the top bar and the main view / back bar / sign-in page, trimming top bar height and layout under native frames (`linux-topbar-*`, `linux-mainview-bounds-layout`, `linux-backbar-bounds-layout`, `linux-signin-bounds-layout`, `97cd068`); subsequently removed the custom top bar, enabled auto-hiding the native menu bar, and injected a `Desktop settings` item into the Preferences menu (`32124b2`).
@@ -118,11 +118,12 @@ The notes below summarize the Linux porting work and feature changes since `7595
   - Persisted and restored main window and Mini Chat bounds across move, resize, hide-to-tray, show, and multi-monitor work-area clamping (`8bf691e`).
   - Added `en`/`zh_CN`/`zh_TW`/`ja`/`ko` localized strings for Linux custom Tasks, command sandbox, full filesystem access, CDP browser tools, script execution, and Antigravity MCP settings, patched into `src/_locales/*/messages.json` (`20eace9`, `66e7419`); `9245581` added localization and Settings toggle UI for **Back up files before editing** (`fileBackups`, off by default).
   - Upstream `1.25.1` adaptation (`e4bcea6`): emitted `PIPE_CONNECTED` from `linux.cjs` `start()`; updated `linux-settings-tasks-ui` to coexist with `#backup-alert-setting-item` / `FAILED_DRIVE_ROOT` errors and sync the frontend cache on sandbox policy toggles; upstream Speak to Window migrated to `S3_GRPC` (bundling `@grpc/grpc-js`) and removed `context_collector` (`native.rs` retains `getForegroundAppInfo` for X11 full-screen shortcut suppression); upstream added 13 backup and folder-prompt keys to `src/_locales/*/messages.json` (currently English fallback in upstream `zh_CN`/`zh_TW`).
+  - Expanded desktop Settings into a full-window page layout (`linux-narrow-settings-layout`, retaining a 960px comfortable content max-width and horizontally scrollable navigation on narrow widths, `b4ebc50`); added a **Reload Gemini** action to the system tray menu (`reloadMainWindow`, preferring cache-bypassing reload on the main web contents and falling back to `RELOAD` on offline or unready views, `2d1678b`).
 - **Regression checks**:
   - Main window and Mini Chat accurately restore size and position within current display work areas after move/resize, hide-to-tray + restore, and full restart; reopening Mini Chat repeatedly does not freeze.
   - No leftover Windows pseudo window-control buttons in the top bar; top web controls, back bar, and sign-in view are unobstructed.
   - Global shortcuts, screen/window sharing, and `gemini-desktop --toggle` / `--toggle-minichat` work properly across Wayland desktops (KDE / GNOME / tiling WMs).
-  - Settings page layout does not clip or overlap in narrow windows (`linux-narrow-settings-layout`), and Tasks settings toggles (including the backup-failure alert toggle) render and stay in sync; switching between `en`, `zh_CN`, `zh_TW`, `ja`, and `ko` shows no missing keys or unintended English fallbacks for Linux custom settings.
+  - Full-window Settings layout does not clip or overlap in wide or narrow windows (`linux-narrow-settings-layout`), Tasks settings toggles (including the backup-failure alert toggle) render and stay in sync, switching between `en`, `zh_CN`, `zh_TW`, `ja`, and `ko` shows no missing keys or unintended English fallbacks for Linux custom settings, and tray **Reload Gemini** refreshes the main conversation page cleanly.
 
 #### 3. XDG Directory Compliance & Unified Electron `userData`
 
@@ -194,9 +195,9 @@ The notes below summarize the Linux porting work and feature changes since `7595
 
 #### 7. Development Debugging, Multi-Distro Packaging & CI/CD Releases
 
-- **Commits**: `2f1b6a7`, `1239243`, `0d0f429`, `782cbaa`, `b3f959f`, `6c85a07`, `979d808`, `859a47c`, `fa6e7ef`, `afe83a5`, `fb0b83b`, `7db17b3`, `f2777ea`, `d0d6d5a`, `ddb9216`, `042f694`, `c5a3044`, `aa819cf`, `21fb820`, `c09e68d`, `88d35e4`, `a5f8444`, `f4f675d`, `672fa8c`, `e4bcea6`, `966b3d7`, `45b6873`, `e8b13b5`, `70f1c34`, `b4e5402`
+- **Commits**: `2f1b6a7`, `1239243`, `0d0f429`, `782cbaa`, `b3f959f`, `6c85a07`, `979d808`, `859a47c`, `fa6e7ef`, `afe83a5`, `fb0b83b`, `7db17b3`, `f2777ea`, `d0d6d5a`, `ddb9216`, `042f694`, `c5a3044`, `aa819cf`, `21fb820`, `c09e68d`, `88d35e4`, `a5f8444`, `f4f675d`, `672fa8c`, `e4bcea6`, `966b3d7`, `45b6873`, `e8b13b5`, `70f1c34`, `b4e5402`, `f393f09`, `e49b4b5`
 - **Key changes**:
-  - Added [`Makefile`](Makefile), [`scripts/build.sh`](scripts/build.sh), [`scripts/release.sh`](scripts/release.sh), and [`.github/workflows/release.yml`](.github/workflows/release.yml) to unify testing, local dev debugging, multi-distro packaging (`.pkg.tar.zst`, `.deb`, `.rpm`, `.AppImage`), and AUR / GitHub Release publishing (`1.25.1` released at `v1.25.1-2` and bumped to `v1.25.1-3`); `PKGBUILD`, `scripts/aur.sh`, and `scripts/build.sh` support pre-fetching Go modules into `GOMODCACHE` for offline packaging tests (`ddb9216`, `70f1c34`).
+  - Added [`Makefile`](Makefile), [`scripts/build.sh`](scripts/build.sh), [`scripts/release.sh`](scripts/release.sh), and [`.github/workflows/release.yml`](.github/workflows/release.yml) to unify testing, local dev debugging, multi-distro packaging (`.pkg.tar.zst`, `.deb`, `.rpm`, `.AppImage`), and AUR / GitHub Release publishing (`1.25.1` released at `v1.25.1-4` and bumped to `v1.25.1-5`); `PKGBUILD`, `scripts/aur.sh`, and `scripts/build.sh` support pre-fetching Go modules into `GOMODCACHE` for offline packaging tests (`ddb9216`, `70f1c34`).
   - Automated CI publishing for all three AUR packages (`gemini-desktop-linux`, `-bin`, `-git`) with unofficial notices in package descriptions (`fb0b83b`, `7db17b3`), ignored `makepkg` build artifacts under `gemini-desktop-bin` in `.gitignore` (`f2777ea`), warmed Go and Rust release caches on `main` (`45b6873`), and built handwritten test tags directly from checked-out sources (`e8b13b5`).
   - Updated `make dev` to invoke the real `/usr/lib/electron44/electron` binary directly, bypassing the Arch wrapper that strips debug flags (`1239243`), and cached the patched `app` bundle across incremental dev launches (`70f1c34`); batched `ast-grep scan` execution in `prepare.cjs` and lowered `.deb` compression in `build.sh` to speed up builds (`b4e5402`).
   - Installed Arch `PKGBUILD` build dependencies and disabled debug split packages in the CI workflow (`0d0f429`), and enabled container `--init` reaping to prevent test hangs from orphaned/zombie grandchild processes (`782cbaa`).
@@ -211,17 +212,18 @@ The notes below summarize the Linux porting work and feature changes since `7595
 
 #### 8. Built-in & Custom Userscripts, Developer Tools Menus & Local CDP Debugging
 
-- **Commits**: `f87eb77`, `5676e02`, `e5d8101`, `9f9a63c`, `ca67a15`, `8f1e6a8`, `f371e85`
+- **Commits**: `f87eb77`, `5676e02`, `e5d8101`, `9f9a63c`, `ca67a15`, `8f1e6a8`, `f371e85`, `a93b7cd`, `cbd7cc0`, `998e6d9`, `2263afb`, `afa3bdc`, `e2f5bc5`, `0763c4c`, `64af075`, `b4ebc50`
 - **Key changes**:
-  - **Script injection & decoupled controls**: Added [`gemini-desktop-bin/linux-userscripts.cjs`](gemini-desktop-bin/linux-userscripts.cjs) and [`gemini-desktop-bin/linux-settings-userscripts.js`](gemini-desktop-bin/linux-settings-userscripts.js) to inject enabled scripts strictly into `https://gemini.google.com/` (`main` and `minichat` surfaces); placed **Built-in scripts** at the top of **Settings → Scripts** with independent toggles (shipping [`userscripts/wide-chat.js`](userscripts/wide-chat.js), disabled by default, with `@name:<lang>`/`@description:<lang>` localization headers and runtime `geminiUserscript.locale`/`t()`), while scoping the master toggle and `fs.watch` (300ms debounce) auto-reload below it strictly to custom scripts in `~/.config/gemini-desktop/userscripts/*.js` (`f87eb77`, `9f9a63c`, `ca67a15`, `f371e85`).
-  - **Modal code viewer & file management**: Clicking `View` opens a full modal code viewer with line numbers, line/size metadata, `Copy code`, `Open` (custom scripts only), and `Esc`/backdrop dismiss; custom scripts support opening the scripts folder and two-step delete confirmation, while built-in scripts are read-only and syntax-checked/bundled during packaging (`9f9a63c`, `ca67a15`, `f371e85`).
+  - **Script injection & decoupled controls**: Added [`gemini-desktop-bin/linux-userscripts.cjs`](gemini-desktop-bin/linux-userscripts.cjs) and [`gemini-desktop-bin/linux-settings-userscripts.js`](gemini-desktop-bin/linux-settings-userscripts.js) to inject enabled scripts strictly into `https://gemini.google.com/` (`main` and `minichat` surfaces); placed **Built-in scripts** at the top of **Settings → Scripts** with independent toggles (shipping [`userscripts/wide-chat.js`](userscripts/wide-chat.js), [`userscripts/export-chat.js`](userscripts/export-chat.js), and [`userscripts/auto-allow-actions.js`](userscripts/auto-allow-actions.js), all disabled by default, with `@name:<lang>`/`@description:<lang>` localization headers and runtime `geminiUserscript.locale`/`t()`), while scoping the master toggle and `fs.watch` (300ms debounce) auto-reload below it strictly to custom scripts in `~/.config/gemini-desktop/userscripts/*.js` (`f87eb77`, `9f9a63c`, `ca67a15`, `f371e85`).
+  - **Additional built-in scripts**: Added [`userscripts/export-chat.js`](userscripts/export-chat.js) (mounted in the conversation menu with a redesigned export modal supporting Markdown/JSON/plain-text export, `spark-thinking-steps` extraction, and JSON `includeMeta` handling; `a93b7cd`, `998e6d9`, `e2f5bc5`) and [`userscripts/auto-allow-actions.js`](userscripts/auto-allow-actions.js) (policy-based action auto-approval with an inline main-window toggle next to the share-screen button, Gemini `body-m` typography, and Lumi-style popover styling; `cbd7cc0`, `2263afb`, `afa3bdc`, `0763c4c`).
+  - **Modal code viewer, list presentation & file management**: Clicking `View` opens a full modal code viewer with line numbers, line/size metadata, a Word Wrap toggle, `Copy code`, `Open` (custom scripts only), and `Esc`/backdrop dismiss; clarified script button placement and enabled wrapped list descriptions alongside larger list and viewer bounds matching the full-window Settings view; custom scripts support opening the scripts folder and two-step delete confirmation, while built-in scripts are read-only and syntax-checked/bundled during packaging (`9f9a63c`, `ca67a15`, `f371e85`, `64af075`, `b4ebc50`).
   - **Three-layer safety & recovery**: Added Safe Mode startup (`--safe-mode`, `--disable-userscripts`, or `GEMINI_DISABLE_USERSCRIPTS=1`) to pause all built-in and custom scripts for the session with a top Settings banner; added one-click **Disable all scripts** in the Settings header, guard banner, and system tray menu (shown when any script is enabled); and added `render-process-gone` crash protection (ignoring `clean-exit`) that pauses all session scripts and surfaces resume/disable-all actions if a page crashes after script injection (`f371e85`).
   - **Developer Tools menus & random-port local CDP**: Added `Inspect Element` and `Open DevTools` actions across the tray menu, main/child page context menus, and Mini Chat context menu (`5676e02`, `e5d8101`), all gated live by the **Show developer tools menu** (`showDevToolsMenu` / `GEMINI_SHOW_DEVTOOLS`, default off) master toggle; added **Enable local CDP debugging (random port)** (`cdpEnabled` / `GEMINI_ENABLE_CDP`, configuring `--remote-debugging-port=0` and `--remote-debugging-address=127.0.0.1` via `linux-cdp-configure` and reading `DevToolsActivePort` for the copyable endpoint), with distinct enable/disable restart warnings and a CLI `--remote-debugging-port` override notice (`ca67a15`, `8f1e6a8`).
 - **Regression checks**:
-  - Scripts inject only into `https://gemini.google.com/` (never internal Settings/overlay views or third-party origins); toggling off custom userscripts leaves enabled built-in scripts active; `userscripts/wide-chat.js` starts disabled and widens the main chat layout when enabled.
-  - Editing custom scripts with auto-reload enabled invokes prior `onCleanup` callbacks before re-injection; opening the modal code viewer displays line numbers, copies source cleanly, and closes on `Esc` without closing Settings.
+  - Scripts inject only into `https://gemini.google.com/` (never internal Settings/overlay views or third-party origins); toggling off custom userscripts leaves enabled built-in scripts active; `userscripts/wide-chat.js` starts disabled and widens the main chat layout when enabled; `export-chat.js` and `auto-allow-actions.js` mount cleanly, handle exports and policy-based approvals, and clean up completely on disable/reload.
+  - Editing custom scripts with auto-reload enabled invokes prior `onCleanup` callbacks before re-injection; opening the modal code viewer displays line numbers, toggles word wrap, copies source cleanly, and closes on `Esc` without closing Settings.
   - Safe Mode flags/env (`--safe-mode`, `--disable-userscripts`, `GEMINI_DISABLE_USERSCRIPTS=1`) pause all built-in and custom scripts; non-`clean-exit` `render-process-gone` events pause execution until resumed or disabled; **Disable all scripts** disables both custom and built-in scripts across Settings and the tray.
-  - **Show developer tools menu** toggles tray and main/Mini Chat context-menu DevTools items immediately without breaking Mini Chat auto-hide on menu popup; local CDP displays accurate enable/disable restart notices and CLI override warnings; all 17 unit tests in [`gemini-desktop-bin/linux-userscripts.test.cjs`](gemini-desktop-bin/linux-userscripts.test.cjs) pass.
+  - **Show developer tools menu** toggles tray and main/Mini Chat context-menu DevTools items immediately without breaking Mini Chat auto-hide on menu popup; local CDP displays accurate enable/disable restart notices and CLI override warnings; all 21 unit tests in [`gemini-desktop-bin/linux-userscripts.test.cjs`](gemini-desktop-bin/linux-userscripts.test.cjs) pass.
 
 </details>
 
@@ -230,7 +232,7 @@ The notes below summarize the Linux porting work and feature changes since `7595
 <details>
 <summary>Expand full commit log (chronological)</summary>
 
-> Commit range: `75953f2..f371e85` (90 commits)
+> Commit range: `75953f2..2d1678b` (103 commits)
 
 | Commit | Date | Area | Summary |
 | --- | --- | --- | --- |
@@ -324,6 +326,19 @@ The notes below summarize the Linux porting work and feature changes since `7595
 | `ca67a15` | 2026-12-03 | Scripts / DevTools / CDP | Add bundled scripts (`wide-chat.js`), script i18n, DevTools menu toggle, Mini Chat context menu, and random-port local CDP |
 | `8f1e6a8` | 2026-12-03 | Scripts Settings / CDP | Clarify CDP restart and CLI override notices in Settings |
 | `f371e85` | 2026-12-03 | Scripts / Safety | Move built-in scripts to top independently, add modal code viewer, safe mode, crash guard, and emergency disable-all |
+| `ea67126` | 2026-12-03 | Docs | Update READMEs for userscripts, DevTools/CDP controls, and build improvements |
+| `f393f09` | 2026-12-03 | Release | Bump release to `v1.25.1-3` (built-in & custom userscripts, DevTools/CDP controls, and script safety) |
+| `a93b7cd` | 2026-12-03 | Built-in Scripts | Add built-in conversation export script (`export-chat.js`) |
+| `cbd7cc0` | 2026-12-03 | Built-in Scripts | Add built-in auto-allow actions script (`auto-allow-actions.js`) |
+| `998e6d9` | 2026-12-04 | Built-in Scripts | Extract `spark-thinking-steps` and honor `includeMeta` in JSON export |
+| `2263afb` | 2026-12-04 | Built-in Scripts | Mount auto-allow toggle inline beside the main window share-screen button |
+| `afa3bdc` | 2026-12-04 | Built-in Scripts | Align auto-allow toggle typography with Gemini `body-m` scale |
+| `e2f5bc5` | 2026-12-04 | Built-in Scripts | Move conversation export trigger to conversation menu and redesign export modal |
+| `0763c4c` | 2026-12-04 | Built-in Scripts | Polish auto-allow popover styling to match Gemini Lumi menu |
+| `64af075` | 2026-12-04 | Scripts Settings | Clarify script button locations, wrap list descriptions, and add viewer word-wrap toggle |
+| `e49b4b5` | 2026-12-04 | Release | Bump release to `v1.25.1-4` |
+| `b4ebc50` | 2026-12-04 | Settings UI | Expand desktop settings to full-window page layout and enlarge script list and viewer bounds |
+| `2d1678b` | 2026-12-04 | System Tray | Add Reload Gemini action to the system tray menu |
 
 </details>
 

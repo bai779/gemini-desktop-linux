@@ -27,11 +27,11 @@ yay -S gemini-desktop-linux-git   # 开发版（跟踪最新 main 分支）
 
 ## 桌面功能
 
-- 托盘菜单支持显示和隐藏窗口、打开设置、切换账号和退出。默认按 `Alt+G` 显示或隐藏窗口，快捷键可在设置里修改。
+- 托盘菜单支持显示和隐藏窗口、重新加载 Gemini、打开设置、切换账号和退出。默认按 `Alt+G` 显示或隐藏窗口，快捷键和桌面设置均在占满主窗口的全页设置视图中管理。
 - 支持 Mini Chat、开机自启和 `--hide` 静默启动。可用 `gemini-desktop --open-settings` 直接打开设置，或用 `--toggle` / `--toggle-minichat` 切换主窗口与 Mini Chat。
 - Wayland 全局快捷键依赖桌面环境的 `xdg-desktop-portal` 后端提供 `GlobalShortcuts`。窗口上下文和文本输入依赖目标应用的 AT-SPI 支持。X11 可回退到剪贴板和 XTEST，回退输入会覆盖当前剪贴板内容。
 - 实验性 **Speak to Window** 可用 `GEMINI_ENABLE_SPEAK_TO_WINDOW=true gemini-desktop` 启用，默认快捷键为 `Alt+Shift+D`。
-- **设置 → 脚本** 提供内置脚本（如全宽聊天界面 [`userscripts/wide-chat.js`](userscripts/wide-chat.js)，默认关闭，独立于自定义脚本开关）与自定义用户脚本注入（`${XDG_CONFIG_HOME:-~/.config}/gemini-desktop/userscripts/*.js`，支持 `fs.watch` 热重载与带行号的大窗口源码预览）、系统托盘/主窗口/Mini Chat 右键“开发者工具”菜单总开关，以及仅监听 `127.0.0.1` 随机端口的本地 CDP 调试；如脚本导致页面异常或崩溃，可通过 `--safe-mode` / `--disable-userscripts` / `GEMINI_DISABLE_USERSCRIPTS=1` 安全模式、托盘/设置“禁用全部脚本”以及内置渲染进程崩溃保护快速恢复。
+- **设置 → 脚本** 提供内置脚本（全宽聊天界面 [`userscripts/wide-chat.js`](userscripts/wide-chat.js)、会话导出 [`userscripts/export-chat.js`](userscripts/export-chat.js) 与自动允许操作 [`userscripts/auto-allow-actions.js`](userscripts/auto-allow-actions.js)，均默认关闭且独立于自定义脚本开关）与自定义用户脚本注入（`${XDG_CONFIG_HOME:-~/.config}/gemini-desktop/userscripts/*.js`，支持 `fs.watch` 热重载与带行号、支持自动换行的大窗口源码预览）、系统托盘/主窗口/Mini Chat 右键“开发者工具”菜单总开关，以及仅监听 `127.0.0.1` 随机端口的本地 CDP 调试；如脚本导致页面异常或崩溃，可通过 `--safe-mode` / `--disable-userscripts` / `GEMINI_DISABLE_USERSCRIPTS=1` 安全模式、托盘/设置“禁用全部脚本”以及内置渲染进程崩溃保护快速恢复。
 
 ## 本地 Tasks
 
@@ -78,7 +78,7 @@ make test
 <details>
 <summary>展开上游版本跟进验证流程与功能改动检查矩阵</summary>
 
-> 覆盖提交范围：`75953f2..f371e85`（共 90 个提交）
+> 覆盖提交范围：`75953f2..2d1678b`（共 103 个提交）
 
 ### 上游版本跟进验证流程
 
@@ -110,7 +110,7 @@ make test
 
 #### 2. 桌面窗口框架、顶栏布局、快捷键、窗口记忆与多语言本地化
 
-- **涉及提交**：`a654d12`、`718ce7d`、`20eace9`、`66e7419`、`8bf691e`、`97cd068`、`32124b2`、`561e9f3`、`0718db6`、`e4bcea6`、`c4c126e`、`039f6ee`、`9245581`
+- **涉及提交**：`a654d12`、`718ce7d`、`20eace9`、`66e7419`、`8bf691e`、`97cd068`、`32124b2`、`561e9f3`、`0718db6`、`e4bcea6`、`c4c126e`、`039f6ee`、`9245581`、`b4ebc50`、`2d1678b`
 - **主要改动**：
   - 启用 Linux 原生窗口边框（`linux-native-window-frame`）并禁用 Windows titlebar overlay 更新（`linux-disable-titlebar-overlay-update`），提高 `BaseWindow` max listeners 上限（`linux-basewindow-max-listeners`）。
   - 修复顶栏与主视图/返回栏/登录页坐标重叠，并在原生边框下精简顶栏高度与布局（`linux-topbar-*`、`linux-mainview-bounds-layout`、`linux-backbar-bounds-layout`、`linux-signin-bounds-layout`、`97cd068`）；随后移除自定义顶栏、启用自动隐藏原生菜单，并在 Preferences 菜单注入“桌面版设置”入口（`32124b2`）。
@@ -118,11 +118,12 @@ make test
   - 持久化并恢复主窗口与 Mini Chat 位置与尺寸，覆盖 move、resize、hide 到托盘、show 与多显示器工作区越界校正（`8bf691e`）。
   - 为 Linux 自定义 Tasks、命令沙箱、全文件系统访问、CDP 浏览器工具、脚本执行与 Antigravity MCP 设置项补充 `en`/`zh_CN`/`zh_TW`/`ja`/`ko` 本地化消息并同步覆盖 `src/_locales/*/messages.json` 文案（`20eace9`、`66e7419`）；后续 `9245581` 补充了“文件修改前备份”（`fileBackups`，默认关闭）的多语言文案与设置开关 UI。
   - 跟进上游 `1.25.1`（`e4bcea6`）：`linux.cjs` `start()` 发射 `PIPE_CONNECTED` 辅助管道事件；`linux-settings-tasks-ui` 适配新版 `settings.js` 并与新增的 `#backup-alert-setting-item` / `FAILED_DRIVE_ROOT` 提示共存、在切换沙箱策略时同步更新前端缓存；上游 Speak to Window 迁移至 `S3_GRPC`（内置 `@grpc/grpc-js`）并移除 `context_collector`（`native.rs` 保留 `getForegroundAppInfo` 供 X11 全屏快捷键抑制使用）；上游 `src/_locales/*/messages.json` 新增 13 个备份与目录确认文案键（上游 `zh_CN`/`zh_TW` 暂保留英文回退文本）。
+  - 桌面端设置页改为占满主窗口的全页视图（`linux-narrow-settings-layout` 扩展，保留 960px 舒适内容宽与窄屏横向滚动导航，`b4ebc50`）；系统托盘菜单新增“重新加载 Gemini”操作（`reloadMainWindow`，优先无缓存重载当前页面，离线页或未就绪时触发回退重载，`2d1678b`）。
 - **回归验证项**：
   - 主窗口与 Mini Chat 拖动/缩放、关闭到托盘再唤起、完整重启后尺寸与位置准确恢复且不超出当前屏幕工作区；Mini Chat 多次关闭重开不卡死。
   - 顶栏无 Windows 伪窗口控制按钮残留，不遮挡网页顶部控件、返回条或登录视图。
   - Wayland 桌面（KDE / GNOME / 平铺 WM）下全局快捷键、屏幕/窗口共享及 `gemini-desktop --toggle` / `--toggle-minichat` 均正常生效。
-  - 窄窗口下设置页布局无截断重叠（`linux-narrow-settings-layout`），Tasks 设置页中新旧开关（含备份失败告警开关）显示与状态同步正常；切换中/英/日/韩等语言时 Linux 自定义设置项无缺失键或异常英文回退。
+  - 全页设置页在宽屏与窄窗口下均无截断重叠（`linux-narrow-settings-layout`），Tasks 设置页中新旧开关（含备份失败告警开关）显示与状态同步正常；切换中/英/日/韩等语言时 Linux 自定义设置项无缺失键或异常英文回退；托盘“重新加载 Gemini”可正常刷新主对话页面。
 
 #### 3. XDG 目录规范与 Electron `userData` 统一
 
@@ -194,9 +195,9 @@ make test
 
 #### 7. 开发调试、多发行版打包与 CI/CD 发布
 
-- **涉及提交**：`2f1b6a7`、`1239243`、`0d0f429`、`782cbaa`、`b3f959f`、`6c85a07`、`979d808`、`859a47c`、`fa6e7ef`、`afe83a5`、`fb0b83b`、`7db17b3`、`f2777ea`、`d0d6d5a`、`ddb9216`、`042f694`、`c5a3044`、`aa819cf`、`21fb820`、`c09e68d`、`88d35e4`、`a5f8444`、`f4f675d`、`672fa8c`、`e4bcea6`、`966b3d7`、`45b6873`、`e8b13b5`、`70f1c34`、`b4e5402`
+- **涉及提交**：`2f1b6a7`、`1239243`、`0d0f429`、`782cbaa`、`b3f959f`、`6c85a07`、`979d808`、`859a47c`、`fa6e7ef`、`afe83a5`、`fb0b83b`、`7db17b3`、`f2777ea`、`d0d6d5a`、`ddb9216`、`042f694`、`c5a3044`、`aa819cf`、`21fb820`、`c09e68d`、`88d35e4`、`a5f8444`、`f4f675d`、`672fa8c`、`e4bcea6`、`966b3d7`、`45b6873`、`e8b13b5`、`70f1c34`、`b4e5402`、`f393f09`、`e49b4b5`
 - **主要改动**：
-  - 新增 [`Makefile`](Makefile)、[`scripts/build.sh`](scripts/build.sh)、[`scripts/release.sh`](scripts/release.sh) 与 [`.github/workflows/release.yml`](.github/workflows/release.yml)，统一管理测试、开发调试、多发行版打包（`.pkg.tar.zst`、`.deb`、`.rpm`、`.AppImage`）以及 AUR / GitHub Release 发布流程（`1.25.1` 已发布至 `v1.25.1-2` 并推进至 `v1.25.1-3`）；`PKGBUILD`、`scripts/aur.sh` 与 `scripts/build.sh` 支持预下载 Go 模块至 `GOMODCACHE` 以保持离线打包测试兼容（`ddb9216`、`70f1c34`）。
+  - 新增 [`Makefile`](Makefile)、[`scripts/build.sh`](scripts/build.sh)、[`scripts/release.sh`](scripts/release.sh) 与 [`.github/workflows/release.yml`](.github/workflows/release.yml)，统一管理测试、开发调试、多发行版打包（`.pkg.tar.zst`、`.deb`、`.rpm`、`.AppImage`）以及 AUR / GitHub Release 发布流程（`1.25.1` 已发布至 `v1.25.1-4` 并推进至 `v1.25.1-5`）；`PKGBUILD`、`scripts/aur.sh` 与 `scripts/build.sh` 支持预下载 Go 模块至 `GOMODCACHE` 以保持离线打包测试兼容（`ddb9216`、`70f1c34`）。
   - CI 自动同步发布 `gemini-desktop-linux`、`-bin`、`-git` 三个 AUR 包并在包描述中标明非官方版本（`fb0b83b`、`7db17b3`）；在 `.gitignore` 中忽略 `gemini-desktop-bin` 下的 `makepkg` 构建产物（`f2777ea`）；发布工作流在 `main` 预热 Go 与 Rust 构建缓存（`45b6873`）并直接从当前检出源码构建手写测试标签（`e8b13b5`）。
   - `make dev` 优先调用真实 `/usr/lib/electron44/electron` 二进制绕过 Arch wrapper 对调试开关的屏蔽（`1239243`），缓存已补丁的 `app` 目录以加速增量开发启动（`70f1c34`）；`prepare.cjs` 批量应用 `ast-grep` 规则（按文件分组运行 `ast-grep scan`）且 `build.sh` 调低 `.deb` 压缩等级以缩短构建耗时（`b4e5402`）。
   - CI 工作流安装 Arch `PKGBUILD` 构建依赖并禁用 debug split package（`0d0f429`），启用容器 `--init` reaper 修复孤儿/僵尸孙进程导致的测试挂起（`782cbaa`）。
@@ -211,17 +212,18 @@ make test
 
 #### 8. 内置与自定义用户脚本、开发者工具菜单与本地 CDP 调试
 
-- **涉及提交**：`f87eb77`、`5676e02`、`e5d8101`、`9f9a63c`、`ca67a15`、`8f1e6a8`、`f371e85`
+- **涉及提交**：`f87eb77`、`5676e02`、`e5d8101`、`9f9a63c`、`ca67a15`、`8f1e6a8`、`f371e85`、`a93b7cd`、`cbd7cc0`、`998e6d9`、`2263afb`、`afa3bdc`、`e2f5bc5`、`0763c4c`、`64af075`、`b4ebc50`
 - **主要改动**：
-  - **脚本注入与独立控制**：新增 [`gemini-desktop-bin/linux-userscripts.cjs`](gemini-desktop-bin/linux-userscripts.cjs) 与 [`gemini-desktop-bin/linux-settings-userscripts.js`](gemini-desktop-bin/linux-settings-userscripts.js)，仅向 `https://gemini.google.com/`（区分 `main` 与 `minichat` 视图）注入启用的脚本；在 **设置 → 脚本** 将**内置脚本**置顶并独立控制（随包附带 [`userscripts/wide-chat.js`](userscripts/wide-chat.js)，默认关闭，支持 `@name:<lang>`/`@description:<lang>` 头部与运行时 `geminiUserscript.locale`/`t()` 国际化），下方“启用自定义用户脚本”总开关及 `fs.watch`（300ms 防抖）热重载仅作用于自定义目录 `~/.config/gemini-desktop/userscripts/*.js`（`f87eb77`、`9f9a63c`、`ca67a15`、`f371e85`）。
-  - **大图层弹窗代码查看器与文件操作**：点击“查看”弹出带行号、行数/大小统计、“复制代码”、“外部打开”（仅自定义脚本）与 `Esc`/遮罩关闭的弹窗预览；支持打开脚本目录与二次确认删除自定义脚本（内置脚本受保护不可改删，打包脚本校验 `userscripts/*.js` 语法并安装至包内）（`9f9a63c`、`ca67a15`、`f371e85`）。
+  - **脚本注入与独立控制**：新增 [`gemini-desktop-bin/linux-userscripts.cjs`](gemini-desktop-bin/linux-userscripts.cjs) 与 [`gemini-desktop-bin/linux-settings-userscripts.js`](gemini-desktop-bin/linux-settings-userscripts.js)，仅向 `https://gemini.google.com/`（区分 `main` 与 `minichat` 视图）注入启用的脚本；在 **设置 → 脚本** 将**内置脚本**置顶并独立控制（随包附带 [`userscripts/wide-chat.js`](userscripts/wide-chat.js)、[`userscripts/export-chat.js`](userscripts/export-chat.js) 与 [`userscripts/auto-allow-actions.js`](userscripts/auto-allow-actions.js)，均默认关闭，支持 `@name:<lang>`/`@description:<lang>` 头部与运行时 `geminiUserscript.locale`/`t()` 国际化），下方“启用自定义用户脚本”总开关及 `fs.watch`（300ms 防抖）热重载仅作用于自定义目录 `~/.config/gemini-desktop/userscripts/*.js`（`f87eb77`、`9f9a63c`、`ca67a15`、`f371e85`）。
+  - **新增内置脚本功能**：新增 [`userscripts/export-chat.js`](userscripts/export-chat.js)（入口挂载于会话菜单，重设计导出弹窗，支持 Markdown/JSON/纯文本导出、提取 `spark-thinking-steps` 思考步骤与 JSON `includeMeta` 控制，`a93b7cd`、`998e6d9`、`e2f5bc5`）与 [`userscripts/auto-allow-actions.js`](userscripts/auto-allow-actions.js)（按策略自动放行操作，主窗口内联挂载于屏幕共享按钮旁并贴合 Gemini Lumi 菜单与字号样式，`cbd7cc0`、`2263afb`、`afa3bdc`、`0763c4c`）。
+  - **大图层弹窗代码查看器、列表展示与文件操作**：点击“查看”弹出带行号、行数/大小统计、自动换行（Word Wrap）开关、“复制代码”、“外部打开”（仅自定义脚本）与 `Esc`/遮罩关闭的弹窗预览；明确脚本按钮位置说明并支持列表描述自动换行，同时配合全页设置页放宽列表高度与查看器尺寸；支持打开脚本目录与二次确认删除自定义脚本（内置脚本受保护不可改删，打包脚本校验 `userscripts/*.js` 语法并安装至包内）（`9f9a63c`、`ca67a15`、`f371e85`、`64af075`、`b4ebc50`）。
   - **三层安全恢复机制**：支持启动安全模式（`--safe-mode`、`--disable-userscripts` 或环境变量 `GEMINI_DISABLE_USERSCRIPTS=1`，暂停全部内置与自定义脚本并在设置页提示）；在设置页右上角、警示横幅及系统托盘菜单（存在已启用脚本时显示）提供一键**禁用全部脚本**；监听 `render-process-gone`（排除 `clean-exit`），若页面已注入脚本则自动暂停本次会话所有脚本并提供恢复/禁用入口（`f371e85`）。
   - **开发者工具菜单与随机端口本地 CDP**：新增托盘、主界面/子窗口及 Mini Chat 右键菜单中的“检查元素”与“打开开发者工具”入口（`5676e02`、`e5d8101`），并由 **显示开发者工具菜单**（`showDevToolsMenu` / `GEMINI_SHOW_DEVTOOLS`，默认关闭）总开关实时控制全部菜单显隐；新增 **启用本地 CDP 调试（随机端口）**（`cdpEnabled` / `GEMINI_ENABLE_CDP`，通过 `linux-cdp-configure` 绑定 `--remote-debugging-port=0` 与 `--remote-debugging-address=127.0.0.1`，读取 `DevToolsActivePort` 显示可复制的监听地址），并在 UI 中区分开启/关闭重启提示与命令行 `--remote-debugging-port` 覆盖提示（`ca67a15`、`8f1e6a8`）。
 - **回归验证项**：
-  - 仅在 `https://gemini.google.com/` 页面生效（不注入内部设置页/叠加层或第三方站点）；自定义总开关关闭时不影响已启用的内置脚本；`userscripts/wide-chat.js` 默认关闭，开启后主聊天框全宽生效。
-  - 修改自定义脚本后若开启热重载能自动清理旧副作用（`onCleanup` / 返回清理函数）并重新执行；点击“查看”可正常弹窗阅读/复制源码并按 `Esc` 关闭。
+  - 仅在 `https://gemini.google.com/` 页面生效（不注入内部设置页/叠加层或第三方站点）；自定义总开关关闭时不影响已启用的内置脚本；`userscripts/wide-chat.js` 默认关闭，开启后主聊天框全宽生效；`export-chat.js` 与 `auto-allow-actions.js` 可正常挂载、完成导出与策略放行，并在关闭或重载时完整清理副作用。
+  - 修改自定义脚本后若开启热重载能自动清理旧副作用（`onCleanup` / 返回清理函数）并重新执行；点击“查看”可正常弹窗阅读/切换自动换行/复制源码并按 `Esc` 关闭。
   - 传入 `--safe-mode` / `--disable-userscripts` / `GEMINI_DISABLE_USERSCRIPTS=1` 时跳过全部脚本执行；触发非 `clean-exit` 渲染进程崩溃或点击托盘/设置“禁用全部脚本”时正确暂停或关闭全部脚本。
-  - **显示开发者工具菜单**关闭时托盘与主窗口/Mini Chat 右键不显示开发者工具项，开启后实时出现且 Mini Chat 弹出右键菜单时不误触发失焦隐藏；开启或关闭本地 CDP 均提示需重启生效，且当命令行已指定 `--remote-debugging-port`（如 `make dev`）时正确显示覆盖提示；[`gemini-desktop-bin/linux-userscripts.test.cjs`](gemini-desktop-bin/linux-userscripts.test.cjs) 全部 17 项单测通过。
+  - **显示开发者工具菜单**关闭时托盘与主窗口/Mini Chat 右键不显示开发者工具项，开启后实时出现且 Mini Chat 弹出右键菜单时不误触发失焦隐藏；开启或关闭本地 CDP 均提示需重启生效，且当命令行已指定 `--remote-debugging-port`（如 `make dev`）时正确显示覆盖提示；[`gemini-desktop-bin/linux-userscripts.test.cjs`](gemini-desktop-bin/linux-userscripts.test.cjs) 全部 21 项单测通过。
 
 </details>
 
@@ -324,6 +326,19 @@ make test
 | `ca67a15` | 2026-12-03 | 脚本 / 调试 / CDP | 新增内置脚本（`wide-chat.js`）、脚本国际化、开发者工具菜单总开关、Mini Chat 右键菜单与随机端口本地 CDP |
 | `8f1e6a8` | 2026-12-03 | 脚本设置 / CDP | 明确 CDP 开启/关闭重启提示与启动参数覆盖提示 |
 | `f371e85` | 2026-12-03 | 脚本 / 安全 | 内置脚本置顶并解耦自定义开关、新增弹窗源码查看器、安全模式、渲染崩溃保护与一键禁用全部脚本 |
+| `ea67126` | 2026-12-03 | 文档 | 更新中英文 README 记录用户脚本、开发者工具/CDP 控制与构建改进 |
+| `f393f09` | 2026-12-03 | 版本发布 | 发布版本更新至 `v1.25.1-3`（内置与自定义用户脚本、开发者工具/CDP 与脚本安全机制） |
+| `a93b7cd` | 2026-12-03 | 内置脚本 | 新增内置对话导出脚本（`export-chat.js`） |
+| `cbd7cc0` | 2026-12-03 | 内置脚本 | 新增内置自动允许操作脚本（`auto-allow-actions.js`） |
+| `998e6d9` | 2026-12-04 | 内置脚本 | 修复导出脚本提取 `spark-thinking-steps` 思考步骤并在 JSON 导出中遵循 `includeMeta` |
+| `2263afb` | 2026-12-04 | 内置脚本 | 将自动允许开关内联挂载到主窗口屏幕共享按钮旁 |
+| `afa3bdc` | 2026-12-04 | 内置脚本 | 对齐自动允许开关字号排版至 Gemini `body-m` 规格 |
+| `e2f5bc5` | 2026-12-04 | 内置脚本 | 将对话导出入口移至会话菜单并重设计导出弹窗 |
+| `0763c4c` | 2026-12-04 | 内置脚本 | 打磨自动允许弹出面板样式以匹配 Gemini Lumi 菜单 |
+| `64af075` | 2026-12-04 | 脚本设置 | 明确脚本按钮位置说明、支持列表描述自动换行并为源码查看器新增自动换行开关 |
+| `e49b4b5` | 2026-12-04 | 版本发布 | 发布版本更新至 `v1.25.1-4` |
+| `b4ebc50` | 2026-12-04 | 设置 UI | 将桌面端设置页扩展为占满主窗口的全页视图并放宽脚本列表与源码查看器尺寸 |
+| `2d1678b` | 2026-12-04 | 系统托盘 | 在系统托盘菜单新增“重新加载 Gemini”操作 |
 
 </details>
 
