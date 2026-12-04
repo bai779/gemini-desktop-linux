@@ -448,7 +448,7 @@ cmd_test() {
     [[ -f "$builtin" ]] || continue
     node --check "$builtin"
   done
-  node --test "${SRC_DIR}/linux-userscripts.test.cjs" "${SRC_DIR}/linux-turn-sessions.test.cjs"
+  node --test "${SRC_DIR}/linux-userscripts.test.cjs"
   ensure_go_deps
   echo "Running Go connector tests..."
   (

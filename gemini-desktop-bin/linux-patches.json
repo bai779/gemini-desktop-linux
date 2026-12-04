@@ -1090,7 +1090,7 @@
         "stopBy": "end"
       }
     },
-    "fix": "$A !== $S ? ($A.size === 0 ? $MT.delete($R) : ($MT.set($R, $A), $LX($E)), require(\"./linux.cjs\").publishTurnSessions($PHASE, $FP)) : ($PHASE === \"start\" && $CLIENT_TOOLS && require(\"./linux.cjs\").publishTurnSessions($PHASE, $FP))"
+    "fix": "$A !== $S ? ($A.size === 0 ? $MT.delete($R) : ($MT.set($R, $A), $LX($E)), $FP()) : ($PHASE === \"start\" && $CLIENT_TOOLS && $FP())"
   },
   {
     "id": "linux-backup-folder-root",

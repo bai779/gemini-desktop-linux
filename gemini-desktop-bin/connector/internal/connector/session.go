@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -20,6 +21,10 @@ import (
 const (
 	sessionRetryBase = 2 * time.Second
 	sessionRetryMax  = 30 * time.Second
+
+	defaultSessionRemoveGrace = 250 * time.Millisecond
+	noActiveSessionRetryDelay = 350 * time.Millisecond
+	maxNoActiveSessionRetries = 2
 
 	maxToolLogFieldBytes = 160
 	maxToolLogTotalBytes = 512
@@ -37,45 +42,57 @@ type managedSession struct {
 	done     chan struct{}
 
 	// Guarded by SessionManager.mu.
-	skipEnd bool
-	ended   bool
-	chatIDs map[string]bool
+	skipEnd        bool
+	ended          bool
+	chatIDs        map[string]bool
+	removeAfter    time.Time
+	handoffPending bool
 }
 
 // SessionManager supervises per-conversation ExecuteRemoteTools streams.
 type SessionManager struct {
-	opener        StreamOpener
-	deviceID      func() string
-	authState     func() (acctKey string, acctSeq uint64, valid bool)
-	onAuthError   func()
-	onNeedToken   func()
-	onSessionEnd  func(chatID string)
-	dispatcher    *tools.Dispatcher
-	folders       *tools.FolderStore
-	toolLogDetail string
-	log           *log.Logger
+	opener             StreamOpener
+	deviceID           func() string
+	authState          func() (acctKey string, acctSeq uint64, valid bool)
+	onAuthError        func()
+	onNeedToken        func()
+	onSessionEnd       func(chatID string)
+	dispatcher         *tools.Dispatcher
+	folders            *tools.FolderStore
+	toolLogDetail      string
+	removeGrace        time.Duration
+	noActiveRetries    int
+	noActiveRetryDelay time.Duration
+	now                func() time.Time
+	log                *log.Logger
 
-	mu         sync.Mutex
-	rootCtx    context.Context
-	desired    []string
-	active     map[string]*managedSession
-	failed     map[string]uint64
-	generation uint64
-	wg         sync.WaitGroup
+	mu            sync.Mutex
+	rootCtx       context.Context
+	desired       []string
+	active        map[string]*managedSession
+	failed        map[string]uint64
+	generation    uint64
+	graceTimer    *time.Timer
+	graceDeadline time.Time
+	wg            sync.WaitGroup
 }
 
 // SessionManagerConfig configures a SessionManager.
 type SessionManagerConfig struct {
-	Opener        StreamOpener
-	DeviceID      func() string
-	AuthState     func() (string, uint64, bool)
-	OnAuthError   func()
-	OnNeedToken   func()
-	OnSessionEnd  func(chatID string)
-	Dispatcher    *tools.Dispatcher
-	Folders       *tools.FolderStore
-	ToolLogDetail string
-	Logger        *log.Logger
+	Opener             StreamOpener
+	DeviceID           func() string
+	AuthState          func() (string, uint64, bool)
+	OnAuthError        func()
+	OnNeedToken        func()
+	OnSessionEnd       func(chatID string)
+	Dispatcher         *tools.Dispatcher
+	Folders            *tools.FolderStore
+	ToolLogDetail      string
+	RemoveGrace        time.Duration
+	NoActiveRetries    int
+	NoActiveRetryDelay time.Duration
+	Now                func() time.Time
+	Logger             *log.Logger
 }
 
 // NewSessionManager constructs a SessionManager.
@@ -84,19 +101,43 @@ func NewSessionManager(cfg SessionManagerConfig) *SessionManager {
 	if logger == nil {
 		logger = log.Default()
 	}
+	removeGrace := cfg.RemoveGrace
+	if removeGrace == 0 {
+		removeGrace = defaultSessionRemoveGrace
+	} else if removeGrace < 0 {
+		removeGrace = 0
+	}
+	noActiveRetries := cfg.NoActiveRetries
+	if noActiveRetries == 0 {
+		noActiveRetries = maxNoActiveSessionRetries
+	} else if noActiveRetries < 0 {
+		noActiveRetries = 0
+	}
+	noActiveRetryDelay := cfg.NoActiveRetryDelay
+	if noActiveRetryDelay <= 0 {
+		noActiveRetryDelay = noActiveSessionRetryDelay
+	}
+	nowFn := cfg.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
 	return &SessionManager{
-		opener:        cfg.Opener,
-		deviceID:      cfg.DeviceID,
-		authState:     cfg.AuthState,
-		onAuthError:   cfg.OnAuthError,
-		onNeedToken:   cfg.OnNeedToken,
-		onSessionEnd:  cfg.OnSessionEnd,
-		dispatcher:    cfg.Dispatcher,
-		folders:       cfg.Folders,
-		toolLogDetail: normalizeToolLogDetail(cfg.ToolLogDetail),
-		log:           logger,
-		active:        make(map[string]*managedSession),
-		failed:        make(map[string]uint64),
+		opener:             cfg.Opener,
+		deviceID:           cfg.DeviceID,
+		authState:          cfg.AuthState,
+		onAuthError:        cfg.OnAuthError,
+		onNeedToken:        cfg.OnNeedToken,
+		onSessionEnd:       cfg.OnSessionEnd,
+		dispatcher:         cfg.Dispatcher,
+		folders:            cfg.Folders,
+		toolLogDetail:      normalizeToolLogDetail(cfg.ToolLogDetail),
+		removeGrace:        removeGrace,
+		noActiveRetries:    noActiveRetries,
+		noActiveRetryDelay: noActiveRetryDelay,
+		now:                nowFn,
+		log:                logger,
+		active:             make(map[string]*managedSession),
+		failed:             make(map[string]uint64),
 	}
 }
 
@@ -126,11 +167,35 @@ func (sm *SessionManager) SetDesired(ctx context.Context, keys []string) {
 		seen[k] = true
 		clean = append(clean, k)
 	}
+	sameSet := len(clean) > 0 && len(clean) == len(sm.desired)
+	if sameSet {
+		prevSet := make(map[string]bool, len(sm.desired))
+		for _, k := range sm.desired {
+			prevSet[k] = true
+		}
+		for _, k := range clean {
+			if !prevSet[k] {
+				sameSet = false
+				break
+			}
+		}
+	}
 	sm.desired = clean
 	sm.generation++
+	clear(sm.failed)
+	if sameSet {
+		for _, k := range clean {
+			if sess, ok := sm.active[k]; ok {
+				sess.handoffPending = true
+			}
+		}
+	}
+	rctx := sm.rootCtx
 	sm.mu.Unlock()
 
-	sm.Reconcile(ctx)
+	if rctx != nil && rctx.Err() == nil {
+		sm.Reconcile(rctx)
+	}
 }
 
 // ReconnectAll cancels all active ExecuteRemoteTools streams without ending their
@@ -146,6 +211,7 @@ func (sm *SessionManager) ReconnectAll(reason string) {
 		sess.cancel()
 		delete(sm.active, key)
 	}
+	sm.scheduleGraceLocked(time.Time{}, time.Time{})
 	// Clear terminal failure latches so active desired sessions can recover after env_change.
 	clear(sm.failed)
 	ctx := sm.rootCtx
@@ -189,6 +255,9 @@ func (sm *SessionManager) Reconcile(ctx context.Context) {
 		acctKey, acctSeq, tokenValid = sm.authState()
 	}
 
+	now := sm.now()
+	var earliestGrace time.Time
+
 	sm.mu.Lock()
 	sm.rootCtx = ctx
 	desiredSet := make(map[string]bool, len(sm.desired))
@@ -198,12 +267,45 @@ func (sm *SessionManager) Reconcile(ctx context.Context) {
 
 	var endedChatIDs []string
 	for key, sess := range sm.active {
-		if !desiredSet[key] || devID == "" || acctKey == "" || sess.acctKey != acctKey || sess.acctSeq != acctSeq {
+		hardDrop := devID == "" || acctKey == "" || sess.acctKey != acctKey || sess.acctSeq != acctSeq
+		if hardDrop {
+			sess.removeAfter = time.Time{}
 			sess.cancel()
 			delete(sm.active, key)
 			endedChatIDs = append(endedChatIDs, sm.markEndedLocked(sess)...)
+			continue
+		}
+		if desiredSet[key] {
+			if !sess.removeAfter.IsZero() {
+				sm.log.Printf("[connector] Session %s preserved across adjacent turn.", key)
+				sess.removeAfter = time.Time{}
+				sess.handoffPending = true
+			}
+			continue
+		}
+		if sm.removeGrace <= 0 {
+			sess.removeAfter = time.Time{}
+			sess.cancel()
+			delete(sm.active, key)
+			endedChatIDs = append(endedChatIDs, sm.markEndedLocked(sess)...)
+			continue
+		}
+		if sess.removeAfter.IsZero() {
+			sess.removeAfter = now.Add(sm.removeGrace)
+			sm.log.Printf("[connector] Session %s deferred removal for %s.", key, sm.removeGrace)
+		}
+		if !now.Before(sess.removeAfter) {
+			sess.removeAfter = time.Time{}
+			sess.cancel()
+			delete(sm.active, key)
+			endedChatIDs = append(endedChatIDs, sm.markEndedLocked(sess)...)
+			continue
+		}
+		if earliestGrace.IsZero() || sess.removeAfter.Before(earliestGrace) {
+			earliestGrace = sess.removeAfter
 		}
 	}
+	sm.scheduleGraceLocked(now, earliestGrace)
 
 	needToken := len(sm.desired) > 0 && devID != "" && !tokenValid
 	if devID != "" && tokenValid {
@@ -228,12 +330,58 @@ func (sm *SessionManager) Reconcile(ctx context.Context) {
 			go sm.runLoop(sessCtx, sess, devID)
 		}
 	}
+	if len(endedChatIDs) > 0 {
+		sm.wg.Add(1)
+	}
 	sm.mu.Unlock()
 
 	if needToken && sm.onNeedToken != nil {
 		sm.onNeedToken()
 	}
-	sm.notifySessionEnds(endedChatIDs)
+	if len(endedChatIDs) > 0 {
+		defer sm.wg.Done()
+		sm.notifySessionEnds(endedChatIDs)
+	}
+}
+
+func (sm *SessionManager) scheduleGraceLocked(now, deadline time.Time) {
+	if deadline.IsZero() {
+		if sm.graceTimer != nil {
+			sm.graceTimer.Stop()
+			sm.graceTimer = nil
+		}
+		sm.graceDeadline = time.Time{}
+		return
+	}
+	if sm.graceTimer != nil && deadline.Equal(sm.graceDeadline) {
+		return
+	}
+	if sm.graceTimer != nil {
+		sm.graceTimer.Stop()
+	}
+	wait := deadline.Sub(now)
+	if wait < time.Millisecond {
+		wait = time.Millisecond
+	}
+	sm.graceDeadline = deadline
+	var timer *time.Timer
+	timer = time.AfterFunc(wait, func() {
+		sm.mu.Lock()
+		if sm.graceTimer == timer {
+			sm.graceTimer = nil
+			sm.graceDeadline = time.Time{}
+		}
+		rctx := sm.rootCtx
+		sm.mu.Unlock()
+		if rctx != nil && rctx.Err() == nil {
+			sm.Reconcile(rctx)
+		}
+	})
+	sm.graceTimer = timer
+}
+
+func (sm *SessionManager) isDesiredLocked(key string) bool {
+	return slices.Contains(sm.desired, key)
 }
 
 func (sm *SessionManager) markEndedLocked(sess *managedSession) []string {
@@ -275,28 +423,61 @@ func (sm *SessionManager) recordChatID(sess *managedSession, chatID string) {
 // Wait blocks until all active session loops exit.
 func (sm *SessionManager) Wait() {
 	sm.wg.Wait()
+	sm.mu.Lock()
+	sm.scheduleGraceLocked(time.Time{}, time.Time{})
+	sm.mu.Unlock()
 }
 
 func (sm *SessionManager) runLoop(ctx context.Context, sess *managedSession, devID string) {
 	defer sm.wg.Done()
 	defer close(sess.done)
+	handoff := false
 	defer func() {
 		sm.mu.Lock()
 		if cur, ok := sm.active[sess.key]; ok && cur == sess {
 			delete(sm.active, sess.key)
 		}
 		endedChatIDs := sm.markEndedLocked(sess)
+		rctx := sm.rootCtx
+		reconcileNow := handoff && sm.isDesiredLocked(sess.key)
 		sm.mu.Unlock()
 		sm.notifySessionEnds(endedChatIDs)
+		if reconcileNow && rctx != nil && rctx.Err() == nil {
+			go sm.Reconcile(rctx)
+		}
 	}()
 
 	backoff := sessionRetryBase
+	noActiveAttempts := 0
 	for {
 		if ctx.Err() != nil {
 			return
 		}
-		completed, connected, err := sm.runSingleStream(ctx, sess, devID)
+		completed, connected, noActive, err := sm.runSingleStream(ctx, sess, devID)
 		if completed {
+			sm.mu.Lock()
+			if sess.handoffPending && sm.isDesiredLocked(sess.key) {
+				sess.skipEnd = true
+				handoff = true
+				sm.log.Printf("[connector] Session %s completed while follow-up turn is desired; handing off to new stream.", sess.key)
+			} else {
+				sm.failed[sess.key] = sess.startGen
+			}
+			sm.mu.Unlock()
+			return
+		}
+		if noActive {
+			noActiveAttempts++
+			if noActiveAttempts <= sm.noActiveRetries {
+				sm.log.Printf("[connector] Session %s server reports no active session (attempt %d/%d); retrying in %s.", sess.key, noActiveAttempts, sm.noActiveRetries, sm.noActiveRetryDelay)
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(sm.noActiveRetryDelay):
+				}
+				continue
+			}
+			sm.log.Printf("[connector] Session %s server reports no active session; closing.", sess.key)
 			sm.mu.Lock()
 			sm.failed[sess.key] = sess.startGen
 			sm.mu.Unlock()
@@ -307,6 +488,7 @@ func (sm *SessionManager) runLoop(ctx context.Context, sess *managedSession, dev
 		}
 		if connected {
 			backoff = sessionRetryBase
+			noActiveAttempts = 0
 		}
 		if err != nil {
 			sm.log.Printf("[connector] Session %s stream error: %v", sess.key, err)
@@ -326,10 +508,10 @@ func (sm *SessionManager) runLoop(ctx context.Context, sess *managedSession, dev
 	}
 }
 
-func (sm *SessionManager) runSingleStream(ctx context.Context, sess *managedSession, devID string) (terminal bool, connected bool, err error) {
+func (sm *SessionManager) runSingleStream(ctx context.Context, sess *managedSession, devID string) (terminal bool, connected bool, noActive bool, err error) {
 	stream, err := sm.opener(ctx)
 	if err != nil {
-		return false, false, fmt.Errorf("open ExecuteRemoteTools stream: %w", err)
+		return false, false, false, fmt.Errorf("open ExecuteRemoteTools stream: %w", err)
 	}
 	defer stream.Close()
 
@@ -339,25 +521,24 @@ func (sm *SessionManager) runSingleStream(ctx context.Context, sess *managedSess
 			DeviceID:          devID,
 		},
 	}); err != nil {
-		return false, false, fmt.Errorf("send connect: %w", err)
+		return false, false, false, fmt.Errorf("send connect: %w", err)
 	}
-	sm.log.Printf("[connector] Connected. Waiting for tool calls...")
+	sm.log.Printf("[connector] Session %s connected. Waiting for tool calls...", sess.key)
 
 	for {
 		resp, err := stream.Recv()
 		if err != nil {
 			if errors.Is(err, io.EOF) {
-				sm.log.Printf("[connector] Server closed the stream.")
-				return false, connected, nil
+				sm.log.Printf("[connector] Session %s server closed the stream.", sess.key)
+				return false, connected, false, nil
 			}
-			return false, connected, fmt.Errorf("recv: %w", err)
+			return false, connected, false, fmt.Errorf("recv: %w", err)
 		}
 
 		if resp.ConnectAck != nil {
-			sm.log.Printf("[connector] ConnectAck: connected=%v", resp.ConnectAck.Connected)
+			sm.log.Printf("[connector] Session %s ConnectAck: connected=%v", sess.key, resp.ConnectAck.Connected)
 			if !resp.ConnectAck.Connected {
-				sm.log.Printf("[connector] Server reports no active session; closing.")
-				return true, connected, nil
+				return false, connected, true, nil
 			}
 			connected = true
 		}
@@ -404,14 +585,14 @@ func (sm *SessionManager) runSingleStream(ctx context.Context, sess *managedSess
 					FunctionResponses: responses,
 				},
 			}); err != nil {
-				return false, connected, fmt.Errorf("send tool result: %w", err)
+				return false, connected, false, fmt.Errorf("send tool result: %w", err)
 			}
 			sm.log.Printf("[connector] ToolResult sent (%d response(s)).", len(responses))
 		}
 
 		if resp.SessionComplete != nil {
-			sm.log.Printf("[connector] SessionComplete.")
-			return true, connected, nil
+			sm.log.Printf("[connector] Session %s SessionComplete.", sess.key)
+			return true, connected, false, nil
 		}
 	}
 }

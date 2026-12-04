@@ -114,10 +114,8 @@ func parseFlags(args []string, errOut *os.File) (connector.Options, io.Closer, e
 	if logCloser != nil {
 		logWriter = io.MultiWriter(os.Stderr, logCloser)
 	}
-	logger := log.New(logWriter, "", log.LstdFlags)
-	if *verbose {
-		logger.SetFlags(log.LstdFlags | log.Lmicroseconds)
-	}
+	logger := log.New(logWriter, "", log.LstdFlags|log.Lmicroseconds)
+	_ = *verbose
 
 	return connector.Options{
 		SessionPipe:                  *sessionPipe,

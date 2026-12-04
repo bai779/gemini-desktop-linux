@@ -42,21 +42,6 @@ function connectorSocketPath() {
   return path.join(dir, 'google-gemini-connector.sock');
 }
 
-let pendingSessionPublish;
-function publishTurnSessions(phase, publish) {
-  // Consecutive turns can arrive as separate IPC events a millisecond apart.
-  if (phase === 'complete') {
-    pendingSessionPublish ??= setTimeout(() => {
-      pendingSessionPublish = undefined;
-      publish();
-    }, 25);
-    return;
-  }
-  clearTimeout(pendingSessionPublish);
-  pendingSessionPublish = undefined;
-  publish();
-}
-
 function connectorPath() {
   const candidates = [
     path.join(__dirname, '..', 'gemini-connector'),
@@ -1618,7 +1603,6 @@ async function captureWindowSource(exposedId) {
 }
 
 module.exports = {
-  publishTurnSessions,
   start,
   send,
   stop,

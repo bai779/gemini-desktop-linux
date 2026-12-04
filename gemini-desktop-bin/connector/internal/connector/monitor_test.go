@@ -988,3 +988,656 @@ func TestAppSetSessionsRepublishClearsFailedAndOpensImmediately(t *testing.T) {
 		t.Fatal("App.Run did not exit")
 	}
 }
+
+func TestSessionManagerPerKeyGracePreservesAdjacentTurnsAndIsolatesConcurrentChats(t *testing.T) {
+	var streamOpens atomic.Int32
+	openedKeys := make(chan string, 16)
+
+	p := new(http.Protocols)
+	p.SetUnencryptedHTTP2(true)
+	h2cSrv := &http.Server{
+		Protocols: p,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != rpc.MethodExecuteRemote {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			f1, err := rpc.ReadFrame(r.Body)
+			if err != nil {
+				return
+			}
+			var cReq proto.ExecuteRemoteToolsRequest
+			_ = proto.Unmarshal(f1, &cReq)
+			key := ""
+			if cReq.Connect != nil {
+				key = cReq.Connect.SessionRoutingKey
+			}
+			streamOpens.Add(1)
+			w.Header().Set("Content-Type", "application/grpc")
+			w.Header().Set("Trailer", "Grpc-Status")
+			w.WriteHeader(http.StatusOK)
+			ack, _ := proto.Marshal(&proto.ExecuteRemoteToolsResponse{
+				ConnectAck: &proto.RemoteToolConnectResponse{Connected: true},
+			})
+			_ = rpc.WriteFrame(w, ack)
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush()
+			}
+			openedKeys <- key
+			<-r.Context().Done()
+		}),
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = h2cSrv.Serve(ln) }()
+	defer h2cSrv.Close()
+
+	client, err := rpc.NewClient(rpc.ClientConfig{
+		Endpoint:      ln.Addr().String(),
+		Insecure:      true,
+		TokenProvider: rpc.StaticTokenProvider("tok"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var endMu sync.Mutex
+	ended := make(map[string]int)
+	endCh := make(chan string, 16)
+	sm := NewSessionManager(SessionManagerConfig{
+		Opener:      client.ExecuteRemoteTools,
+		DeviceID:    func() string { return "dev-grace" },
+		AuthState:   func() (string, uint64, bool) { return "acct-1", 1, true },
+		RemoveGrace: 80 * time.Millisecond,
+		OnSessionEnd: func(chatID string) {
+			endMu.Lock()
+			ended[chatID]++
+			endMu.Unlock()
+			endCh <- chatID
+		},
+		Logger: log.New(&bytes.Buffer{}, "", 0),
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// Start A and B concurrently.
+	sm.SetDesired(ctx, []string{"chat-A", "chat-B"})
+	for range 2 {
+		select {
+		case <-openedKeys:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for initial streams")
+		}
+	}
+
+	// Remove A at t=0, add C at t=15ms (must NOT truncate A's grace), return A at t=30ms.
+	sm.SetDesired(ctx, []string{"chat-B"})
+	time.Sleep(15 * time.Millisecond)
+	sm.SetDesired(ctx, []string{"chat-B", "chat-C"})
+	select {
+	case k := <-openedKeys:
+		if k != "chat-C" {
+			t.Fatalf("expected chat-C stream open, got %q", k)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for chat-C stream")
+	}
+	time.Sleep(15 * time.Millisecond)
+	sm.SetDesired(ctx, []string{"chat-A", "chat-B", "chat-C"})
+
+	// Wait well past 80ms: chat-A must still have only 1 stream open and 0 OnSessionEnd calls.
+	time.Sleep(110 * time.Millisecond)
+	if got := streamOpens.Load(); got != 3 {
+		t.Fatalf("streamOpens = %d, want 3 (chat-A must reuse its stream)", got)
+	}
+	endMu.Lock()
+	if len(ended) != 0 {
+		endMu.Unlock()
+		t.Fatalf("expected no OnSessionEnd calls yet, got %v", ended)
+	}
+	endMu.Unlock()
+
+	// Remove B at t=0, then remove C at t=40ms: when B expires at ~80ms, C must NOT be cleaned up early.
+	sm.SetDesired(ctx, []string{"chat-A", "chat-C"})
+	time.Sleep(40 * time.Millisecond)
+	sm.SetDesired(ctx, []string{"chat-A"})
+
+	select {
+	case id := <-endCh:
+		if id != "chat-B" {
+			t.Fatalf("expected chat-B to expire first, got %q", id)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for chat-B expiration")
+	}
+
+	// Immediately after B expired (~80ms total, ~40ms since C removed), C should not have ended yet.
+	endMu.Lock()
+	cCount := ended["chat-C"]
+	endMu.Unlock()
+	if cCount != 0 {
+		t.Fatalf("chat-C expired prematurely with chat-B")
+	}
+
+	select {
+	case id := <-endCh:
+		if id != "chat-C" {
+			t.Fatalf("expected chat-C to expire second, got %q", id)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for chat-C expiration")
+	}
+
+	// Finally remove A and wait for clean shutdown.
+	sm.SetDesired(ctx, nil)
+	sm.Wait()
+
+	endMu.Lock()
+	defer endMu.Unlock()
+	if ended["chat-A"] != 1 || ended["chat-B"] != 1 || ended["chat-C"] != 1 {
+		t.Fatalf("unexpected end counts: %v", ended)
+	}
+}
+
+func TestSessionManagerSessionCompleteHandsOffWithoutEndingOnFollowUp(t *testing.T) {
+	var seq atomic.Int32
+	streamStarted := make(chan int32, 8)
+	sendComplete1 := make(chan struct{})
+	sendComplete2 := make(chan struct{})
+	sendCompleteB := make(chan struct{})
+
+	p := new(http.Protocols)
+	p.SetUnencryptedHTTP2(true)
+	h2cSrv := &http.Server{
+		Protocols: p,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != rpc.MethodExecuteRemote {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			f1, err := rpc.ReadFrame(r.Body)
+			if err != nil {
+				return
+			}
+			var cReq proto.ExecuteRemoteToolsRequest
+			_ = proto.Unmarshal(f1, &cReq)
+			key := ""
+			if cReq.Connect != nil {
+				key = cReq.Connect.SessionRoutingKey
+			}
+			w.Header().Set("Content-Type", "application/grpc")
+			w.Header().Set("Trailer", "Grpc-Status")
+			w.WriteHeader(http.StatusOK)
+			ack, _ := proto.Marshal(&proto.ExecuteRemoteToolsResponse{
+				ConnectAck: &proto.RemoteToolConnectResponse{Connected: true},
+			})
+			_ = rpc.WriteFrame(w, ack)
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush()
+			}
+			if key == "chat-A" {
+				cur := seq.Add(1)
+				streamStarted <- cur
+				if cur == 1 {
+					<-sendComplete1
+				} else if cur == 2 {
+					<-sendComplete2
+				}
+			} else if key == "chat-B" {
+				<-sendCompleteB
+			}
+			done, _ := proto.Marshal(&proto.ExecuteRemoteToolsResponse{
+				SessionComplete: &proto.RemoteToolSessionComplete{},
+			})
+			_ = rpc.WriteFrame(w, done)
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush()
+			}
+			w.Header().Set("Grpc-Status", "0")
+		}),
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = h2cSrv.Serve(ln) }()
+	defer h2cSrv.Close()
+
+	client, err := rpc.NewClient(rpc.ClientConfig{
+		Endpoint:      ln.Addr().String(),
+		Insecure:      true,
+		TokenProvider: rpc.StaticTokenProvider("tok"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var endMu sync.Mutex
+	var ended []string
+	endCh := make(chan string, 8)
+	sm := NewSessionManager(SessionManagerConfig{
+		Opener:      client.ExecuteRemoteTools,
+		DeviceID:    func() string { return "dev-handoff" },
+		AuthState:   func() (string, uint64, bool) { return "acct-1", 1, true },
+		RemoveGrace: 80 * time.Millisecond,
+		OnSessionEnd: func(chatID string) {
+			endMu.Lock()
+			ended = append(ended, chatID)
+			endMu.Unlock()
+			endCh <- chatID
+		},
+		Logger: log.New(&bytes.Buffer{}, "", 0),
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// Start A on stream 1, then simulate adjacent complete -> start within grace.
+	sm.SetDesired(ctx, []string{"chat-A"})
+	if got := <-streamStarted; got != 1 {
+		t.Fatalf("expected stream 1, got %d", got)
+	}
+	sm.SetDesired(ctx, nil)
+	time.Sleep(10 * time.Millisecond)
+	sm.SetDesired(ctx, []string{"chat-A"})
+
+	// Old stream 1 gets SessionComplete -> must NOT fire OnSessionEnd, must open stream 2 immediately.
+	handoffStart := time.Now()
+	close(sendComplete1)
+	select {
+	case got := <-streamStarted:
+		if got != 2 {
+			t.Fatalf("expected handoff stream 2, got %d", got)
+		}
+	case <-time.After(200 * time.Millisecond):
+		t.Fatal("timed out waiting for immediate handoff to stream 2")
+	}
+	if elapsed := time.Since(handoffStart); elapsed > 200*time.Millisecond {
+		t.Fatalf("handoff took %v, expected <200ms", elapsed)
+	}
+	endMu.Lock()
+	if len(ended) != 0 {
+		endMu.Unlock()
+		t.Fatalf("handoff must NOT call OnSessionEnd, got %v", ended)
+	}
+	endMu.Unlock()
+
+	// Concurrent chat-B starting ([chat-A] -> [chat-A, chat-B]) must NOT mark chat-A as handoffPending.
+	sm.SetDesired(ctx, []string{"chat-A", "chat-B"})
+	close(sendComplete2)
+	select {
+	case id := <-endCh:
+		if id != "chat-A" {
+			t.Fatalf("expected chat-A to end on non-handoff SessionComplete, got %q", id)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for chat-A normal end")
+	}
+
+	// Ensure chat-A does NOT reopen infinitely.
+	time.Sleep(80 * time.Millisecond)
+	if got := seq.Load(); got != 2 {
+		t.Fatalf("chat-A reopened unexpectedly (%d times)", got)
+	}
+
+	close(sendCompleteB)
+	select {
+	case id := <-endCh:
+		if id != "chat-B" {
+			t.Fatalf("expected chat-B to end, got %q", id)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for chat-B normal end")
+	}
+}
+
+func TestSessionManagerConnectAckFalseRetriesThenSucceedsAndExhausts(t *testing.T) {
+	runCase := func(falseCount int) (attempts int32, gotCall bool, endedCount int) {
+		t.Helper()
+		var seq atomic.Int32
+		toolDone := make(chan struct{}, 1)
+
+		p := new(http.Protocols)
+		p.SetUnencryptedHTTP2(true)
+		h2cSrv := &http.Server{
+			Protocols: p,
+			Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != rpc.MethodExecuteRemote {
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				if _, err := rpc.ReadFrame(r.Body); err != nil {
+					return
+				}
+				cur := seq.Add(1)
+				w.Header().Set("Content-Type", "application/grpc")
+				w.Header().Set("Trailer", "Grpc-Status")
+				w.WriteHeader(http.StatusOK)
+				if int(cur) <= falseCount {
+					ack, _ := proto.Marshal(&proto.ExecuteRemoteToolsResponse{
+						ConnectAck: &proto.RemoteToolConnectResponse{Connected: false},
+					})
+					_ = rpc.WriteFrame(w, ack)
+					w.Header().Set("Grpc-Status", "0")
+					return
+				}
+				ack, _ := proto.Marshal(&proto.ExecuteRemoteToolsResponse{
+					ConnectAck: &proto.RemoteToolConnectResponse{Connected: true},
+				})
+				_ = rpc.WriteFrame(w, ack)
+				call, _ := proto.Marshal(&proto.ExecuteRemoteToolsResponse{
+					ConversationID: "chat-ack",
+					ToolCall: &proto.ClientFunctionCallArgs{
+						FunctionCalls: []*proto.FunctionCall{{Name: "ListDir", ID: "c1"}},
+					},
+				})
+				_ = rpc.WriteFrame(w, call)
+				if fl, ok := w.(http.Flusher); ok {
+					fl.Flush()
+				}
+				_, _ = rpc.ReadFrame(r.Body)
+				select {
+				case toolDone <- struct{}{}:
+				default:
+				}
+				done, _ := proto.Marshal(&proto.ExecuteRemoteToolsResponse{
+					SessionComplete: &proto.RemoteToolSessionComplete{},
+				})
+				_ = rpc.WriteFrame(w, done)
+				w.Header().Set("Grpc-Status", "0")
+			}),
+		}
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() { _ = h2cSrv.Serve(ln) }()
+		defer h2cSrv.Close()
+
+		client, err := rpc.NewClient(rpc.ClientConfig{
+			Endpoint:      ln.Addr().String(),
+			Insecure:      true,
+			TokenProvider: rpc.StaticTokenProvider("tok"),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		disp := tools.NewDispatcher(tools.Config{Logger: log.New(&bytes.Buffer{}, "", 0)})
+		var endCount atomic.Int32
+		sm := NewSessionManager(SessionManagerConfig{
+			Opener:             client.ExecuteRemoteTools,
+			DeviceID:           func() string { return "dev-ack" },
+			AuthState:          func() (string, uint64, bool) { return "acct-1", 1, true },
+			Dispatcher:         disp,
+			RemoveGrace:        -1,
+			NoActiveRetries:    2,
+			NoActiveRetryDelay: 20 * time.Millisecond,
+			OnSessionEnd:       func(string) { endCount.Add(1) },
+			Logger:             log.New(&bytes.Buffer{}, "", 0),
+		})
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		sm.SetDesired(ctx, []string{"chat-ack"})
+
+		if falseCount <= 2 {
+			select {
+			case <-toolDone:
+				gotCall = true
+			case <-time.After(2 * time.Second):
+				t.Fatal("timed out waiting for tool call after ConnectAck(false) retry")
+			}
+		}
+		sm.Wait()
+		return seq.Load(), gotCall, int(endCount.Load())
+	}
+
+	// 1 transient false -> retries and succeeds on 2nd attempt.
+	attempts, gotCall, endCount := runCase(1)
+	if attempts != 2 || !gotCall || endCount != 1 {
+		t.Fatalf("transient case: attempts=%d gotCall=%v endCount=%d, want 2/true/1", attempts, gotCall, endCount)
+	}
+
+	// Exhausting retries (3 falses > max 2 retries) -> stops at 3 attempts and latches failed.
+	attempts, gotCall, endCount = runCase(3)
+	if attempts != 3 || gotCall || endCount != 1 {
+		t.Fatalf("exhausted case: attempts=%d gotCall=%v endCount=%d, want 3/false/1", attempts, gotCall, endCount)
+	}
+}
+
+func TestAppEndToEndAdjacentTurnPreservesBackgroundCommand(t *testing.T) {
+	stateDir := t.TempDir()
+	workDir := t.TempDir()
+	sockPath := filepath.Join(t.TempDir(), "conn.sock")
+
+	var streamCount atomic.Int32
+	cmdIDCh := make(chan string, 1)
+	sendTurn2 := make(chan struct{})
+	turn2StatusCh := make(chan map[string]any, 1)
+
+	p := new(http.Protocols)
+	p.SetUnencryptedHTTP2(true)
+	h2cSrv := &http.Server{
+		Protocols: p,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == rpc.MethodRegister {
+				w.Header().Set("Content-Type", "application/grpc")
+				w.Header().Set("Trailer", "Grpc-Status")
+				w.WriteHeader(http.StatusOK)
+				w.Header().Set("Grpc-Status", "0")
+				return
+			}
+			if r.URL.Path != rpc.MethodExecuteRemote {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			if _, err := rpc.ReadFrame(r.Body); err != nil {
+				return
+			}
+			streamCount.Add(1)
+			w.Header().Set("Content-Type", "application/grpc")
+			w.Header().Set("Trailer", "Grpc-Status")
+			w.WriteHeader(http.StatusOK)
+
+			ack, _ := proto.Marshal(&proto.ExecuteRemoteToolsResponse{
+				ConnectAck: &proto.RemoteToolConnectResponse{Connected: true},
+			})
+			_ = rpc.WriteFrame(w, ack)
+
+			// Turn 1: launch a long-running background command that emits output immediately.
+			args1, _ := proto.StructFromMap(map[string]any{
+				"CommandLine":       "echo bg-alive && sleep 30",
+				"WaitMsBeforeAsync": 100,
+			})
+			call1, _ := proto.Marshal(&proto.ExecuteRemoteToolsResponse{
+				ConversationID: "chat-bg",
+				ToolCall: &proto.ClientFunctionCallArgs{
+					FunctionCalls: []*proto.FunctionCall{{Name: "RunCommand", ID: "rc-1", Args: args1}},
+				},
+			})
+			_ = rpc.WriteFrame(w, call1)
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush()
+			}
+
+			f2, err := rpc.ReadFrame(r.Body)
+			if err != nil {
+				return
+			}
+			var res1 proto.ExecuteRemoteToolsRequest
+			_ = proto.Unmarshal(f2, &res1)
+			cmdID, _ := res1.ToolResult.FunctionResponses[0].Response.AsMap()["command_id"].(string)
+			cmdIDCh <- cmdID
+
+			// Wait until IPC simulates adjacent complete -> start.
+			<-sendTurn2
+
+			// Turn 2 on the preserved stream: check command_status of the background command.
+			args2, _ := proto.StructFromMap(map[string]any{
+				"CommandId":           cmdID,
+				"WaitDurationSeconds": 0,
+			})
+			call2, _ := proto.Marshal(&proto.ExecuteRemoteToolsResponse{
+				ConversationID: "chat-bg",
+				ToolCall: &proto.ClientFunctionCallArgs{
+					FunctionCalls: []*proto.FunctionCall{{Name: "CommandStatus", ID: "cs-1", Args: args2}},
+				},
+			})
+			_ = rpc.WriteFrame(w, call2)
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush()
+			}
+
+			f3, err := rpc.ReadFrame(r.Body)
+			if err != nil {
+				return
+			}
+			var res2 proto.ExecuteRemoteToolsRequest
+			_ = proto.Unmarshal(f3, &res2)
+			turn2StatusCh <- res2.ToolResult.FunctionResponses[0].Response.AsMap()
+
+			<-r.Context().Done()
+		}),
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = h2cSrv.Serve(ln) }()
+	defer h2cSrv.Close()
+
+	app, err := NewApp(Options{
+		SessionPipe:         sockPath,
+		ServerOverride:      ln.Addr().String(),
+		Insecure:            true,
+		StateDir:            stateDir,
+		DeviceID:            "dev-bg",
+		AccessToken:         "tok-bg",
+		AccountKey:          "acct-bg",
+		WorkingDirs:         []string{workDir},
+		EnableRemoteCommand: true,
+		NetworkPolicy:       proto.NetworkAccessNever,
+		Logger:              log.New(&bytes.Buffer{}, "", 0),
+	})
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	// Disable bwrap requirement if unavailable or ensure fast grace for test.
+	app.sessions.removeGrace = 100 * time.Millisecond
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runDone := make(chan error, 1)
+	go func() { runDone <- app.Run(ctx) }()
+
+	var conn net.Conn
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		conn, err = net.Dial("unix", sockPath)
+		if err == nil {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if err != nil {
+		t.Fatalf("dial unix: %v", err)
+	}
+	defer conn.Close()
+
+	r := bufio.NewReader(conn)
+	send := func(m any) ipc.Reply {
+		b, _ := json.Marshal(m)
+		_, _ = conn.Write(append(b, '\n'))
+		for {
+			line, rerr := r.ReadBytes('\n')
+			if rerr != nil {
+				t.Fatalf("read reply: %v", rerr)
+			}
+			var probe map[string]any
+			_ = json.Unmarshal(line, &probe)
+			if probe["cmd"] == "REPLY" {
+				var rep ipc.Reply
+				_ = json.Unmarshal(line, &rep)
+				return rep
+			}
+		}
+	}
+
+	if rep := send(map[string]any{"id": "1", "cmd": "ATTACH_FOLDER", "chat": "chat-bg", "path": workDir}); !rep.OK {
+		t.Fatalf("ATTACH_FOLDER failed: %#v", rep)
+	}
+	if rep := send(map[string]any{"id": "2", "cmd": "SET_SESSIONS", "keys": []string{"chat-bg"}}); !rep.OK {
+		t.Fatalf("SET_SESSIONS 1 failed: %#v", rep)
+	}
+
+	var cmdID string
+	select {
+	case cmdID = <-cmdIDCh:
+		if cmdID == "" {
+			t.Fatal("expected non-empty command_id")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for background RunCommand")
+	}
+
+	// Simulate rapid adjacent complete -> start over real UDS IPC.
+	if rep := send(map[string]any{"id": "3", "cmd": "SET_SESSIONS", "keys": []string{}}); !rep.OK {
+		t.Fatalf("SET_SESSIONS empty failed: %#v", rep)
+	}
+	time.Sleep(15 * time.Millisecond)
+	if rep := send(map[string]any{"id": "4", "cmd": "SET_SESSIONS", "keys": []string{"chat-bg"}}); !rep.OK {
+		t.Fatalf("SET_SESSIONS restore failed: %#v", rep)
+	}
+
+	close(sendTurn2)
+	select {
+	case status := <-turn2StatusCh:
+		if errMsg, _ := status["error"].(string); errMsg != "" {
+			t.Fatalf("expected running background command, got error: %s", errMsg)
+		}
+		if st, _ := status["status"].(string); st != "background" && st != "running" {
+			t.Fatalf("expected background command status=background|running, got %#v", status)
+		}
+		if out, _ := status["stdout_snapshot"].(string); !strings.Contains(out, "bg-alive") {
+			t.Fatalf("expected stdout_snapshot to contain bg-alive, got %#v", status)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for Turn 2 CommandStatus")
+	}
+
+	if got := streamCount.Load(); got != 1 {
+		t.Fatalf("expected streamCount=1 (stream preserved), got %d", got)
+	}
+
+	// Genuine completion: clear sessions and wait past grace; background command must terminate.
+	if rep := send(map[string]any{"id": "5", "cmd": "SET_SESSIONS", "keys": []string{}}); !rep.OK {
+		t.Fatalf("SET_SESSIONS clear failed: %#v", rep)
+	}
+	termDeadline := time.Now().Add(2 * time.Second)
+	terminated := false
+	for time.Now().Before(termDeadline) {
+		_, serr := app.dispatcher.Commands.Status("chat-bg", cmdID, 0, 0)
+		if serr != nil {
+			terminated = true
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !terminated {
+		t.Fatal("expected background command to terminate and be removed after grace expiration")
+	}
+
+	cancel()
+	select {
+	case err := <-runDone:
+		if err != nil {
+			t.Fatalf("App.Run exited with error: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("App.Run did not exit")
+	}
+}
