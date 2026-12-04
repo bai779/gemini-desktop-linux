@@ -156,7 +156,7 @@
 .userscript-badge-disabled{background:var(--md-sys-color-surface-container-high,#e9eef6);color:var(--text-tertiary)}
 .userscript-badge-target{background:var(--md-sys-color-primary-container,#d3e3fd);color:var(--md-sys-color-on-primary-container,#0842a0)}
 .userscript-badge-builtin{background:color-mix(in srgb,var(--primary-blue) 12%,transparent);color:var(--primary-blue)}
-.userscripts-scroll-list{max-height:280px;overflow-y:auto;padding-inline-end:4px}
+.userscripts-scroll-list{max-height:min(460px,52vh);overflow-y:auto;padding-inline-end:4px}
 .connected-folder-row.userscript-row{align-items:flex-start}
 .userscript-row-actions{display:flex;align-items:center;gap:6px;flex-shrink:0;flex-wrap:wrap;padding-top:2px}
 .userscript-row-actions .btn-action{padding:4px 10px;font-size:11px}
@@ -164,7 +164,7 @@
 .userscript-desc{font-size:11.5px;color:var(--text-secondary);line-height:1.45;white-space:normal;overflow:visible;text-overflow:clip;word-break:break-word;overflow-wrap:anywhere;margin-top:2px}
 .btn-action.userscripts-wrap-active{background:var(--btn-primary-hover-bg,color-mix(in srgb,var(--primary-blue) 12%,transparent));font-weight:600}
 .userscripts-viewer-backdrop{position:fixed;inset:0;z-index:1000;background:var(--bg-backdrop,rgba(0,0,0,0.55));backdrop-filter:blur(6px);display:none;align-items:center;justify-content:center;padding:20px}
-.userscripts-viewer-dialog{width:min(760px,100%);height:min(540px,100%);max-width:calc(100vw - 24px);max-height:calc(100vh - 24px);background:var(--card-bg);border:1px solid var(--card-border);border-radius:var(--shape-corner-lg);box-shadow:var(--shadow-elevation-3);display:flex;flex-direction:column;overflow:hidden}
+.userscripts-viewer-dialog{width:min(1160px,100%);height:100%;max-width:calc(100vw - 24px);max-height:calc(100vh - 24px);background:var(--card-bg);border:1px solid var(--card-border);border-radius:var(--shape-corner-lg);box-shadow:var(--shadow-elevation-3);display:flex;flex-direction:column;overflow:hidden}
 .userscripts-viewer-header{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;padding:14px 18px;border-bottom:1px solid var(--divider-color);flex-shrink:0}
 .userscripts-viewer-heading{display:flex;flex-direction:column;gap:3px;min-width:0;flex:1}
 .userscripts-viewer-title-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
