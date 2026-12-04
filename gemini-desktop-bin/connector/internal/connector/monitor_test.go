@@ -1641,3 +1641,90 @@ func TestAppEndToEndAdjacentTurnPreservesBackgroundCommand(t *testing.T) {
 		t.Fatal("App.Run did not exit")
 	}
 }
+
+func TestSessionManagerParallelSafeBatchAndSerialBarrier(t *testing.T) {
+	workDir := t.TempDir()
+	fs, err := tools.NewFolderStore(t.TempDir(), []string{workDir}, nil, nil)
+	if err != nil {
+		t.Fatalf("NewFolderStore: %v", err)
+	}
+	fs.SetActiveAccount("acct-batch", "")
+	if _, _, err := fs.AttachFolder("chat-batch", workDir); err != nil {
+		t.Fatalf("AttachFolder: %v", err)
+	}
+	disp := tools.NewDispatcher(tools.Config{
+		Folders:             fs,
+		EnableRemoteCommand: true,
+		NetworkPolicy:       proto.NetworkAccessNever,
+		Logger:              log.New(&bytes.Buffer{}, "", 0),
+	})
+	defer disp.Commands.TerminateAll()
+
+	sm := NewSessionManager(SessionManagerConfig{
+		Dispatcher: disp,
+		Folders:    fs,
+		Logger:     log.New(&bytes.Buffer{}, "", 0),
+	})
+	execCtx := tools.ExecContext{ChatID: "chat-batch", AccountKey: "acct-batch"}
+
+	// 1. Start a background command so 3 CommandStatus calls with WaitDurationSeconds=1 test parallel execution.
+	startRes := disp.Dispatch(context.Background(), execCtx, "RunCommand", map[string]any{
+		"CommandLine":       "sleep 10",
+		"WaitMsBeforeAsync": 50,
+	})
+	cmdID, _ := startRes.Data["command_id"].(string)
+	if cmdID == "" {
+		t.Fatalf("expected command_id, got %#v", startRes.Data)
+	}
+
+	statusArgs, _ := proto.StructFromMap(map[string]any{
+		"CommandId":           cmdID,
+		"WaitDurationSeconds": 1,
+	})
+	start := time.Now()
+	parResp := sm.executeFunctionCalls(context.Background(), execCtx, []*proto.FunctionCall{
+		{Name: "CommandStatus", ID: "cs-1", Args: statusArgs},
+		{Name: "CommandStatus", ID: "cs-2", Args: statusArgs},
+		{Name: "CommandStatus", ID: "cs-3", Args: statusArgs},
+	})
+	elapsed := time.Since(start)
+	if len(parResp) != 3 {
+		t.Fatalf("expected 3 responses, got %d", len(parResp))
+	}
+	for i, wantID := range []string{"cs-1", "cs-2", "cs-3"} {
+		if parResp[i].ID != wantID {
+			t.Fatalf("response[%d].ID = %q, want %q", i, parResp[i].ID, wantID)
+		}
+		if st, _ := parResp[i].Response.AsMap()["status"].(string); st != "background" && st != "running" {
+			t.Fatalf("response[%d] status = %#v, want background|running", i, parResp[i].Response.AsMap())
+		}
+	}
+	if elapsed >= 2200*time.Millisecond {
+		t.Fatalf("parallel CommandStatus batch took %v, expected <2.2s (vs >=3.0s serial)", elapsed)
+	}
+
+	// 2. Mixed batch: [ListDir, WriteToFile, ViewFile] must treat WriteToFile as a serial barrier before ViewFile.
+	targetPath := filepath.Join(workDir, "barrier.txt")
+	listArgs, _ := proto.StructFromMap(map[string]any{"directory_path": workDir})
+	writeArgs, _ := proto.StructFromMap(map[string]any{
+		"TargetFile":  targetPath,
+		"CodeContent": "barrier-ok\n",
+		"Overwrite":   true,
+	})
+	viewArgs, _ := proto.StructFromMap(map[string]any{"AbsolutePath": targetPath})
+
+	mixResp := sm.executeFunctionCalls(context.Background(), execCtx, []*proto.FunctionCall{
+		{Name: "list_dir", ID: "m-1", Args: listArgs},
+		{Name: "write_to_file", ID: "m-2", Args: writeArgs},
+		{Name: "view_file", ID: "m-3", Args: viewArgs},
+	})
+	if len(mixResp) != 3 {
+		t.Fatalf("expected 3 mixed responses, got %d", len(mixResp))
+	}
+	if mixResp[0].ID != "m-1" || mixResp[1].ID != "m-2" || mixResp[2].ID != "m-3" {
+		t.Fatalf("mixed response order mismatch: %v %v %v", mixResp[0].ID, mixResp[1].ID, mixResp[2].ID)
+	}
+	if content, _ := mixResp[2].Response.AsMap()["content"].(string); !strings.Contains(content, "barrier-ok") {
+		t.Fatalf("expected trailing view_file to see written content, got %#v", mixResp[2].Response.AsMap())
+	}
+}

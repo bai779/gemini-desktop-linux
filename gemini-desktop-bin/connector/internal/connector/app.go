@@ -224,7 +224,7 @@ func NewApp(opts Options) (*App, error) {
 				app.dispatcher.Commands.TerminateChat(chatID)
 			}
 			if app.mcp != nil {
-				app.mcp.StopChat(chatID)
+				app.mcp.ScheduleStopChat(chatID)
 			}
 			if app.browser != nil {
 				app.browser.StopChat(chatID)
@@ -266,6 +266,9 @@ func NewApp(opts Options) (*App, error) {
 		},
 		func(accountKey string, _ uint64) {
 			app.folders.SetActiveAccount(accountKey, "")
+			if app.mcp != nil {
+				app.mcp.CloseAll()
+			}
 			if reg != nil {
 				reg.Trigger("account_switch")
 			}
@@ -394,6 +397,9 @@ func NewApp(opts Options) (*App, error) {
 				ok := app.folders.ClearAccount(accountKey)
 				if ok {
 					app.tokens.ClearAccount(accountKey)
+					if app.mcp != nil {
+						app.mcp.CloseAll()
+					}
 				}
 				return ok
 			},

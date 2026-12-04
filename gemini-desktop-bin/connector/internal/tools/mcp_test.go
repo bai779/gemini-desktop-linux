@@ -882,3 +882,109 @@ func TestMcpMultimodalAttachmentsAndLegacySSE(t *testing.T) {
 		t.Fatalf("expected inline fallback RawBytes, got %#v", offRes.Attachments)
 	}
 }
+
+func TestMcpListServersRunsInParallel(t *testing.T) {
+	newSlowServer := func(name string) *httptest.Server {
+		sdkSrv := mcp.NewServer(&mcp.Implementation{Name: name, Version: "1.0"}, nil)
+		type emptyArgs struct{}
+		mcp.AddTool(sdkSrv, &mcp.Tool{Name: "ping_" + name, Description: "ping"}, func(ctx context.Context, req *mcp.CallToolRequest, _ emptyArgs) (*mcp.CallToolResult, any, error) {
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: name}}}, nil, nil
+		})
+		handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
+			return sdkSrv
+		}, nil)
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			if bytes.Contains(body, []byte(`"tools/list"`)) {
+				time.Sleep(110 * time.Millisecond)
+			}
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			handler.ServeHTTP(w, r)
+		}))
+	}
+
+	s1 := newSlowServer("alpha")
+	t.Cleanup(s1.Close)
+	s2 := newSlowServer("beta")
+	t.Cleanup(s2.Close)
+	s3 := newSlowServer("gamma")
+	t.Cleanup(s3.Close)
+
+	cfgPath := filepath.Join(t.TempDir(), "mcp_config.json")
+	writeMcpConfigFile(t, cfgPath, map[string]McpServerConfig{
+		"gamma": {ServerURL: s3.URL},
+		"alpha": {ServerURL: s1.URL},
+		"beta":  {ServerURL: s2.URL},
+	})
+
+	mgr := NewMcpManager(cfgPath, nil)
+	t.Cleanup(mgr.CloseAll)
+
+	start := time.Now()
+	res := mgr.ListServers(context.Background(), "chat-par-list", "")
+	elapsed := time.Since(start)
+
+	servers, _ := res["servers"].([]any)
+	if len(servers) != 3 {
+		t.Fatalf("expected 3 servers, got %#v", res)
+	}
+	for i, want := range []string{"alpha", "beta", "gamma"} {
+		ent, _ := servers[i].(map[string]any)
+		if ent["name"] != want {
+			t.Fatalf("server[%d].name = %v, want %q", i, ent["name"], want)
+		}
+	}
+	if elapsed >= 260*time.Millisecond {
+		t.Fatalf("ListServers took %v, expected parallel execution (<260ms vs >=330ms serial)", elapsed)
+	}
+}
+
+func TestMcpScheduleStopChatKeepsWarmAndExpiresWhenIdle(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "mcp_servers.json")
+	pidFile := filepath.Join(t.TempDir(), "mock.pid")
+	writeMcpConfigFile(t, cfgPath, map[string]McpServerConfig{
+		"mock": mockMcpServerEntry(t, "", pidFile, nil, 10),
+	})
+
+	mgr := NewMcpManager(cfgPath, nil)
+	mgr.SetIdleTTL(90 * time.Millisecond)
+	t.Cleanup(mgr.CloseAll)
+
+	res := mgr.ListServers(context.Background(), "chat-warm", "")
+	if servers, _ := res["servers"].([]any); len(servers) != 1 {
+		t.Fatalf("expected 1 server, got %#v", res)
+	}
+	rawPID1, err := os.ReadFile(pidFile)
+	if err != nil {
+		t.Fatalf("read pidFile: %v", err)
+	}
+	pid1, err := strconv.Atoi(strings.TrimSpace(string(rawPID1)))
+	if err != nil || pid1 <= 0 {
+		t.Fatalf("invalid pid1 %q: %v", string(rawPID1), err)
+	}
+
+	// Schedule stop and reuse within idleTTL: process must stay warm with same PID.
+	mgr.ScheduleStopChat("chat-warm")
+	time.Sleep(30 * time.Millisecond)
+	_ = mgr.ListServers(context.Background(), "chat-warm", "")
+	time.Sleep(80 * time.Millisecond)
+	if err := syscall.Kill(pid1, 0); err != nil {
+		t.Fatalf("expected warm MCP process pid=%d to stay alive across reuse, got %v", pid1, err)
+	}
+	rawPID2, _ := os.ReadFile(pidFile)
+	pid2, _ := strconv.Atoi(strings.TrimSpace(string(rawPID2)))
+	if pid2 != pid1 {
+		t.Fatalf("expected warm cache hit to keep pid=%d, got pid=%d", pid1, pid2)
+	}
+
+	// Schedule stop and wait past idleTTL without reuse: process must terminate.
+	mgr.ScheduleStopChat("chat-warm")
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if err := syscall.Kill(pid1, 0); errors.Is(err, syscall.ESRCH) {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("expected idle MCP process pid=%d to terminate after idleTTL", pid1)
+}

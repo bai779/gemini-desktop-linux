@@ -25,6 +25,7 @@ const (
 	defaultSessionRemoveGrace = 250 * time.Millisecond
 	noActiveSessionRetryDelay = 350 * time.Millisecond
 	maxNoActiveSessionRetries = 2
+	maxToolBatchConcurrency   = 8
 
 	maxToolLogFieldBytes = 160
 	maxToolLogTotalBytes = 512
@@ -552,33 +553,11 @@ func (sm *SessionManager) runSingleStream(ctx context.Context, sess *managedSess
 				sm.recordChatID(sess, chatID)
 			}
 
-			responses := make([]*proto.FunctionResponse, 0, len(resp.ToolCall.FunctionCalls))
-			for _, fc := range resp.ToolCall.FunctionCalls {
-				if fc == nil {
-					continue
-				}
-				var args map[string]any
-				if fc.Args != nil {
-					args = fc.Args.AsMap()
-				}
-				execCtx := tools.ExecContext{
-					ChatID:     chatID,
-					AccountKey: sess.acctKey,
-				}
-				tr := sm.dispatcher.Dispatch(ctx, execCtx, fc.Name, args)
-				sm.logToolExecution(fc.Name, args, tr.Data, tr.Attachments)
-
-				rs, convErr := proto.RobinStructFromMap(tr.Data)
-				if convErr != nil {
-					rs, _ = proto.RobinStructFromMap(map[string]any{"error": convErr.Error()})
-				}
-				responses = append(responses, &proto.FunctionResponse{
-					Name:        fc.Name,
-					ID:          fc.ID,
-					Response:    rs,
-					Attachments: toolAttachmentsToProto(tr.Attachments),
-				})
+			execCtx := tools.ExecContext{
+				ChatID:     chatID,
+				AccountKey: sess.acctKey,
 			}
+			responses := sm.executeFunctionCalls(ctx, execCtx, resp.ToolCall.FunctionCalls)
 
 			if err := stream.Send(&proto.ExecuteRemoteToolsRequest{
 				ToolResult: &proto.ClientFunctionCallResult{
@@ -595,6 +574,78 @@ func (sm *SessionManager) runSingleStream(ctx context.Context, sess *managedSess
 			return true, connected, false, nil
 		}
 	}
+}
+
+func (sm *SessionManager) executeFunctionCalls(ctx context.Context, execCtx tools.ExecContext, calls []*proto.FunctionCall) []*proto.FunctionResponse {
+	valid := make([]*proto.FunctionCall, 0, len(calls))
+	for _, fc := range calls {
+		if fc != nil {
+			valid = append(valid, fc)
+		}
+	}
+	if len(valid) == 0 {
+		return nil
+	}
+
+	runOne := func(fc *proto.FunctionCall) *proto.FunctionResponse {
+		var args map[string]any
+		if fc.Args != nil {
+			args = fc.Args.AsMap()
+		}
+		tr := sm.dispatcher.Dispatch(ctx, execCtx, fc.Name, args)
+		sm.logToolExecution(fc.Name, args, tr.Data, tr.Attachments)
+
+		rs, convErr := proto.RobinStructFromMap(tr.Data)
+		if convErr != nil {
+			rs, _ = proto.RobinStructFromMap(map[string]any{"error": convErr.Error()})
+		}
+		return &proto.FunctionResponse{
+			Name:        fc.Name,
+			ID:          fc.ID,
+			Response:    rs,
+			Attachments: toolAttachmentsToProto(tr.Attachments),
+		}
+	}
+
+	if len(valid) == 1 {
+		return []*proto.FunctionResponse{runOne(valid[0])}
+	}
+
+	responses := make([]*proto.FunctionResponse, len(valid))
+	for i := 0; i < len(valid); {
+		if !tools.IsParallelSafeTool(valid[i].Name) {
+			responses[i] = runOne(valid[i])
+			i++
+			continue
+		}
+		j := i + 1
+		for j < len(valid) && tools.IsParallelSafeTool(valid[j].Name) {
+			j++
+		}
+		runLen := j - i
+		if runLen == 1 {
+			responses[i] = runOne(valid[i])
+		} else {
+			workers := runLen
+			if workers > maxToolBatchConcurrency {
+				workers = maxToolBatchConcurrency
+			}
+			sem := make(chan struct{}, workers)
+			var wg sync.WaitGroup
+			for idx := i; idx < j; idx++ {
+				wg.Add(1)
+				go func(pos int, fc *proto.FunctionCall) {
+					defer wg.Done()
+					sem <- struct{}{}
+					defer func() { <-sem }()
+					responses[pos] = runOne(fc)
+				}(idx, valid[idx])
+			}
+			wg.Wait()
+		}
+		i = j
+	}
+	return responses
 }
 
 func toolAttachmentsToProto(atts []tools.ToolAttachment) []*proto.UserQueryAttachment {

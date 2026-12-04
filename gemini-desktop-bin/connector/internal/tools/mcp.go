@@ -33,6 +33,8 @@ const (
 	maxMcpOutputBytes     = 256 * 1024
 	maxMcpListPages       = 20
 	mcpStopGrace          = 250 * time.Millisecond
+	defaultMcpIdleTTL     = 3 * time.Minute
+	maxMcpListConcurrency = 8
 )
 
 // McpConfig mirrors the standard desktop/Antigravity MCP JSON structure.
@@ -116,6 +118,8 @@ type McpManager struct {
 	lastSize    int64
 	servers     map[string]McpServerConfig
 	clients     map[mcpClientKey]*mcpClientEntry
+	idleTTL     time.Duration
+	idleTimers  map[string]*time.Timer
 }
 
 // NewMcpManager creates an McpManager reading configPath (or DefaultMcpConfigPath when empty).
@@ -133,6 +137,35 @@ func NewMcpManager(configPath string, logger *log.Logger) *McpManager {
 		log:        logger,
 		servers:    make(map[string]McpServerConfig),
 		clients:    make(map[mcpClientKey]*mcpClientEntry),
+		idleTTL:    defaultMcpIdleTTL,
+		idleTimers: make(map[string]*time.Timer),
+	}
+}
+
+// SetIdleTTL configures how long cached MCP clients stay warm after ScheduleStopChat.
+func (m *McpManager) SetIdleTTL(d time.Duration) {
+	if m == nil {
+		return
+	}
+	if d < 0 {
+		d = 0
+	}
+	m.mu.Lock()
+	m.idleTTL = d
+	m.mu.Unlock()
+}
+
+func (m *McpManager) cancelIdleTimerLocked(chatKey string) {
+	if timer, ok := m.idleTimers[chatKey]; ok {
+		timer.Stop()
+		delete(m.idleTimers, chatKey)
+	}
+}
+
+func (m *McpManager) cancelAllIdleTimersLocked() {
+	for chatKey, timer := range m.idleTimers {
+		timer.Stop()
+		delete(m.idleTimers, chatKey)
 	}
 }
 
@@ -170,6 +203,7 @@ func (m *McpManager) SetConfigPath(configPath string) {
 	m.lastMod = time.Time{}
 	m.lastSize = 0
 	m.servers = make(map[string]McpServerConfig)
+	m.cancelAllIdleTimersLocked()
 	var toClose []*mcpClient
 	for k, ent := range m.clients {
 		toClose = append(toClose, ent.client)
@@ -283,11 +317,27 @@ func bytesTrimSpace(b []byte) string {
 }
 
 func closeMcpClientsAsync(clients []*mcpClient) {
-	for _, c := range clients {
-		if c != nil {
-			_ = c.Close()
-		}
+	if len(clients) == 0 {
+		return
 	}
+	if len(clients) == 1 {
+		if clients[0] != nil {
+			_ = clients[0].Close()
+		}
+		return
+	}
+	var wg sync.WaitGroup
+	for _, c := range clients {
+		if c == nil {
+			continue
+		}
+		wg.Add(1)
+		go func(client *mcpClient) {
+			defer wg.Done()
+			_ = client.Close()
+		}(c)
+	}
+	wg.Wait()
 }
 
 func copyServerMap(src map[string]McpServerConfig) map[string]McpServerConfig {
@@ -305,6 +355,7 @@ func (m *McpManager) getOrStartClient(ctx context.Context, chatID, serverName st
 	m.mu.Lock()
 	ent, ok := m.clients[key]
 	if ok && ent.client != nil && ent.cfgSig == sig && !ent.client.isClosed() {
+		m.cancelIdleTimerLocked(key.chatID)
 		client := ent.client
 		m.mu.Unlock()
 		return client, nil
@@ -329,11 +380,13 @@ func (m *McpManager) getOrStartClient(ctx context.Context, chatID, serverName st
 
 	m.mu.Lock()
 	if prev, exists := m.clients[key]; exists && prev.client != nil && !prev.client.isClosed() && prev.cfgSig == sig {
+		m.cancelIdleTimerLocked(key.chatID)
 		existing := prev.client
 		m.mu.Unlock()
 		_ = client.Close()
 		return existing, nil
 	}
+	m.cancelIdleTimerLocked(key.chatID)
 	m.clients[key] = &mcpClientEntry{client: client, cfgSig: sig}
 	m.log.Printf("[McpTools] Started and cached MCP client for '%s' in chat '%s'", serverName, key.chatID)
 	m.mu.Unlock()
@@ -355,10 +408,62 @@ func (m *McpManager) evictClient(chatID, serverName string, target *mcpClient) {
 	}
 }
 
+// ScheduleStopChat keeps cached MCP clients warm until idleTTL elapses without reuse.
+func (m *McpManager) ScheduleStopChat(chatID string) {
+	if m == nil {
+		return
+	}
+	chatKey := normalizeChatKey(chatID)
+	m.mu.Lock()
+	count := 0
+	for k := range m.clients {
+		if k.chatID == chatKey {
+			count++
+		}
+	}
+	if count == 0 {
+		m.cancelIdleTimerLocked(chatKey)
+		m.mu.Unlock()
+		return
+	}
+	ttl := m.idleTTL
+	if ttl <= 0 {
+		m.mu.Unlock()
+		m.StopChat(chatID)
+		return
+	}
+	m.cancelIdleTimerLocked(chatKey)
+	m.log.Printf("[McpTools] Keeping %d MCP client(s) warm for chat '%s' (%s idle TTL)", count, chatKey, ttl)
+	var timer *time.Timer
+	timer = time.AfterFunc(ttl, func() {
+		m.mu.Lock()
+		if m.idleTimers[chatKey] != timer {
+			m.mu.Unlock()
+			return
+		}
+		delete(m.idleTimers, chatKey)
+		var toClose []*mcpClient
+		for k, ent := range m.clients {
+			if k.chatID == chatKey {
+				toClose = append(toClose, ent.client)
+				delete(m.clients, k)
+			}
+		}
+		if len(toClose) > 0 {
+			m.log.Printf("[McpTools] Stopping %d idle MCP client(s) for chat '%s'", len(toClose), chatKey)
+		}
+		m.mu.Unlock()
+		closeMcpClientsAsync(toClose)
+	})
+	m.idleTimers[chatKey] = timer
+	m.mu.Unlock()
+}
+
 // StopChat closes and removes all cached MCP clients belonging to chatID.
 func (m *McpManager) StopChat(chatID string) {
 	chatKey := normalizeChatKey(chatID)
 	m.mu.Lock()
+	m.cancelIdleTimerLocked(chatKey)
 	var toClose []*mcpClient
 	for k, ent := range m.clients {
 		if k.chatID == chatKey {
@@ -376,6 +481,7 @@ func (m *McpManager) StopChat(chatID string) {
 // CloseAll closes all cached MCP clients.
 func (m *McpManager) CloseAll() {
 	m.mu.Lock()
+	m.cancelAllIdleTimersLocked()
 	var toClose []*mcpClient
 	for k, ent := range m.clients {
 		toClose = append(toClose, ent.client)
@@ -406,8 +512,7 @@ func (m *McpManager) ListServers(ctx context.Context, chatID, serverFilter strin
 		return map[string]any{"servers": []any{}}
 	}
 
-	entries := make([]map[string]any, 0, len(names))
-	for _, name := range names {
+	listOne := func(name string) map[string]any {
 		srv := serversCfg[name]
 		entry := map[string]any{
 			"name":  name,
@@ -437,8 +542,7 @@ func (m *McpManager) ListServers(ctx context.Context, chatID, serverFilter strin
 			} else {
 				entry["description"] = strings.TrimPrefix(errSuffix, " ")
 			}
-			entries = append(entries, entry)
-			continue
+			return entry
 		}
 		if desc != "" {
 			entry["description"] = desc
@@ -464,7 +568,29 @@ func (m *McpManager) ListServers(ctx context.Context, chatID, serverFilter strin
 			toolMaps = append(toolMaps, tm)
 		}
 		entry["tools"] = toolMaps
-		entries = append(entries, entry)
+		return entry
+	}
+
+	entries := make([]map[string]any, len(names))
+	if len(names) == 1 {
+		entries[0] = listOne(names[0])
+	} else {
+		workers := len(names)
+		if workers > maxMcpListConcurrency {
+			workers = maxMcpListConcurrency
+		}
+		sem := make(chan struct{}, workers)
+		var wg sync.WaitGroup
+		for i, name := range names {
+			wg.Add(1)
+			go func(idx int, srvName string) {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				entries[idx] = listOne(srvName)
+			}(i, name)
+		}
+		wg.Wait()
 	}
 
 	enforceListMcpBudget(entries, maxListMcpBytes)

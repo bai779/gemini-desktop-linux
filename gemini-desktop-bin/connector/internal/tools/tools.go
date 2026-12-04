@@ -94,6 +94,17 @@ func NewDispatcher(cfg Config) *Dispatcher {
 	}
 }
 
+// IsParallelSafeTool reports whether toolName is a stateless read-only tool
+// that can execute concurrently with adjacent parallel-safe calls.
+func IsParallelSafeTool(toolName string) bool {
+	switch canonicalToolName(toolName) {
+	case "ListDir", "ViewFile", "FindByName", "GrepSearch", "FindFolders", "ListMcpServers", "CommandStatus":
+		return true
+	default:
+		return false
+	}
+}
+
 // Dispatch executes toolName (PascalCase or snake_case) and always returns a soft ToolResult.
 func (d *Dispatcher) Dispatch(ctx context.Context, execCtx ExecContext, toolName string, args map[string]any) ToolResult {
 	if args == nil {
