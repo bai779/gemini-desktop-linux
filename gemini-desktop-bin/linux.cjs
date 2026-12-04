@@ -201,6 +201,35 @@ function openDevTools(targetWc) {
   return true;
 }
 
+function reloadMainWindow(targetWc) {
+  let wc = targetWc && !targetWc.isDestroyed?.() ? targetWc : null;
+  if (!wc) {
+    emit?.({cmd: 'SHOW'});
+    wc = findMainWebContents();
+  }
+  if (!wc || wc.isDestroyed?.()) {
+    emit?.({cmd: 'RELOAD'});
+    return false;
+  }
+  const currentUrl = String(wc.getURL?.() || '');
+  if (/\/loading\.html(?:[?#]|$)/.test(currentUrl)) {
+    return true;
+  }
+  if (!currentUrl || /\/offline\.html(?:[?#]|$)/.test(currentUrl)) {
+    emit?.({cmd: 'RELOAD'});
+    return true;
+  }
+  if (typeof wc.reloadIgnoringCache === 'function') {
+    wc.reloadIgnoringCache();
+    return true;
+  }
+  if (typeof wc.reload === 'function') {
+    wc.reload();
+    return true;
+  }
+  return false;
+}
+
 function attachMinichatContextMenu(win, buildItems, onPopupChange) {
   const wc = win && !win.isDestroyed?.() ? win.webContents : null;
   if (!wc || wc.isDestroyed?.() || typeof wc.on !== 'function') return;
@@ -589,6 +618,7 @@ function refreshTrayMenu() {
   const template = [
     {label: translate('tray_show'), click: () => emit({cmd: 'SHOW'})},
     {label: translate('tray_hide'), click: () => emit({cmd: 'HIDE'})},
+    {label: translate('reload_gemini'), click: () => reloadMainWindow()},
     {type: 'separator'},
     {label: translate('tray_settings'), click: () => emit({cmd: 'OPEN_SETTINGS'})},
     ...(isDevToolsMenuEnabled() ? [{label: trayDevToolsLabel(), click: () => openDevTools()}] : []),
@@ -1594,6 +1624,7 @@ module.exports = {
   updates,
   openSettings,
   openDevTools,
+  reloadMainWindow,
   isDevToolsMenuEnabled,
   attachMinichatContextMenu,
   refreshTrayMenu,
