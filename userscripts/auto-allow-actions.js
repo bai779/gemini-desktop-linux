@@ -11,7 +11,8 @@ const WIDGET_ID = 'gdu-auto-allow-widget';
 const POPOVER_ID = 'gdu-auto-allow-popover';
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const CLICK_COOLDOWN_MS = 2500;
-const SCAN_INTERVAL_MS = 900;
+const SCAN_INTERVAL_MS = 2000;
+const BUTTON_SELECTOR = 'button, [role="button"], a.mdc-button, a.mat-mdc-button-base';
 
 const DEFAULT_CONFIG = {
   enabled: true,
@@ -616,6 +617,8 @@ let flashTimer = null;
 let observer = null;
 const pendingTimers = new Set();
 const clickedElements = new WeakMap();
+const shadowHosts = new Set();
+let shadowHostsInitialized = false;
 
 let widgetRoot = null;
 let widgetMainBtn = null;
@@ -651,10 +654,41 @@ function closestDeep(el, selector) {
   return null;
 }
 
+function collectShadowHostsFromNode(node) {
+  if (!node || node.nodeType !== 1) return;
+  if (node.shadowRoot) {
+    shadowHosts.add(node);
+  }
+  if (typeof node.querySelectorAll === 'function') {
+    const descendants = node.querySelectorAll('*');
+    for (let i = 0; i < descendants.length; i++) {
+      if (descendants[i].shadowRoot) {
+        shadowHosts.add(descendants[i]);
+      }
+    }
+  }
+}
+
 function collectButtonsDeep(root, result = []) {
   if (!root || typeof root.querySelectorAll !== 'function') return result;
-  const candidates = root.querySelectorAll('button, [role="button"], a.mdc-button, a.mat-mdc-button-base');
+  const candidates = root.querySelectorAll(BUTTON_SELECTOR);
   for (let i = 0; i < candidates.length; i++) result.push(candidates[i]);
+
+  if (root === document.body) {
+    if (!shadowHostsInitialized) {
+      collectShadowHostsFromNode(document.body);
+      shadowHostsInitialized = true;
+    }
+    for (const host of shadowHosts) {
+      if (!isElementConnected(host) || !host.shadowRoot) {
+        shadowHosts.delete(host);
+        continue;
+      }
+      collectButtonsDeep(host.shadowRoot, result);
+    }
+    return result;
+  }
+
   const allElements = root.querySelectorAll('*');
   for (let i = 0; i < allElements.length; i++) {
     const sr = allElements[i].shadowRoot;
@@ -727,11 +761,16 @@ function isElementConnected(el) {
   return false;
 }
 
-function isClickable(btn) {
+function isButtonCandidate(btn) {
   if (!btn || !isElementConnected(btn)) return false;
   if (btn.disabled || btn.getAttribute?.('aria-disabled') === 'true') return false;
   const lastClicked = clickedElements.get(btn);
   if (lastClicked && Date.now() - lastClicked < CLICK_COOLDOWN_MS) return false;
+  return true;
+}
+
+function isClickable(btn) {
+  if (!isButtonCandidate(btn)) return false;
 
   if (typeof window.getComputedStyle === 'function') {
     const style = window.getComputedStyle(btn);
@@ -889,10 +928,10 @@ function scanAndAllow() {
 
   for (let i = 0; i < buttons.length; i++) {
     const btn = buttons[i];
-    if (!isClickable(btn)) continue;
+    if (!isButtonCandidate(btn)) continue;
     const label = extractCleanLabel(btn);
     const score = scoreButton(label);
-    if (score <= 0 || !isSafeContext(btn, score)) continue;
+    if (score <= 0 || !isSafeContext(btn, score) || !isClickable(btn)) continue;
 
     const group = getActionGroupContainer(btn);
     const existing = bestByGroup.get(group);
@@ -1301,7 +1340,9 @@ function ensureWidget() {
   const target = findInlineMountTarget();
   if (target) {
     const root = ensureWidgetElement();
-    root.classList.remove('gdu-auto-allow-floating');
+    if (root.classList.contains('gdu-auto-allow-floating')) {
+      root.classList.remove('gdu-auto-allow-floating');
+    }
     if (target.mode === 'after') {
       const expectedNext = getNextSibling(target.anchor);
       if (root.parentElement !== target.container || expectedNext !== root) {
@@ -1319,7 +1360,9 @@ function ensureWidget() {
 
   if (allowFloatingFallback) {
     const root = ensureWidgetElement();
-    root.classList.add('gdu-auto-allow-floating');
+    if (!root.classList.contains('gdu-auto-allow-floating')) {
+      root.classList.add('gdu-auto-allow-floating');
+    }
     if (root.parentElement !== document.body) {
       document.body.appendChild(root);
     }
@@ -1379,11 +1422,19 @@ function start() {
         if (t && (widgetRoot?.contains?.(t) || popoverEl?.contains?.(t))) continue;
         if (m.type === 'childList' && m.addedNodes && m.addedNodes.length > 0) {
           sawChildList = true;
+          for (let j = 0; j < m.addedNodes.length; j++) {
+            collectShadowHostsFromNode(m.addedNodes[j]);
+          }
         } else if (m.type === 'attributes') {
           sawAttribute = true;
         }
       }
-      if (sawChildList) scheduleMount();
+      if (
+        sawChildList &&
+        (!widgetRoot || !isElementConnected(widgetRoot) || widgetRoot.classList.contains('gdu-auto-allow-floating'))
+      ) {
+        scheduleMount();
+      }
       if (config.enabled && (sawChildList || sawAttribute)) scheduleScan();
     });
     observer.observe(document.body, {
@@ -1397,7 +1448,7 @@ function start() {
   intervalId = setInterval(() => {
     if (disposed) return;
     if (config.enabled) scanAndAllow();
-    ensureWidget();
+    if (!document.hidden) ensureWidget();
   }, SCAN_INTERVAL_MS);
 
   scheduleScan();
@@ -1420,6 +1471,8 @@ return () => {
     clearTimeout(t);
   }
   pendingTimers.clear();
+  shadowHosts.clear();
+  shadowHostsInitialized = false;
   scanTimer = null;
   mountTimer = null;
   flashTimer = null;

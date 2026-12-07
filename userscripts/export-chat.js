@@ -1890,11 +1890,44 @@ document.addEventListener?.('keydown', onDocKeydown, true);
 
 injectMenuItems();
 
+const IGNORED_MUTATION_CONTAINERS =
+  '#gdu-export-modal, #gdu-export-toast, model-response, message-content, spark-thinking-steps, thinking-dots-animation, user-query';
 let observer = null;
+let menuInjectTimer = null;
+let disposed = false;
+
+function scheduleInjectMenuItems() {
+  if (disposed || menuInjectTimer) return;
+  menuInjectTimer = setTimeout(() => {
+    menuInjectTimer = null;
+    if (!disposed) injectMenuItems();
+  }, 80);
+}
+
+function hasRelevantMenuMutation(mutations) {
+  if (!Array.isArray(mutations)) return true;
+  for (let i = 0; i < mutations.length; i++) {
+    const m = mutations[i];
+    if (!m || !m.addedNodes || m.addedNodes.length === 0) continue;
+    const target = m.target && m.target.nodeType === 1 ? m.target : m.target?.parentElement;
+    if (target && typeof target.closest === 'function') {
+      try {
+        if (target.closest(IGNORED_MUTATION_CONTAINERS)) continue;
+      } catch {}
+    }
+    for (let j = 0; j < m.addedNodes.length; j++) {
+      if (m.addedNodes[j]?.nodeType === 1) return true;
+    }
+  }
+  return false;
+}
+
 const observeTarget = document.body || document.documentElement;
 if (typeof MutationObserver === 'function' && observeTarget) {
-  observer = new MutationObserver(() => {
-    injectMenuItems();
+  observer = new MutationObserver(mutations => {
+    if (hasRelevantMenuMutation(mutations)) {
+      scheduleInjectMenuItems();
+    }
   });
   observer.observe(observeTarget, {childList: true, subtree: true});
 }
@@ -1902,6 +1935,11 @@ if (typeof MutationObserver === 'function' && observeTarget) {
 geminiUserscript.log('mounted conversation export menu integration');
 
 return () => {
+  disposed = true;
+  if (menuInjectTimer) {
+    clearTimeout(menuInjectTimer);
+    menuInjectTimer = null;
+  }
   if (observer) {
     observer.disconnect();
     observer = null;

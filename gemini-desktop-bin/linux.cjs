@@ -282,6 +282,238 @@ function computeLayoutBounds(contentBounds, topBarHeight = 36, extraTopOffset = 
 const windowBoundsState = new WeakMap();
 const mainBoundsTracked = new WeakSet();
 const minichatBoundsTracked = new WeakSet();
+const renderThrottleTracked = new WeakSet();
+const renderThrottleWcs = new WeakSet();
+const BLUR_THROTTLE_GRACE_MS = 400;
+const UNFOCUSED_RAF_INTERVAL_MS = 250;
+
+function isBlurThrottleDisabled() {
+  return /^(1|true)$/i.test(String(process.env.GEMINI_DISABLE_BLUR_THROTTLE || '').trim());
+}
+
+function buildRenderThrottleBootstrap(unfocusedRafIntervalMs = UNFOCUSED_RAF_INTERVAL_MS) {
+  const intervalMs = Math.max(16, Math.round(Number(unfocusedRafIntervalMs) || UNFOCUSED_RAF_INTERVAL_MS));
+  return `(() => {
+  if (window.__geminiLinuxRenderThrottle) return window.__geminiLinuxRenderThrottle;
+  const STYLE_ID = 'gemini-linux-perf-throttle-style';
+  const UNFOCUSED_CLASS = 'gemini-linux-unfocused';
+  const INTERVAL_MS = ${intervalMs};
+  const CSS_TEXT = [
+    'thinking-dots-animation, .thinking-dots-animation { contain: layout paint; will-change: transform; }',
+    'gem-icon.spinning, .badge-icon.in-progress.spinning { will-change: transform; }',
+    'html.' + UNFOCUSED_CLASS + ' *, html.' + UNFOCUSED_CLASS + ' *::before, html.' + UNFOCUSED_CLASS + ' *::after { animation-play-state: paused !important; }',
+  ].join('\\n');
+
+  function ensureStyle() {
+    if (typeof document === 'undefined' || !document.getElementById) return;
+    if (document.getElementById(STYLE_ID)) return;
+    const parent = document.head || document.documentElement;
+    if (!parent || typeof document.createElement !== 'function') return;
+    const style = document.createElement('style');
+    style.id = STYLE_ID;
+    style.textContent = CSS_TEXT;
+    parent.appendChild(style);
+  }
+
+  ensureStyle();
+
+  const origRAF = typeof window.requestAnimationFrame === 'function'
+    ? window.requestAnimationFrame.bind(window)
+    : (cb => setTimeout(() => cb(typeof performance !== 'undefined' ? performance.now() : Date.now()), 16));
+  const origCAF = typeof window.cancelAnimationFrame === 'function'
+    ? window.cancelAnimationFrame.bind(window)
+    : (id => clearTimeout(id));
+
+  let seq = 0;
+  const entries = new Map();
+  const queuedIds = new Set();
+  let unfocused = false;
+  let throttleTimer = null;
+  let flushRafId = null;
+
+  function flushQueued(ts) {
+    flushRafId = null;
+    if (queuedIds.size === 0) return;
+    const ids = Array.from(queuedIds);
+    queuedIds.clear();
+    for (let i = 0; i < ids.length; i++) {
+      const id = ids[i];
+      const entry = entries.get(id);
+      if (!entry) continue;
+      entries.delete(id);
+      try {
+        entry.cb(ts);
+      } catch (err) {
+        try { console?.error?.('[linux-render-throttle]', err); } catch {}
+      }
+    }
+  }
+
+  function scheduleThrottledFlush() {
+    if (queuedIds.size === 0 || flushRafId !== null || throttleTimer !== null) return;
+    if (typeof document !== 'undefined' && document.hidden) {
+      flushRafId = origRAF(flushQueued);
+      return;
+    }
+    throttleTimer = setTimeout(() => {
+      throttleTimer = null;
+      if (queuedIds.size > 0 && flushRafId === null) {
+        flushRafId = origRAF(flushQueued);
+      }
+    }, INTERVAL_MS);
+  }
+
+  window.requestAnimationFrame = function throttledRequestAnimationFrame(cb) {
+    if (typeof cb !== 'function') {
+      return origRAF(cb);
+    }
+    const id = ++seq;
+    if (!unfocused || (typeof document !== 'undefined' && document.hidden)) {
+      const entry = {kind: 'native', nativeId: 0, cb};
+      entries.set(id, entry);
+      entry.nativeId = origRAF(ts => {
+        const cur = entries.get(id);
+        if (!cur) return;
+        entries.delete(id);
+        cur.cb(ts);
+      });
+      return id;
+    }
+    entries.set(id, {kind: 'queued', nativeId: 0, cb});
+    queuedIds.add(id);
+    scheduleThrottledFlush();
+    return id;
+  };
+
+  window.cancelAnimationFrame = function throttledCancelAnimationFrame(id) {
+    const entry = entries.get(id);
+    if (!entry) {
+      try { return origCAF(id); } catch { return; }
+    }
+    entries.delete(id);
+    if (entry.kind === 'native') {
+      origCAF(entry.nativeId);
+      return;
+    }
+    queuedIds.delete(id);
+    if (queuedIds.size === 0 && throttleTimer !== null) {
+      clearTimeout(throttleTimer);
+      throttleTimer = null;
+    }
+  };
+
+  function setUnfocused(next) {
+    const flag = Boolean(next);
+    ensureStyle();
+    if (unfocused !== flag) {
+      unfocused = flag;
+      document?.documentElement?.classList?.toggle?.(UNFOCUSED_CLASS, flag);
+    }
+    if (!flag) {
+      if (throttleTimer !== null) {
+        clearTimeout(throttleTimer);
+        throttleTimer = null;
+      }
+      if (queuedIds.size > 0 && flushRafId === null) {
+        flushRafId = origRAF(flushQueued);
+      }
+    }
+  }
+
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden && throttleTimer !== null) {
+        clearTimeout(throttleTimer);
+        throttleTimer = null;
+        if (queuedIds.size > 0 && flushRafId === null) {
+          flushRafId = origRAF(flushQueued);
+        }
+      }
+    });
+  }
+
+  window.__geminiLinuxRenderThrottle = {
+    setUnfocused,
+    isUnfocused: () => unfocused,
+  };
+  return window.__geminiLinuxRenderThrottle;
+})();`;
+}
+
+function attachWindowRenderThrottle(win) {
+  if (isBlurThrottleDisabled() || !win || win.isDestroyed?.() || renderThrottleTracked.has(win)) {
+    return false;
+  }
+  renderThrottleTracked.add(win);
+
+  let currentUnfocused = typeof win.isFocused === 'function' ? !win.isFocused() : false;
+  let blurTimer = null;
+
+  const clearBlurTimer = () => {
+    if (blurTimer !== null) {
+      clearTimeout(blurTimer);
+      blurTimer = null;
+    }
+  };
+
+  const syncTargetWc = (wc, nextUnfocused) => {
+    if (!wc || wc.isDestroyed?.() || typeof wc.executeJavaScript !== 'function') return;
+    if (!isGeminiMainPageUrl(wc.getURL?.())) return;
+    const code = `${buildRenderThrottleBootstrap()}\n;window.__geminiLinuxRenderThrottle?.setUnfocused(${JSON.stringify(Boolean(nextUnfocused))});`;
+    try {
+      Promise.resolve(wc.executeJavaScript(code, true)).catch(() => {});
+    } catch {}
+  };
+
+  const bindWc = wc => {
+    if (!wc || wc.isDestroyed?.() || wc.getType?.() === 'devtools') return;
+    if (!renderThrottleWcs.has(wc)) {
+      renderThrottleWcs.add(wc);
+      wc.on?.('dom-ready', () => {
+        syncTargetWc(wc, currentUnfocused);
+      });
+    }
+    syncTargetWc(wc, currentUnfocused);
+  };
+
+  const collectAndSync = nextUnfocused => {
+    currentUnfocused = Boolean(nextUnfocused);
+    const children = win.isDestroyed?.() ? [] : (win.contentView?.children || []);
+    for (const view of children) {
+      const wc = view?.webContents;
+      if (wc && !wc.isDestroyed?.() && !isInternalOverlayUrl(wc.getURL?.())) {
+        bindWc(wc);
+      }
+    }
+  };
+
+  collectAndSync(currentUnfocused);
+
+  win.on?.('blur', () => {
+    clearBlurTimer();
+    blurTimer = setTimeout(() => {
+      blurTimer = null;
+      if (win.isDestroyed?.() || win.isFocused?.()) return;
+      collectAndSync(true);
+    }, BLUR_THROTTLE_GRACE_MS);
+    blurTimer.unref?.();
+  });
+
+  win.on?.('focus', () => {
+    clearBlurTimer();
+    collectAndSync(false);
+  });
+
+  win.on?.('show', () => {
+    if (typeof win.isFocused !== 'function' || win.isFocused()) {
+      clearBlurTimer();
+      collectAndSync(false);
+    }
+  });
+
+  win.on?.('closed', clearBlurTimer);
+  return true;
+}
 
 function isWaylandSession() {
   return Boolean(process.env.WAYLAND_DISPLAY) || String(process.env.XDG_SESSION_TYPE || '').toLowerCase() === 'wayland';
@@ -376,6 +608,7 @@ function trackMainWindowBounds(win, onBoundsChange) {
   win.on('move', handleBoundsEvent);
   win.on('resize', handleBoundsEvent);
   win.on('closed', () => clearRestoreTimer(state));
+  attachWindowRenderThrottle(win);
 }
 
 function hideMainWindow(win) {
@@ -1733,6 +1966,8 @@ module.exports = {
   desktopSettingsLabel,
   trayDevToolsLabel,
   trackMainWindowBounds,
+  attachWindowRenderThrottle,
+  _buildRenderThrottleBootstrap: buildRenderThrottleBootstrap,
   hideMainWindow,
   showMainWindow,
   toggleMainWindow,

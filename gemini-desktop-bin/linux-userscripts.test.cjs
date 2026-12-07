@@ -1865,3 +1865,215 @@ test('built-in auto-allow-actions.js falls back to floating on main, migrates in
     wc._window.__geminiUserscripts.cleanupAll();
   }
 });
+
+test('built-in auto-allow-actions.js avoids redundant full-DOM walks, style flushes, and classList churn', async t => {
+  const realBuiltinDir = path.join(__dirname, '..', 'userscripts');
+  const {env} = makeTempEnv(t);
+  const appEmitter = new EventEmitter();
+  appEmitter.getLocale = () => 'zh_CN';
+
+  const mgr = userscripts._createManagerForTests({
+    env,
+    builtinDir: realBuiltinDir,
+    electron: {app: appEmitter},
+    console: {log() {}, warn() {}, error() {}},
+  });
+  mgr.saveConfig({enabled: false, autoReload: false, enabledBuiltins: ['auto-allow-actions.js']});
+
+  const wc = makeVmWebContents('https://gemini.google.com/app/chat-perf');
+  t.after(() => { try { wc._window.__geminiUserscripts?.cleanupAll?.(); } catch {} });
+  const {document, MiniElement, MiniText} = createMiniDomStub();
+  const h = (tag, attrs = {}, children = []) => {
+    const el = new MiniElement(tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      if (k === 'class') el.className = v;
+      else if (k === 'id') el.id = v;
+      else el.setAttribute(k, v);
+    }
+    for (const c of children) {
+      el.appendChild(typeof c === 'string' ? new MiniText(c) : c);
+    }
+    return el;
+  };
+
+  let styleCalls = 0;
+  const matchClicks = [];
+  const chatWin = h('chat-window', {}, []);
+  const ordinaryGroup = h('div', {}, []);
+  for (let i = 0; i < 20; i++) {
+    ordinaryGroup.appendChild(h('button', {}, [`普通按钮-${i}`]));
+  }
+  const allowBtn = h('button', {}, ['允许']);
+  allowBtn.addEventListener('click', () => matchClicks.push('允许'));
+  chatWin.appendChild(h('model-response', {}, [ordinaryGroup, allowBtn]));
+
+  const shareScreenBtn = h('share-screen-button', {}, [h('button', {}, ['共享屏幕'])]);
+  const leadingActions = h('div', {class: 'leading-actions-wrapper'}, [shareScreenBtn]);
+  document.body.appendChild(chatWin);
+  document.body.appendChild(h('div', {class: 'input-area-container'}, [leadingActions]));
+
+  let wildcardQueries = 0;
+  const origBodyQsa = document.body.querySelectorAll.bind(document.body);
+  document.body.querySelectorAll = sel => {
+    if (sel === '*') wildcardQueries++;
+    return origBodyQsa(sel);
+  };
+
+  let activeObserver = null;
+  class FakeCSSStyleSheet { replaceSync() {} }
+  class FakeMutationObserver {
+    constructor(cb) { this.cb = cb; activeObserver = this; }
+    observe() {}
+    disconnect() {}
+  }
+
+  const storageMap = new Map([
+    ['gemini-userscript:auto-allow-actions:config', JSON.stringify({clickDelayMs: 10})],
+  ]);
+
+  Object.assign(wc._ctx, {
+    document,
+    location: {href: 'https://gemini.google.com/app/chat-perf', pathname: '/app/chat-perf'},
+    innerWidth: 1280,
+    innerHeight: 800,
+    setInterval,
+    clearInterval,
+    CSSStyleSheet: FakeCSSStyleSheet,
+    MutationObserver: FakeMutationObserver,
+    getComputedStyle: () => {
+      styleCalls++;
+      return {display: 'inline-flex', visibility: 'visible', pointerEvents: 'auto', opacity: '1'};
+    },
+    localStorage: {
+      getItem: k => (storageMap.has(k) ? storageMap.get(k) : null),
+      setItem: (k, v) => storageMap.set(k, String(v)),
+    },
+  });
+  wc._window.self = wc._window;
+  wc._window.top = wc._window;
+
+  await mgr.injectIntoWebContents(wc);
+  await new Promise(r => setTimeout(r, 200));
+
+  assert.deepEqual(matchClicks, ['允许']);
+  assert.equal(styleCalls, 2, 'getComputedStyle should only be called for the single matched button (scan + click)');
+  assert.equal(wildcardQueries, 1, 'initial shadow host discovery should only run querySelectorAll("*") once');
+
+  // Track widget className churn across subsequent DOM mutations
+  const widget = document.querySelector('#gdu-auto-allow-widget');
+  assert.ok(widget);
+  let classListWrites = 0;
+  const rawClassList = widget.classList;
+  Object.defineProperty(widget, 'classList', {
+    configurable: true,
+    get() {
+      return {
+        contains: cls => rawClassList.contains(cls),
+        add: (...clss) => { classListWrites++; return rawClassList.add(...clss); },
+        remove: (...clss) => { classListWrites++; return rawClassList.remove(...clss); },
+      };
+    },
+  });
+
+  // Trigger multiple mutations (e.g. text streaming inside model-response)
+  const newSpan = h('span', {}, ['流式输出']);
+  chatWin.appendChild(newSpan);
+  activeObserver.cb([{type: 'childList', target: chatWin, addedNodes: [newSpan]}]);
+  activeObserver.cb([{type: 'attributes', target: chatWin, attributeName: 'class'}]);
+  await new Promise(r => setTimeout(r, 200));
+
+  assert.equal(styleCalls, 2, 'no extra style flushes when no new matching buttons appear');
+  assert.equal(classListWrites, 0, 'inline widget must not rewrite classList redundantly');
+  // Note: collectShadowHostsFromNode scans newly added node itself (not document.body), so document.body wildcardQueries stays 1
+  assert.equal(wildcardQueries, 1, 'repeated scans must not re-run document.body.querySelectorAll("*")');
+
+  wc._window.__geminiUserscripts.cleanupAll();
+});
+
+test('built-in export-chat.js skips streaming chat mutations and debounces menu injection', async t => {
+  const realBuiltinDir = path.join(__dirname, '..', 'userscripts');
+  const {env} = makeTempEnv(t);
+  const appEmitter = new EventEmitter();
+  appEmitter.getLocale = () => 'zh_CN';
+
+  const mgr = userscripts._createManagerForTests({
+    env,
+    builtinDir: realBuiltinDir,
+    electron: {app: appEmitter},
+    console: {log() {}, warn() {}, error() {}},
+  });
+  mgr.saveConfig({enabled: false, autoReload: false, enabledBuiltins: ['export-chat.js']});
+
+  const wc = makeVmWebContents('https://gemini.google.com/app/test-debounce');
+  t.after(() => { try { wc._window.__geminiUserscripts?.cleanupAll?.(); } catch {} });
+  const {document, MiniElement, MiniText} = createMiniDomStub();
+  const h = (tag, attrs = {}, children = []) => {
+    const el = new MiniElement(tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      if (k === 'class') el.className = v;
+      else if (k === 'id') el.id = v;
+      else el.setAttribute(k, v);
+    }
+    for (const c of children) {
+      el.appendChild(typeof c === 'string' ? new MiniText(c) : c);
+    }
+    return el;
+  };
+
+  const responseNode = h('model-response', {}, [
+    h('message-content', {}, [h('div', {class: 'markdown'}, ['initial'])]),
+  ]);
+  document.body.appendChild(responseNode);
+
+  let qsaCalls = 0;
+  const origDocQsa = document.querySelectorAll.bind(document);
+  document.querySelectorAll = sel => {
+    qsaCalls++;
+    return origDocQsa(sel);
+  };
+
+  let activeObserver = null;
+  class FakeCSSStyleSheet { replaceSync() {} }
+  class FakeMutationObserver {
+    constructor(cb) { this.cb = cb; activeObserver = this; }
+    observe() {}
+    disconnect() {}
+  }
+
+  Object.assign(wc._ctx, {
+    document,
+    location: {href: 'https://gemini.google.com/app/test-debounce'},
+    innerWidth: 1280,
+    innerHeight: 800,
+    CSSStyleSheet: FakeCSSStyleSheet,
+    MutationObserver: FakeMutationObserver,
+    localStorage: {getItem: () => null, setItem() {}},
+  });
+
+  await mgr.injectIntoWebContents(wc);
+  const initialCalls = qsaCalls;
+  assert.ok(initialCalls >= 1);
+
+  // Streaming nodes inside model-response / thinking-dots-animation must be ignored
+  const streamEl = h('span', {}, ['chunk']);
+  responseNode.appendChild(streamEl);
+  activeObserver.cb([
+    {type: 'childList', target: responseNode, addedNodes: [streamEl]},
+    {type: 'childList', target: new MiniText('txt'), addedNodes: []},
+  ]);
+  await new Promise(r => setTimeout(r, 120));
+  assert.equal(qsaCalls, initialCalls, 'streaming mutations inside model-response should not trigger injectMenuItems');
+
+  // Dynamically adding conversation menu should debounce and inject menu item
+  const deleteItem = h('gem-menu-item', {role: 'menuitem', 'data-test-id': 'delete-button'}, ['删除']);
+  const dynMenu = h('gem-menu', {class: 'conversation-actions-gem-menu', role: 'menu'}, [deleteItem]);
+  const convActions = h('conversation-actions-icon', {}, [dynMenu]);
+  document.body.appendChild(convActions);
+  activeObserver.cb([{type: 'childList', target: document.body, addedNodes: [convActions]}]);
+
+  await new Promise(r => setTimeout(r, 120));
+  assert.ok(qsaCalls > initialCalls);
+  assert.ok(dynMenu.querySelector('#gdu-export-menu-item'), 'export menu item should be injected after debounce');
+
+  wc._window.__geminiUserscripts.cleanupAll();
+});
