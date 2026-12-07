@@ -1226,5 +1226,35 @@
       "pattern": "$APP.enableSandbox()"
     },
     "fix": "($APP.enableSandbox(), require(\"./linux-userscripts.cjs\").configureCdp())"
+  },
+  {
+    "id": "linux-disable-stale-shell-reload",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {
+      "pattern": "$TE($N) && !(!$T && Date.now() - $GR < $UD)",
+      "inside": {
+        "kind": "function_declaration",
+        "has": {"pattern": "\"Reloading Gemini shell, force:\"", "stopBy": "end"},
+        "stopBy": "end"
+      }
+    },
+    "fix": "$T && $TE($N)"
+  },
+  {
+    "id": "linux-disable-open-conversation-stale-reload",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {
+      "pattern": {"context": "let $R = Date.now() - $GR >= $UD", "selector": "variable_declarator"},
+      "inside": {
+        "kind": "function_declaration",
+        "has": {"pattern": "\"gemini:open-conversation\"", "stopBy": "end"},
+        "stopBy": "end"
+      }
+    },
+    "fix": "$R = !1"
   }
 ]
