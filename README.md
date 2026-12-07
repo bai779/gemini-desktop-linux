@@ -2,7 +2,7 @@
 
 中文 | [English](README.en.md)
 
-Google 官方 Gemini 桌面应用的非官方 Linux 移植版，面向 `x86_64`。项目以 Windows Teamfood `1.25.1` 为上游，通过 Electron 运行官方应用资源，并用 Rust 原生模块和 Go 连接器实现 Linux 桌面集成与本地 Tasks。
+Google 官方 Gemini 桌面应用的非官方 Linux 移植版，面向 `x86_64`。项目以 Windows Teamfood `1.25.4` 为上游，通过 Electron 运行官方应用资源，并用 Rust 原生模块和 Go 连接器实现 Linux 桌面集成与本地 Tasks。
 
 ## 安装
 
@@ -35,12 +35,12 @@ yay -S gemini-desktop-linux-git   # 开发版（跟踪最新 main 分支）
 
 ## 本地 Tasks
 
-当前已支持通过系统浏览器完成原生 OAuth 登录（包含 `drive` 作用域），连接器会自动复用该账号凭证；从 `1.24.6` 升级的已有账号会提示重新授权一次以补齐 Google Drive 权限。仅在未启用原生登录回退模式时，才需进入 **设置 → Tasks → 授权 Tasks** 在浏览器里完成单独授权，随后连接要交给任务访问的文件夹。连接器可自动刷新授权令牌，连接目录、搜索设置与备份失败告警设置按账号保存。
+当前已支持通过系统浏览器完成原生 OAuth 登录（包含 `drive` 作用域），连接器会自动复用该账号凭证；从 `1.24.6` 升级的已有账号会提示重新授权一次以补齐 Google Drive 权限。仅在未启用原生登录回退模式时，才需进入 **设置 → Tasks → 授权 Tasks** 在浏览器里完成单独授权，随后连接要交给任务访问的文件夹。连接器可自动刷新授权令牌，连接目录、搜索设置与备份失败告警设置按账号保存；退出账号时会中止并等待该账号在途会话结束，同时清理对应账号的任务目录与备份属主标记（连接器离线时也会持久化 `pendingPurge` 标记并在后续启动或定时清理中自动重试）。
 
-- **文件与命令**支持目录浏览、查找、读写、内容替换、运行命令及查看命令状态；`view_file` / `read_file` 支持图片、PDF、Office 文档和音视频多模态附件（自动上传 Scotty 并在图片超限时自动降采样），`write_to_file` 支持通过 `DownloadUri` 下载聊天附件落盘。受支持的文件编辑会在写入前备份原文件（默认关闭，可在 **设置 → Tasks** 中开启**文件修改前备份**），任务备份在最近一次备份后保留 24 小时，可在对话中打开对应备份目录，并可在设置中控制**备份失败时提醒**；连接文件夹时会拒绝根目录 `/` 并在选择用户主目录或其上层目录时弹出确认。设置中可分别控制命令沙箱和文件访问范围，默认限制文件工具访问已连接目录。
+- **文件与命令**支持目录浏览、查找、读写、内容替换、运行命令及查看命令状态；相邻对话轮次会保留活跃的连接器会话（按 key 延迟宽限并在续轮时无缝交接），批量只读工具调用并行执行。`view_file` / `read_file` 支持图片、PDF、Office 文档和音视频多模态附件（自动上传 Scotty 并在图片超限时自动降采样），`write_to_file` 支持通过 `DownloadUri` 下载聊天附件落盘。受支持的文件编辑会在写入前备份原文件（默认关闭，可在 **设置 → Tasks** 中开启**文件修改前备份**），任务备份在最近一次备份后保留 24 小时，可在对话中打开对应备份目录，并可在设置中控制**备份失败时提醒**；连接文件夹时会拒绝根目录 `/` 并在选择用户主目录或其上层目录时弹出确认。设置中可分别控制命令沙箱和文件访问范围，默认限制文件工具访问已连接目录。
 - **Google Drive** 支持 `download_from_drive`、`export_from_drive`（支持 `csv`/`docx`/`html`/`pdf`/`pptx`/`txt`/`xlsx` 导出）和 `upload_to_drive`（支持 28 种上传 MIME 类型与 12 种 Workspace 转换格式，单次传输上限 100 MiB，上传至共享文件夹或共享云端硬盘前需用户确认）。
 - **Python** 使用 PATH 中的 `python3` 执行 `run_python`，沿用本地命令的沙箱设置。
-- **本地 MCP** 基于官方 MCP Go SDK（`v1.9.0`），通过 stdio、Streamable HTTP 或 Legacy SSE 启动或连接已配置的服务，在 Tasks 中发现和调用它们的工具，并将工具返回的图片、音频和资源作为多模态附件传给模型。在 `${XDG_CONFIG_HOME:-~/.config}/gemini-desktop/mcp_config.json` 中配置 `mcpServers`（也可在 **设置 → Tasks** 中开启接入 Antigravity `~/.gemini/config/mcp_config.json`）。每个服务填写 `command`（或远程 `url`/`serverUrl`，可选 `type: "sse"`），可选填写 `args`、`env`、`cwd`、`headers` 等。
+- **本地 MCP** 基于官方 MCP Go SDK（`v1.9.0`），通过 stdio、Streamable HTTP 或 Legacy SSE 启动或连接已配置的服务，在 Tasks 中发现和调用它们的工具（支持并行初始化与列举服务并在相邻轮次间保持 MCP 客户端常驻），并将工具返回的图片、音频和资源作为多模态附件传给模型。在 `${XDG_CONFIG_HOME:-~/.config}/gemini-desktop/mcp_config.json` 中配置 `mcpServers`（也可在 **设置 → Tasks** 中开启接入 Antigravity `~/.gemini/config/mcp_config.json`）。每个服务填写 `command`（或远程 `url`/`serverUrl`，可选 `type: "sse"`），可选填写 `args`、`env`、`cwd`、`headers` 等。
 - **浏览器工具**默认关闭。在 **设置 → Tasks** 中打开 **内置浏览器工具（CDP）** 后，Tasks 可通过本机 Chrome 或 Cromite 操作标签页、导航、点击、输入、获取页面快照和截图。脚本执行需另行打开 **允许 Gemini 在页面上运行脚本**。连接器会探测本机 `9222` 和 `9223` 端口，也可通过 `GEMINI_BROWSER_CDP_URL` 或 `browser.json` 中的 `cdpUrl` 指定端点。仅对可信的浏览器会话开放本机 CDP。
 
 命令隔离使用 `bubblewrap`，建议安装并确保系统支持所需的命名空间。`bubblewrap` 不可用时，连接器会回退到受控工作目录和精简环境变量，此时缺少命名空间隔离。
@@ -78,13 +78,13 @@ make test
 <details>
 <summary>展开上游版本跟进验证流程与功能改动检查矩阵</summary>
 
-> 覆盖提交范围：`75953f2..2d1678b`（共 103 个提交）
+> 覆盖提交范围：`75953f2..f81c128`（共 111 个提交）
 
 ### 上游版本跟进验证流程
 
 1. **构建与补丁锚点校验**
    - 用 `make check-upstream` 查询 Google Omaha 提供的 Windows（`prod` / `teamfood` / `dogfood` / `dev`，各查 `x64` 和 `arm64`）与 macOS（`prod` / `teamfood` / `dogfood`，`arm64`）渠道版本，并分别与 `PKGBUILD` 的 `pkgver` 及本地 macOS 快照比较。该命令仅查询版本，发现更新后另行获取对应的 CRX3。
-   - 替换上游包后，先核对 [`gemini-desktop-bin/prepare.cjs`](gemini-desktop-bin/prepare.cjs) 中 `src/main.js` 的 SHA256 预期值与 [`gemini-desktop-bin/linux-patches.json`](gemini-desktop-bin/linux-patches.json) 全部 `ast-grep` 规则（当前 88 条）的 `expectedMatches` 数量是否仍精确匹配，并排查每条 `fix` 中的压缩标识符是否漂移。
+   - 替换上游包后，先核对 [`gemini-desktop-bin/prepare.cjs`](gemini-desktop-bin/prepare.cjs) 中 `src/main.js` 的 SHA256 预期值与 [`gemini-desktop-bin/linux-patches.json`](gemini-desktop-bin/linux-patches.json) 全部 `ast-grep` 规则（当前 94 条）的 `expectedMatches` 数量是否仍精确匹配，并排查每条 `fix` 中的压缩标识符是否漂移。
    - 运行 `make test` 验证 JS 语法（`prepare.cjs`、`linux.cjs`、`linux-auth.cjs`、`linux-userscripts.cjs`、`linux-settings-userscripts.js`）、`linux-userscripts.test.cjs` 单测、Go 连接器单测（`go test ./...`）及 Rust 原生模块（`cargo check --locked`）。
    - 运行 `DEV_PREPARE_ONLY=1 make dev` 完成 CRX3 解包、补丁应用与 N-API 模块编译加载校验（确认 `gemini_native.node` 的 `ping()` 返回 `gemini-native-linux`）。
 2. **协议与上游变更比对**
@@ -96,21 +96,21 @@ make test
 
 ### 功能改动与回归检查矩阵
 
-#### 1. 上游 `1.24.6` / `1.25.1` 移植与仓库架构重组
+#### 1. 上游 `1.24.6` / `1.25.1` / `1.25.4` 移植与仓库架构重组
 
-- **涉及提交**：`a654d12`、`718ce7d`、`8b13a1b`、`57615b8`、`f4dd74d`、`8299672`、`849e0e4`、`a9196df`、`4aff1c3`、`a1bbb35`、`e477cfd`、`222ee45`、`8be80af`、`e4bcea6`
+- **涉及提交**：`a654d12`、`718ce7d`、`8b13a1b`、`57615b8`、`f4dd74d`、`8299672`、`849e0e4`、`a9196df`、`4aff1c3`、`a1bbb35`、`e477cfd`、`222ee45`、`8be80af`、`e4bcea6`、`f81c128`
 - **主要改动**：
-  - 从 `1.21.1` 旧目录布局（`linux-desktop/`、`agy-gemini/`、`packaging/`）迁移至以 Windows Teamfood 为上游的统一 [`gemini-desktop-bin/`](gemini-desktop-bin/) 架构（`prepare.cjs` + `linux-patches.json` + `linux.cjs` + `native*.rs` + Go `connector/`），并已从 `1.24.6` 升级至 `1.25.1`（`e4bcea6`：更新 `src/main.js` SHA256、重审并同步全部 82 条 `ast-grep` 规则及 `PKGBUILD`/`.SRCINFO`）。
+  - 从 `1.21.1` 旧目录布局（`linux-desktop/`、`agy-gemini/`、`packaging/`）迁移至以 Windows Teamfood 为上游的统一 [`gemini-desktop-bin/`](gemini-desktop-bin/) 架构（`prepare.cjs` + `linux-patches.json` + `linux.cjs` + `native*.rs` + Go `connector/`），经 `1.24.6`、`1.25.1`（`e4bcea6`）升级至 `1.25.4`（`f81c128`：更新 `src/main.js` SHA256、重审并同步全部 94 条 `ast-grep` 规则及 `PKGBUILD`/`.SRCINFO`）。
   - 移除连接器源码符号链接，将 `PKGBUILD` 切换至 GitHub 源码源 `gemini-desktop-linux`，精简仓库跟踪目录并更新文档说明。
-  - 上游 `1.25.1` Windows 产物内置 Electron `45.5.0`；鉴于 Arch `extra` 仓库当前最新稳定版仍为 `electron44`（`44.11.2-1`），Arch 包与内置 Electron 发行包暂继续使用 `44.11.2`。
+  - 上游 `1.25.4` Windows 产物内置 Electron `45.6.1`；鉴于 Arch `extra` 仓库当前最新稳定版仍为 `electron44`（`44.11.2-1`），Arch 包与内置 Electron 发行包暂继续使用 `44.11.2`。
 - **回归验证项**：
-  - `prepare.cjs` 能严格匹配并应用全部 88 条 `ast-grep` 补丁，无匹配漂移、漏改或残留旧版压缩标识符。
-  - `gemini_native.node` 在系统 `electron44` 与内置 Electron 环境下均能正常加载，且运行 `1.25.1` 资源无 Electron 44/45 兼容报错。
+  - `prepare.cjs` 能严格匹配并应用全部 94 条 `ast-grep` 补丁，无匹配漂移、漏改或残留旧版压缩标识符。
+  - `gemini_native.node` 在系统 `electron44` 与内置 Electron 环境下均能正常加载，且运行 `1.25.4` 资源无 Electron 44/45 兼容报错。
   - 上游内置自动更新（检查、安装、定时器、通知及 staged update：`linux-check-updates` 等规则）保持禁用且不会弹窗报错。
 
 #### 2. 桌面窗口框架、顶栏布局、快捷键、窗口记忆与多语言本地化
 
-- **涉及提交**：`a654d12`、`718ce7d`、`20eace9`、`66e7419`、`8bf691e`、`97cd068`、`32124b2`、`561e9f3`、`0718db6`、`e4bcea6`、`c4c126e`、`039f6ee`、`9245581`、`b4ebc50`、`2d1678b`
+- **涉及提交**：`a654d12`、`718ce7d`、`20eace9`、`66e7419`、`8bf691e`、`97cd068`、`32124b2`、`561e9f3`、`0718db6`、`e4bcea6`、`c4c126e`、`039f6ee`、`9245581`、`b4ebc50`、`2d1678b`、`f81c128`
 - **主要改动**：
   - 启用 Linux 原生窗口边框（`linux-native-window-frame`）并禁用 Windows titlebar overlay 更新（`linux-disable-titlebar-overlay-update`），提高 `BaseWindow` max listeners 上限（`linux-basewindow-max-listeners`）。
   - 修复顶栏与主视图/返回栏/登录页坐标重叠，并在原生边框下精简顶栏高度与布局（`linux-topbar-*`、`linux-mainview-bounds-layout`、`linux-backbar-bounds-layout`、`linux-signin-bounds-layout`、`97cd068`）；随后移除自定义顶栏、启用自动隐藏原生菜单，并在 Preferences 菜单注入“桌面版设置”入口（`32124b2`）。
@@ -119,6 +119,7 @@ make test
   - 为 Linux 自定义 Tasks、命令沙箱、全文件系统访问、CDP 浏览器工具、脚本执行与 Antigravity MCP 设置项补充 `en`/`zh_CN`/`zh_TW`/`ja`/`ko` 本地化消息并同步覆盖 `src/_locales/*/messages.json` 文案（`20eace9`、`66e7419`）；后续 `9245581` 补充了“文件修改前备份”（`fileBackups`，默认关闭）的多语言文案与设置开关 UI。
   - 跟进上游 `1.25.1`（`e4bcea6`）：`linux.cjs` `start()` 发射 `PIPE_CONNECTED` 辅助管道事件；`linux-settings-tasks-ui` 适配新版 `settings.js` 并与新增的 `#backup-alert-setting-item` / `FAILED_DRIVE_ROOT` 提示共存、在切换沙箱策略时同步更新前端缓存；上游 Speak to Window 迁移至 `S3_GRPC`（内置 `@grpc/grpc-js`）并移除 `context_collector`（`native.rs` 保留 `getForegroundAppInfo` 供 X11 全屏快捷键抑制使用）；上游 `src/_locales/*/messages.json` 新增 13 个备份与目录确认文案键（上游 `zh_CN`/`zh_TW` 暂保留英文回退文本）。
   - 桌面端设置页改为占满主窗口的全页视图（`linux-narrow-settings-layout` 扩展，保留 960px 舒适内容宽与窄屏横向滚动导航，`b4ebc50`）；系统托盘菜单新增“重新加载 Gemini”操作（`reloadMainWindow`，优先无缓存重载当前页面，离线页或未就绪时触发回退重载，`2d1678b`）。
+  - 跟进上游 `1.25.4`（`f81c128`）：Speak to Window 新增 `stc_pcm_worklet.js`、错误 toast/重试、注入失败剪贴板回退、8 个 STC 本地化词条及 `ms-settings:sound`（通过 `linux.cjs` `openSettings('sound')` 映射 KDE/GNOME 声音设置）；设置页补齐 `role="tab"`/`tabpanel`/`switch` ARIA 属性、方向键导航及动态移除 Tasks 页签（同步到 `linux-settings-userscripts.js` 与 `linux-settings-tasks-ui`）；适配 Mini Chat `minichat:anchor-changed`/`anchor-subscribe`、传参重构后的状态辅助函数与 `preload.js` `gemini:account-switcher-available`。
 - **回归验证项**：
   - 主窗口与 Mini Chat 拖动/缩放、关闭到托盘再唤起、完整重启后尺寸与位置准确恢复且不超出当前屏幕工作区；Mini Chat 多次关闭重开不卡死。
   - 顶栏无 Windows 伪窗口控制按钮残留，不遮挡网页顶部控件、返回条或登录视图。
@@ -127,12 +128,13 @@ make test
 
 #### 3. XDG 目录规范与 Electron `userData` 统一
 
-- **涉及提交**：`fa0b0b4`、`e4bcea6`
+- **涉及提交**：`fa0b0b4`、`e4bcea6`、`f81c128`
 - **主要改动**：
   - 统一配置与 Electron `userData` 至 `${XDG_CONFIG_HOME:-~/.config}/gemini-desktop/`（Electron 数据位于 `electron/` 子目录，并兼容迁移旧 `~/.config/Gemini` 数据）。
   - 已连接目录与任务数据（含任务备份）使用 `XDG_DATA_HOME/gemini-desktop`，应用日志与连接器日志使用 `XDG_STATE_HOME/gemini-desktop`，云端技能缓存使用 `XDG_CACHE_HOME/gemini-desktop`。
   - 对齐 [`gemini-desktop-bin/gemini-desktop`](gemini-desktop-bin/gemini-desktop) 启动包装脚本及 `scripts/build.sh` 中的 `DEV_ISOLATED=1` 隔离目录环境变量。
   - 跟进上游 `1.25.1` 新增的 `gemini:open-backup-folder`（`e4bcea6`）：新增 `linux-backup-folder-root` 规则与 `linux.cjs` `dataDir()`/`tasksDir()`，将备份目录校验根路径从上游硬编码的 `~/.gemini/tasks` 对齐至 `${XDG_DATA_HOME:-~/.local/share}/gemini-desktop/tasks`。
+  - 跟进上游 `1.25.4` 离线登出清理（`f81c128`）：`linux-connector-state-dir` 将 `pending_clear_accounts.json` 与离线 `connected_folders.json` 清理定位到 `${XDG_DATA_HOME:-~/.local/share}/gemini-desktop`，并通过 `linux-connector-offline-purge`（`offlinePurgeAccount`）仅移除目标账号的 `tasks/` 子目录而不影响其他已登录账号。
 - **回归验证项**：
   - `DEV_ISOLATED=1 make dev` 运行时完全隔离在 `.tmp/dev/home/`，不读写宿主 `~/.config/gemini-desktop` 等真实目录。
   - 生产运行生成的 `logs/gemini.log`、`connector.log`、`mcp_config.json`、`electron/` 会话与配置均落在标准 XDG 路径下，从旧目录升级时登录状态与已连接目录正常迁移；在普通 XDG 与 `DEV_ISOLATED=1` 环境下通过 `gemini:open-backup-folder` 均能正常打开任务备份目录并拒绝越界路径。
@@ -157,7 +159,7 @@ make test
 
 #### 5. 本地 Tasks 连接器核心、gRPC 通信与 P0 安全加固
 
-- **涉及提交**：`718ce7d`、`7cb0da7`、`3d7c7e4`、`57615b8`、`cdd2db0`、`97de29e`、`782cbaa`、`561e9f3`、`8b50245`、`ffe8ba5`、`455cd27`、`e4bcea6`、`9245581`
+- **涉及提交**：`718ce7d`、`7cb0da7`、`3d7c7e4`、`57615b8`、`cdd2db0`、`97de29e`、`782cbaa`、`561e9f3`、`8b50245`、`ffe8ba5`、`455cd27`、`e4bcea6`、`9245581`、`2180c38`、`1262d90`、`bce9c6b`、`f81c128`
 - **主要改动**：
   - 实现 Go 连接器（[`gemini-desktop-bin/connector/`](gemini-desktop-bin/connector/)）按需拉起、Unix Socket IPC 通信及平台适配补丁（`linux-connector-*`），并加固 UDS 关闭流程及首次连接时主动通知目录 UI 同步状态（`8b50245`）。
   - 修正 `GeminiNotifyService` gRPC 服务路径，支持 `HTTPS_PROXY`/`HTTP_PROXY`/`NO_PROXY` 代理环境变量及独立 `connector.log` 输出（`3d7c7e4`）。
@@ -168,18 +170,22 @@ make test
   - 限制子进程继承标准输出／错误管道造成的退出等待。命令与 Python 工具的等待响应可随请求取消而返回，命令输出截断和 Protobuf 字符串编码均处理无效 UTF-8。可用 `GEMINI_CONNECTOR_TOOL_LOG` 调整工具日志详细程度，显式的 `--tool_log_detail` 优先（`455cd27`）。
   - 跟进上游 `1.25.1`（`e4bcea6`）：`native.rs` 的 `open_current_user_named_pipe_fd` 新增可选 `expected_pid` 参数并通过 `SO_PEERCRED` 校验 `cred.pid`；连接器实现 24 小时备份保留期与 14 天未使用任务清理、按账号持久化 `alertOnBackupFailure`（默认开启，关闭时备份失败记录 `skipped` 并放行编辑）、备份目录 `.owner` 属主记录与退出登录 `DropBackupOwners` 清理、`GET_BACKUP_INFO`（要求存在真实备份文件才返回 `has_backups: true`）与 `SET_ALERT_ON_BACKUP_FAILURE` IPC、`LIST_FOLDERS` 补充 `alert_on_backup_failure`/`account_key`、`MOUNT_FOLDER` 支持 `confirmed_path` 并拒绝 `/` 根目录返回 `FAILED_DRIVE_ROOT`、`BACKUP_OUTCOME` 统一 snake_case 工具名；同步修复 `grpc.go` 中 `Stream.stopCancel` 竞态并将 `linux-tasks-auth-fields` 合并为单点匹配。
   - 新增默认关闭的文件修改前备份总开关（`9245581`）：在设置页与策略中新增 `fileBackups`（默认 `false`，支持环境变量 `GEMINI_ENABLE_FILE_BACKUPS` 覆盖，并通过 `SET_SANDBOX_POLICY` 的 `file_backups` 字段热同步给连接器）；关闭时编辑跳过备份且不触发备份失败告警，开启后沿用 24 小时备份保留与 `alertOnBackupFailure` 逻辑。
+  - 相邻轮次会话保留（`2180c38`、`1262d90`）：为每个会话键增加移除宽限期与续轮交接（`handoff`），并在 `ConnectAck` 时重试失败会话，避免多轮工具调用之间频繁重建流。
+  - 批量只读工具调用并行化（`bce9c6b`）：连接器对同批次只读工具调用并发分发执行以降低多步检索延迟。
+  - 跟进上游 `1.25.4` 登出清理加固（`f81c128`）：`native.rs` `remove_tree_best_effort` 改为返回 `bool` 并使用 `symlink_metadata` 避免跟随符号链接；主进程新增离线清理规则（`linux-connector-state-dir`、`linux-connector-ipc-ic`、`linux-connector-ipc-sg`、`linux-connector-pending-clears-read/write`、`linux-connector-offline-purge`）；Go 连接器新增 `SessionManager.AbortAccountAndWait`、`FolderStore` `PendingPurge` / `RetryPendingPurges` 及 `ClearAccount` 按账号任务目录清理（先清令牌并中止等待会话，失败保留 `pendingPurge` 标记并在启动/定时清理重试）。
 - **回归验证项**：
   - 启用本地 Tasks 时连接器按需拉起，`openCurrentUserNamedPipeFd` 仅接受同 UID 且匹配受管 PID 的连接器 UDS；代理环境下设备注册（`RegisterDevice`）、心跳与双向流正常工作，`connector.log` 按预期大小轮转。
   - 运行任务时增删容器网卡，或在后台刷新令牌，确认健康的任务流不会误报 `Client stream disconnected`。断网恢复及休眠唤醒后能重连，同一对话的下一轮工具调用能重新建立任务流。
   - 文件访问受限状态下，`list_dir`、`view_file`、`write_to_file`、`replace_file_content`、`multi_replace_file_content`、`find_by_name`、`grep_search`、`find_folders`、`connect_folders` 均拒绝越界路径与 symlink 逃逸；尝试连接 `/` 根目录返回 `FAILED_DRIVE_ROOT` 并弹出提示，连接用户主目录或其上层目录时弹出确认；开启全文件系统开关后注册上报 capability `497`。
   - 默认关闭文件备份时编辑文件不生成备份；开启**文件修改前备份**（`fileBackups: true`）后，覆写/替换前正确生成 24 小时保留期的备份并写入 `.owner`，仅存在 `.owner` 无备份文件时 `GET_BACKUP_INFO` 返回 `has_backups: false`，退出登录后清理属主标记；切换**备份失败时提醒**后按预期拦截或放行写入；命令工具（`run_command`、`command_status`、`send_command_input`）遵守沙箱策略且命令结束或超时后无僵尸进程残留。
   - 启动会留下持有输出管道的后台子进程的命令，确认主命令退出后能及时返回；取消工具请求时等待能结束。用含多字节字符和非法字节的输出验证截断及 Protobuf 响应，确认返回合法 UTF-8 且任务流继续工作。
+  - 退出账号时确认先中止对应账号在途会话再清理该账号 `tasks/` 目录与 `.owner` 标记（保留其他账号数据），连接器离线时写入 `pendingPurge` 并在下次启动或定期清理时完成补清。
 
 #### 6. 连接器扩展工具：本地 MCP、`run_python`、CDP 浏览器工具、云端技能、多模态附件与 Google Drive
 
-- **涉及提交**：`57615b8`、`85f9308`、`1a53316`、`d1d44f5`、`9a8c430`、`def81f0`、`b3084fc`、`ddb9216`、`e4bcea6`
+- **涉及提交**：`57615b8`、`85f9308`、`1a53316`、`d1d44f5`、`9a8c430`、`def81f0`、`b3084fc`、`ddb9216`、`e4bcea6`、`bce9c6b`
 - **主要改动**：
-  - **本地 MCP**（`57615b8`、`85f9308`、`def81f0`、`ddb9216`）：支持 `list_mcp` / `list_mcp_servers` 别名与 `execute_mcp`，已迁移至官方 `github.com/modelcontextprotocol/go-sdk v1.9.0`（支持 stdio、Streamable HTTP 与 Legacy SSE 自动回退，并将工具返回的图片/音频/资源经 Scotty 上传为 `FunctionResponse.Attachments`），并在设置页提供接入 Antigravity `~/.gemini/config/mcp_config.json` 开关。
+  - **本地 MCP**（`57615b8`、`85f9308`、`def81f0`、`ddb9216`、`bce9c6b`）：支持 `list_mcp` / `list_mcp_servers` 别名与 `execute_mcp`，已迁移至官方 `github.com/modelcontextprotocol/go-sdk v1.9.0`（支持 stdio、Streamable HTTP 与 Legacy SSE 自动回退，并行初始化/列举服务并在轮次间保持客户端常驻，并将工具返回的图片/音频/资源经 Scotty 上传为 `FunctionResponse.Attachments`），并在设置页提供接入 Antigravity `~/.gemini/config/mcp_config.json` 开关。
   - **聊天与工具多模态附件**（`ddb9216`）：补齐 `UserQueryAttachment` / `AttachmentBlob` / `FileRawContents` proto；`view_file` / `read_file` 支持图片、PDF、Office 与音视频上传 Scotty（> 4 MiB 或 > 4096px 图片自动降采样为 JPEG）；`write_to_file` 支持通过 `DownloadUri`（`https://contribution*.usercontent.google.com`）下载聊天附件落盘。
   - **Python 工具**（`1a53316`）：实现 `run_python` 工具并上报 capability `471`，复用 `python3` 与命令沙箱配置。
   - **CDP 浏览器工具**（`d1d44f5`、`9a8c430`）：实现 13 个浏览器控制工具（`browser_list_pages`、`browser_new_page`、`browser_select_page`、`browser_navigate`、`browser_snapshot`、`browser_find`、`browser_scroll`、`browser_click`、`browser_fill`、`browser_fill_form`、`browser_wait_for`、`browser_handle_dialog`、`browser_evaluate_script`）并对应 capabilities `569`/`570`；默认关闭，设置页提供总开关与脚本执行子开关，探测本机 `9222`/`9223` 或读取 `GEMINI_BROWSER_CDP_URL` / `browser.json`。
@@ -195,9 +201,9 @@ make test
 
 #### 7. 开发调试、多发行版打包与 CI/CD 发布
 
-- **涉及提交**：`2f1b6a7`、`1239243`、`0d0f429`、`782cbaa`、`b3f959f`、`6c85a07`、`979d808`、`859a47c`、`fa6e7ef`、`afe83a5`、`fb0b83b`、`7db17b3`、`f2777ea`、`d0d6d5a`、`ddb9216`、`042f694`、`c5a3044`、`aa819cf`、`21fb820`、`c09e68d`、`88d35e4`、`a5f8444`、`f4f675d`、`672fa8c`、`e4bcea6`、`966b3d7`、`45b6873`、`e8b13b5`、`70f1c34`、`b4e5402`、`f393f09`、`e49b4b5`
+- **涉及提交**：`2f1b6a7`、`1239243`、`0d0f429`、`782cbaa`、`b3f959f`、`6c85a07`、`979d808`、`859a47c`、`fa6e7ef`、`afe83a5`、`fb0b83b`、`7db17b3`、`f2777ea`、`d0d6d5a`、`ddb9216`、`042f694`、`c5a3044`、`aa819cf`、`21fb820`、`c09e68d`、`88d35e4`、`a5f8444`、`f4f675d`、`672fa8c`、`e4bcea6`、`966b3d7`、`45b6873`、`e8b13b5`、`70f1c34`、`b4e5402`、`f393f09`、`e49b4b5`、`abecbdc`、`1df0fde`、`3f4c243`、`f81c128`
 - **主要改动**：
-  - 新增 [`Makefile`](Makefile)、[`scripts/build.sh`](scripts/build.sh)、[`scripts/release.sh`](scripts/release.sh) 与 [`.github/workflows/release.yml`](.github/workflows/release.yml)，统一管理测试、开发调试、多发行版打包（`.pkg.tar.zst`、`.deb`、`.rpm`、`.AppImage`）以及 AUR / GitHub Release 发布流程（`1.25.1` 已发布至 `v1.25.1-4` 并推进至 `v1.25.1-5`）；`PKGBUILD`、`scripts/aur.sh` 与 `scripts/build.sh` 支持预下载 Go 模块至 `GOMODCACHE` 以保持离线打包测试兼容（`ddb9216`、`70f1c34`）。
+  - 新增 [`Makefile`](Makefile)、[`scripts/build.sh`](scripts/build.sh)、[`scripts/release.sh`](scripts/release.sh) 与 [`.github/workflows/release.yml`](.github/workflows/release.yml)，统一管理测试、开发调试、多发行版打包（`.pkg.tar.zst`、`.deb`、`.rpm`、`.AppImage`）以及 AUR / GitHub Release 发布流程（`1.25.1` 已发布至 `v1.25.1-7`，开发基线已升级至 `1.25.4`）；`PKGBUILD`、`scripts/aur.sh` 与 `scripts/build.sh` 支持预下载 Go 模块至 `GOMODCACHE` 以保持离线打包测试兼容（`ddb9216`、`70f1c34`）。
   - CI 自动同步发布 `gemini-desktop-linux`、`-bin`、`-git` 三个 AUR 包并在包描述中标明非官方版本（`fb0b83b`、`7db17b3`）；在 `.gitignore` 中忽略 `gemini-desktop-bin` 下的 `makepkg` 构建产物（`f2777ea`）；发布工作流在 `main` 预热 Go 与 Rust 构建缓存（`45b6873`）并直接从当前检出源码构建手写测试标签（`e8b13b5`）。
   - `make dev` 优先调用真实 `/usr/lib/electron44/electron` 二进制绕过 Arch wrapper 对调试开关的屏蔽（`1239243`），缓存已补丁的 `app` 目录以加速增量开发启动（`70f1c34`）；`prepare.cjs` 批量应用 `ast-grep` 规则（按文件分组运行 `ast-grep scan`）且 `build.sh` 调低 `.deb` 压缩等级以缩短构建耗时（`b4e5402`）。
   - CI 工作流安装 Arch `PKGBUILD` 构建依赖并禁用 debug split package（`0d0f429`），启用容器 `--init` reaper 修复孤儿/僵尸孙进程导致的测试挂起（`782cbaa`）。
@@ -212,9 +218,9 @@ make test
 
 #### 8. 内置与自定义用户脚本、开发者工具菜单与本地 CDP 调试
 
-- **涉及提交**：`f87eb77`、`5676e02`、`e5d8101`、`9f9a63c`、`ca67a15`、`8f1e6a8`、`f371e85`、`a93b7cd`、`cbd7cc0`、`998e6d9`、`2263afb`、`afa3bdc`、`e2f5bc5`、`0763c4c`、`64af075`、`b4ebc50`
+- **涉及提交**：`f87eb77`、`5676e02`、`e5d8101`、`9f9a63c`、`ca67a15`、`8f1e6a8`、`f371e85`、`a93b7cd`、`cbd7cc0`、`998e6d9`、`2263afb`、`afa3bdc`、`e2f5bc5`、`0763c4c`、`64af075`、`b4ebc50`、`f81c128`
 - **主要改动**：
-  - **脚本注入与独立控制**：新增 [`gemini-desktop-bin/linux-userscripts.cjs`](gemini-desktop-bin/linux-userscripts.cjs) 与 [`gemini-desktop-bin/linux-settings-userscripts.js`](gemini-desktop-bin/linux-settings-userscripts.js)，仅向 `https://gemini.google.com/`（区分 `main` 与 `minichat` 视图）注入启用的脚本；在 **设置 → 脚本** 将**内置脚本**置顶并独立控制（随包附带 [`userscripts/wide-chat.js`](userscripts/wide-chat.js)、[`userscripts/export-chat.js`](userscripts/export-chat.js) 与 [`userscripts/auto-allow-actions.js`](userscripts/auto-allow-actions.js)，均默认关闭，支持 `@name:<lang>`/`@description:<lang>` 头部与运行时 `geminiUserscript.locale`/`t()` 国际化），下方“启用自定义用户脚本”总开关及 `fs.watch`（300ms 防抖）热重载仅作用于自定义目录 `~/.config/gemini-desktop/userscripts/*.js`（`f87eb77`、`9f9a63c`、`ca67a15`、`f371e85`）。
+  - **脚本注入与独立控制**：新增 [`gemini-desktop-bin/linux-userscripts.cjs`](gemini-desktop-bin/linux-userscripts.cjs) 与 [`gemini-desktop-bin/linux-settings-userscripts.js`](gemini-desktop-bin/linux-settings-userscripts.js)，仅向 `https://gemini.google.com/`（区分 `main` 与 `minichat` 视图）注入启用的脚本；在 **设置 → 脚本** 将**内置脚本**置顶并独立控制（随包附带 [`userscripts/wide-chat.js`](userscripts/wide-chat.js)、[`userscripts/export-chat.js`](userscripts/export-chat.js) 与 [`userscripts/auto-allow-actions.js`](userscripts/auto-allow-actions.js)，均默认关闭，支持 `@name:<lang>`/`@description:<lang>` 头部与运行时 `geminiUserscript.locale`/`t()` 国际化，并同步 `1.25.4` 的 `role="tab"`/`tabpanel`/`switch` ARIA 属性），下方“启用自定义用户脚本”总开关及 `fs.watch`（300ms 防抖）热重载仅作用于自定义目录 `~/.config/gemini-desktop/userscripts/*.js`（`f87eb77`、`9f9a63c`、`ca67a15`、`f371e85`、`f81c128`）。
   - **新增内置脚本功能**：新增 [`userscripts/export-chat.js`](userscripts/export-chat.js)（入口挂载于会话菜单，重设计导出弹窗，支持 Markdown/JSON/纯文本导出、提取 `spark-thinking-steps` 思考步骤与 JSON `includeMeta` 控制，`a93b7cd`、`998e6d9`、`e2f5bc5`）与 [`userscripts/auto-allow-actions.js`](userscripts/auto-allow-actions.js)（按策略自动放行操作，主窗口内联挂载于屏幕共享按钮旁并贴合 Gemini Lumi 菜单与字号样式，`cbd7cc0`、`2263afb`、`afa3bdc`、`0763c4c`）。
   - **大图层弹窗代码查看器、列表展示与文件操作**：点击“查看”弹出带行号、行数/大小统计、自动换行（Word Wrap）开关、“复制代码”、“外部打开”（仅自定义脚本）与 `Esc`/遮罩关闭的弹窗预览；明确脚本按钮位置说明并支持列表描述自动换行，同时配合全页设置页放宽列表高度与查看器尺寸；支持打开脚本目录与二次确认删除自定义脚本（内置脚本受保护不可改删，打包脚本校验 `userscripts/*.js` 语法并安装至包内）（`9f9a63c`、`ca67a15`、`f371e85`、`64af075`、`b4ebc50`）。
   - **三层安全恢复机制**：支持启动安全模式（`--safe-mode`、`--disable-userscripts` 或环境变量 `GEMINI_DISABLE_USERSCRIPTS=1`，暂停全部内置与自定义脚本并在设置页提示）；在设置页右上角、警示横幅及系统托盘菜单（存在已启用脚本时显示）提供一键**禁用全部脚本**；监听 `render-process-gone`（排除 `clean-exit`），若页面已注入脚本则自动暂停本次会话所有脚本并提供恢复/禁用入口（`f371e85`）。
@@ -232,7 +238,7 @@ make test
 <details>
 <summary>展开全部提交记录（按时间正序）</summary>
 
-> 提交范围：`75953f2..f371e85`（共 90 个提交）
+> 提交范围：`75953f2..f81c128`（共 111 个提交）
 
 | 提交 | 日期 | 归属模块 | 改动摘要 |
 | --- | --- | --- | --- |
@@ -339,6 +345,14 @@ make test
 | `e49b4b5` | 2026-12-04 | 版本发布 | 发布版本更新至 `v1.25.1-4` |
 | `b4ebc50` | 2026-12-04 | 设置 UI | 将桌面端设置页扩展为占满主窗口的全页视图并放宽脚本列表与源码查看器尺寸 |
 | `2d1678b` | 2026-12-04 | 系统托盘 | 在系统托盘菜单新增“重新加载 Gemini”操作 |
+| `4920062` | 2026-12-04 | 文档 | 更新中英文 README 记录内置脚本、全页设置与托盘刷新操作 |
+| `abecbdc` | 2026-12-04 | 版本发布 | 发布版本更新至 `v1.25.1-5`（全页设置布局、托盘重载与文档更新） |
+| `2180c38` | 2026-12-04 | Tasks / 连接器 | 在相邻对话轮次之间保留活跃连接器会话 |
+| `1262d90` | 2026-12-04 | Tasks / 连接器 | 增加按会话键延迟宽限、续轮交接与 `ConnectAck` 失败会话重试 |
+| `1df0fde` | 2026-12-04 | 版本发布 | 发布版本更新至 `v1.25.1-6`（相邻轮次会话保留与 `ConnectAck` 重试） |
+| `bce9c6b` | 2026-12-04 | Tasks / 性能 | 并行化 MCP 列举与只读工具批处理，并在轮次间保持 MCP 客户端常驻 |
+| `3f4c243` | 2026-12-04 | 版本发布 | 发布版本更新至 `v1.25.1-7`（MCP 与只读工具并行化及客户端常驻） |
+| `f81c128` | 2026-12-07 | 1.25.4 升级 | 升级至上游 `1.25.4`（离线登出清理、Go 会话中止与 `pendingPurge` 重试、STC 声音设置、设置页 ARIA 与 94 条补丁同步） |
 
 </details>
 
