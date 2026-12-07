@@ -411,16 +411,26 @@ pub fn get_machine_device_identifier() -> String {
 }
 
 #[napi]
-pub fn remove_tree_best_effort(path: String) {
+pub fn remove_tree_best_effort(path: String) -> bool {
     let trimmed = path.trim();
     if trimmed.is_empty() {
-        return;
+        return false;
     }
     let target = PathBuf::from(trimmed);
-    if target.is_dir() {
-        let _ = std::fs::remove_dir_all(target);
+    let meta = match std::fs::symlink_metadata(&target) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return true,
+        Err(_) => return false,
+    };
+    let res = if meta.file_type().is_symlink() || !meta.is_dir() {
+        std::fs::remove_file(&target)
     } else {
-        let _ = std::fs::remove_file(target);
+        std::fs::remove_dir_all(&target)
+    };
+    match res {
+        Ok(()) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+        Err(_) => false,
     }
 }
 

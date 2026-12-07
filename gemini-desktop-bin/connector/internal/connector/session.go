@@ -421,6 +421,50 @@ func (sm *SessionManager) recordChatID(sess *managedSession, chatID string) {
 	sm.mu.Unlock()
 }
 
+// AbortAccountAndWait cancels all active sessions belonging to accountKey and
+// waits for their goroutines to finish (bounded by a 5s safety timeout).
+func (sm *SessionManager) AbortAccountAndWait(accountKey string) {
+	if accountKey == "" {
+		return
+	}
+	sm.mu.Lock()
+	var targets []*managedSession
+	var endedChatIDs []string
+	for key, sess := range sm.active {
+		if sess.acctKey != accountKey {
+			continue
+		}
+		sess.removeAfter = time.Time{}
+		sess.cancel()
+		delete(sm.active, key)
+		endedChatIDs = append(endedChatIDs, sm.markEndedLocked(sess)...)
+		targets = append(targets, sess)
+	}
+	if len(endedChatIDs) > 0 {
+		sm.wg.Add(1)
+	}
+	sm.mu.Unlock()
+
+	if len(endedChatIDs) > 0 {
+		sm.notifySessionEnds(endedChatIDs)
+		sm.wg.Done()
+	}
+
+	if len(targets) == 0 {
+		return
+	}
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	for _, sess := range targets {
+		select {
+		case <-sess.done:
+		case <-timer.C:
+			sm.log.Printf("[connector] Timed out waiting for aborted session %s during account clear.", sess.key)
+			return
+		}
+	}
+}
+
 // Wait blocks until all active session loops exit.
 func (sm *SessionManager) Wait() {
 	sm.wg.Wait()

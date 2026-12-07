@@ -879,3 +879,78 @@ func TestTokenSinkAccessTokenForAccount(t *testing.T) {
 		t.Fatalf("expected ErrAccountSignedOut after sign-out, got %v", err)
 	}
 }
+
+func TestSessionManagerAbortAccountAndWait(t *testing.T) {
+	var opened atomic.Int32
+	acct1Cancelled := make(chan struct{})
+	acct2Alive := make(chan struct{}, 1)
+
+	sm := NewSessionManager(SessionManagerConfig{
+		DeviceID: func() string { return "dev-1" },
+		AuthState: func() (string, uint64, bool) {
+			return "acct-1", 1, true
+		},
+		Opener: func(ctx context.Context) (*rpc.Stream[*proto.ExecuteRemoteToolsRequest, proto.ExecuteRemoteToolsResponse, *proto.ExecuteRemoteToolsResponse], error) {
+			opened.Add(1)
+			<-ctx.Done()
+			close(acct1Cancelled)
+			return nil, ctx.Err()
+		},
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// Seed an active acct-1 session via Reconcile and an acct-2 session directly in active map.
+	sm.SetDesired(ctx, []string{"chat-1"})
+	deadline := time.Now().Add(2 * time.Second)
+	for opened.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if opened.Load() == 0 {
+		t.Fatal("expected acct-1 session stream to start")
+	}
+
+	acct2Ctx, acct2Cancel := context.WithCancel(ctx)
+	defer acct2Cancel()
+	sm.mu.Lock()
+	sm.active["chat-2"] = &managedSession{
+		key:     "chat-2",
+		acctKey: "acct-2",
+		acctSeq: 2,
+		cancel:  acct2Cancel,
+		done:    make(chan struct{}),
+	}
+	sm.mu.Unlock()
+	go func() {
+		<-acct2Ctx.Done()
+		acct2Alive <- struct{}{}
+	}()
+
+	sm.AbortAccountAndWait("acct-1")
+
+	select {
+	case <-acct1Cancelled:
+	case <-time.After(time.Second):
+		t.Fatal("expected acct-1 session to be cancelled and awaited")
+	}
+
+	sm.mu.Lock()
+	_, hasAcct1 := sm.active["chat-1"]
+	_, hasAcct2 := sm.active["chat-2"]
+	sm.mu.Unlock()
+	if hasAcct1 {
+		t.Fatalf("expected chat-1 removed from active sessions")
+	}
+	if !hasAcct2 {
+		t.Fatalf("expected acct-2 session chat-2 to remain active")
+	}
+	select {
+	case <-acct2Alive:
+		t.Fatal("expected acct-2 session not to be cancelled")
+	default:
+	}
+
+	// Clean up synthetic acct-2 entry.
+	acct2Cancel()
+}

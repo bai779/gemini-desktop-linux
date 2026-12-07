@@ -18,6 +18,12 @@ const (
 // StartPeriodicSweep executes SweepTasks immediately and then repeats at interval
 // until ctx is cancelled.
 func StartPeriodicSweep(ctx context.Context, tasksBaseDir string, interval, backupTTL, unusedTaskTTL time.Duration, logger *log.Logger) {
+	StartPeriodicSweepWithHook(ctx, tasksBaseDir, interval, backupTTL, unusedTaskTTL, logger, nil)
+}
+
+// StartPeriodicSweepWithHook executes SweepTasks (and optional hook) immediately
+// and then repeats at interval until ctx is cancelled.
+func StartPeriodicSweepWithHook(ctx context.Context, tasksBaseDir string, interval, backupTTL, unusedTaskTTL time.Duration, logger *log.Logger, hook func()) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -26,6 +32,9 @@ func StartPeriodicSweep(ctx context.Context, tasksBaseDir string, interval, back
 	}
 	if interval <= 0 {
 		interval = DefaultSweepInterval
+	}
+	if hook != nil {
+		hook()
 	}
 	SweepTasks(tasksBaseDir, time.Now(), backupTTL, unusedTaskTTL, logger)
 
@@ -36,6 +45,9 @@ func StartPeriodicSweep(ctx context.Context, tasksBaseDir string, interval, back
 		case <-ctx.Done():
 			return
 		case now := <-ticker.C:
+			if hook != nil {
+				hook()
+			}
 			SweepTasks(tasksBaseDir, now, backupTTL, unusedTaskTTL, logger)
 		}
 	}

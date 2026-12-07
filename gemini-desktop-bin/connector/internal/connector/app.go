@@ -394,14 +394,13 @@ func NewApp(opts Options) (*App, error) {
 				app.tokens.Set(accessToken, expiresAtMs, accountKey)
 			},
 			OnClearAccount: func(accountKey string) bool {
-				ok := app.folders.ClearAccount(accountKey)
-				if ok {
-					app.tokens.ClearAccount(accountKey)
-					if app.mcp != nil {
-						app.mcp.CloseAll()
-					}
+				activeBefore := app.folders.ActiveAccount()
+				app.tokens.ClearAccount(accountKey)
+				sessMgr.AbortAccountAndWait(accountKey)
+				if app.mcp != nil && activeBefore == accountKey {
+					app.mcp.CloseAll()
 				}
-				return ok
+				return app.folders.ClearAccount(accountKey)
 			},
 			OnSetSessions: func(keys []string) {
 				sessMgr.SetDesired(nil, keys)
@@ -439,6 +438,7 @@ func (a *App) Run(ctx context.Context) error {
 	}
 
 	if a.opts.RegisterOnly {
+		a.folders.RetryPendingPurges()
 		go tools.SweepTasks(
 			a.folders.TasksBaseDir(),
 			time.Now(),
@@ -452,14 +452,15 @@ func (a *App) Run(ctx context.Context) error {
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	// Run startup retention sweep immediately and repeat every 6 hours until shutdown.
-	go tools.StartPeriodicSweep(
+	// Run startup pending-purge retries and retention sweep immediately and repeat every 6 hours until shutdown.
+	go tools.StartPeriodicSweepWithHook(
 		runCtx,
 		a.folders.TasksBaseDir(),
 		tools.DefaultSweepInterval,
 		tools.DefaultBackupRetention,
 		tools.DefaultUnusedTaskRetention,
 		a.log,
+		a.folders.RetryPendingPurges,
 	)
 
 	if a.opts.ParentPID > 1 {

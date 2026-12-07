@@ -697,6 +697,86 @@ function updates() {
   return Promise.resolve({status: 'unavailable', message: 'Updates are managed by your system package manager.'});
 }
 
+function removeTreeBestEffort(target) {
+  try {
+    const st = fs.lstatSync(target);
+    if (st.isSymbolicLink() || !st.isDirectory()) return true;
+  } catch (err) {
+    return err?.code === 'ENOENT';
+  }
+  try {
+    if (addon()?.removeTreeBestEffort?.(target) === true) return true;
+  } catch {}
+  try {
+    fs.rmSync(target, {recursive: true, force: true});
+    return true;
+  } catch (err) {
+    return err?.code === 'ENOENT';
+  }
+}
+
+function purgeConnectedFoldersStore(accountKey) {
+  const storePath = path.join(dataDir(), 'connected_folders.json');
+  let raw;
+  try {
+    raw = fs.readFileSync(storePath, 'utf8');
+  } catch (err) {
+    return {userAlias: '', storeUpdated: err?.code === 'ENOENT'};
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return {userAlias: '', storeUpdated: false};
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) ||
+      parsed.version !== 2 || !parsed.accounts || typeof parsed.accounts !== 'object' || Array.isArray(parsed.accounts)) {
+    return {userAlias: '', storeUpdated: false};
+  }
+  const entry = Object.prototype.hasOwnProperty.call(parsed.accounts, accountKey) ? parsed.accounts[accountKey] : null;
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+    return {userAlias: '', storeUpdated: true};
+  }
+  const userAlias = typeof entry.userAlias === 'string' && /^user[1-9][0-9]{0,11}$/.test(entry.userAlias)
+    ? entry.userAlias
+    : '';
+  const hasMounted = Array.isArray(entry.mounted) && entry.mounted.length > 0;
+  const hasByChat = entry.byChat != null;
+  const hasSearch = entry.allowFolderSearch === true;
+  const hasAlertsOff = entry.backupAlertsOff === true;
+  const isPending = entry.pendingPurge === true;
+  if (!hasMounted && !hasByChat && !hasSearch && !hasAlertsOff && isPending && userAlias !== '') {
+    return {userAlias, storeUpdated: true};
+  }
+  const nextAccounts = {};
+  for (const [k, v] of Object.entries(parsed.accounts)) {
+    nextAccounts[k] = k === accountKey
+      ? (userAlias !== '' ? {userAlias, pendingPurge: true} : {pendingPurge: true})
+      : v;
+  }
+  const nextStore = {...parsed, accounts: nextAccounts};
+  const tmpPath = `${storePath}.tmp`;
+  try {
+    fs.writeFileSync(tmpPath, JSON.stringify(nextStore, null, 2), {mode: 0o600});
+    fs.renameSync(tmpPath, storePath);
+    return {userAlias, storeUpdated: true};
+  } catch {
+    try { fs.unlinkSync(tmpPath); } catch {}
+    return {userAlias, storeUpdated: false};
+  }
+}
+
+function offlinePurgeAccount(accountKey) {
+  if (typeof accountKey !== 'string' || !/^[0-9a-f]{64}$/.test(accountKey)) return true;
+  const {userAlias, storeUpdated} = purgeConnectedFoldersStore(accountKey);
+  const root = tasksDir();
+  let removed = removeTreeBestEffort(path.join(root, accountKey));
+  if (userAlias && !removeTreeBestEffort(path.join(root, userAlias))) {
+    removed = false;
+  }
+  return Boolean(storeUpdated && removed);
+}
+
 async function openSettings(kind) {
   if (kind === 'startupapps') {
     fs.mkdirSync(path.dirname(autostartFile()), {recursive: true});
@@ -713,11 +793,22 @@ async function openSettings(kind) {
     return true;
   }
   const desktops = (process.env.XDG_CURRENT_DESKTOP || '').toLowerCase();
+  const isSound = kind === 'sound';
   const command = desktops.includes('kde') ? 'systemsettings' : desktops.includes('gnome') ? 'gnome-control-center' : null;
+  const args = isSound ? (command === 'systemsettings' ? ['kcm_pulseaudio'] : ['sound']) : [];
   if (command) {
-    const child = spawn(command, [], {detached: true, stdio: 'ignore'});
-    child.once('error', () => dialog.showMessageBox({type: 'info', message: 'Open your desktop privacy settings.'}));
+    const child = spawn(command, args, {detached: true, stdio: 'ignore'});
+    child.once('error', () => dialog.showMessageBox({
+      type: 'info',
+      message: isSound ? 'Open your desktop sound settings.' : 'Open your desktop privacy settings.',
+    }));
     child.unref();
+  } else if (isSound) {
+    await dialog.showMessageBox({
+      type: 'info',
+      message: 'Open your desktop sound settings.',
+      detail: 'Check your microphone input device and volume.'
+    });
   } else {
     await dialog.showMessageBox({type: 'info', message: 'Open your desktop privacy settings.',
       detail: 'Check camera and microphone access. You can also change site permissions in Gemini settings.'});
@@ -1623,6 +1714,7 @@ module.exports = {
   autostartStatus,
   updates,
   openSettings,
+  offlinePurgeAccount,
   openDevTools,
   reloadMainWindow,
   isDevToolsMenuEnabled,

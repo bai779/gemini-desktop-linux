@@ -211,6 +211,7 @@
     label.className = 'switch';
     const input = document.createElement('input');
     input.type = 'checkbox';
+    input.setAttribute('role', 'switch');
     if (id) input.id = id;
     input.checked = Boolean(checked);
     input.disabled = Boolean(disabled);
@@ -279,9 +280,20 @@
 
   function activateTab() {
     document.querySelectorAll('.tab-content').forEach(el => el.classList.remove('active'));
-    document.querySelectorAll('.nav-item').forEach(el => el.classList.remove('active'));
-    document.getElementById('pane-userscripts')?.classList.add('active');
-    document.getElementById('btn-tab-userscripts')?.classList.add('active');
+    document.querySelectorAll('.nav-item').forEach(el => {
+      el.classList.remove('active');
+      el.setAttribute('aria-selected', 'false');
+      el.setAttribute('tabindex', '-1');
+    });
+    const paneEl = document.getElementById('pane-userscripts');
+    const btnEl = document.getElementById('btn-tab-userscripts');
+    paneEl?.classList.add('active');
+    if (btnEl) {
+      btnEl.classList.add('active');
+      btnEl.setAttribute('aria-selected', 'true');
+      btnEl.setAttribute('tabindex', '0');
+    }
+    paneEl?.focus?.();
     refresh();
   }
 
@@ -305,6 +317,10 @@
       navBtn.type = 'button';
       navBtn.className = 'nav-item';
       navBtn.id = 'btn-tab-userscripts';
+      navBtn.setAttribute('role', 'tab');
+      navBtn.setAttribute('aria-selected', 'false');
+      navBtn.setAttribute('aria-controls', 'pane-userscripts');
+      navBtn.setAttribute('tabindex', '-1');
       navBtn.appendChild(createSvgIcon());
       const navLabel = document.createElement('span');
       navLabel.id = 'label-tab-userscripts';
@@ -325,6 +341,9 @@
       pane = document.createElement('div');
       pane.className = 'tab-content';
       pane.id = 'pane-userscripts';
+      pane.setAttribute('role', 'tabpanel');
+      pane.setAttribute('aria-labelledby', 'title-pane-userscripts');
+      pane.setAttribute('tabindex', '-1');
 
       const paneHeader = document.createElement('div');
       paneHeader.className = 'userscripts-pane-header';

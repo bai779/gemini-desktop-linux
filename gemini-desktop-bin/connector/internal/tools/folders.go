@@ -43,6 +43,7 @@ type folderStoreAccount struct {
 	UserAlias            string              `json:"userAlias,omitempty"`
 	AllowFolderSearch    bool                `json:"allowFolderSearch,omitempty"`
 	AlertOnBackupFailure *bool               `json:"alertOnBackupFailure,omitempty"`
+	PendingPurge         bool                `json:"pendingPurge,omitempty"`
 	Mounted              []string            `json:"mounted,omitempty"`
 	ByChat               map[string][]string `json:"byChat,omitempty"`
 }
@@ -178,6 +179,10 @@ func (s *FolderStore) SetActiveAccount(accountKey, userAlias string) {
 			changed = true
 		}
 	}
+	if a.PendingPurge {
+		a.PendingPurge = false
+		changed = true
+	}
 	if userAlias != "" && a.UserAlias != userAlias {
 		a.UserAlias = userAlias
 		changed = true
@@ -302,18 +307,26 @@ func hasBackupEntries(backupsDir string) bool {
 	return false
 }
 
-// ClearAccount removes persisted folder state for accountKey, drops backup owner markers, and saves.
+// ClearAccount removes persisted folder state for accountKey, drops backup owner markers,
+// purges per-account task directories, and retains a pendingPurge tombstone if cleanup fails.
 func (s *FolderStore) ClearAccount(accountKey string) bool {
 	if !IsValidAccountKey(accountKey) {
 		return false
 	}
 	s.mu.Lock()
 	var affected []string
-	if a, ok := s.accounts[accountKey]; ok {
+	var userAlias string
+	if a, ok := s.accounts[accountKey]; ok && a != nil {
 		for chat := range a.ByChat {
 			affected = append(affected, chat)
 		}
-		delete(s.accounts, accountKey)
+		if isUserAlias(a.UserAlias) {
+			userAlias = a.UserAlias
+		}
+	}
+	s.accounts[accountKey] = &folderStoreAccount{
+		UserAlias:    userAlias,
+		PendingPurge: true,
 	}
 	if s.activeAccount == accountKey {
 		s.activeAccount = "default"
@@ -323,9 +336,102 @@ func (s *FolderStore) ClearAccount(accountKey string) bool {
 	onChanged := s.onChanged
 	s.mu.Unlock()
 
-	_, _ = DropBackupOwners(tasksBase, accountKey)
+	ok := purgeAccountDirs(tasksBase, accountKey, userAlias)
+	if ok {
+		s.mu.Lock()
+		if s.activeAccount != accountKey {
+			if cur, exists := s.accounts[accountKey]; exists && cur != nil && cur.PendingPurge {
+				delete(s.accounts, accountKey)
+				_ = s.saveLocked()
+			}
+		}
+		s.mu.Unlock()
+	}
+
 	if len(affected) > 0 && onChanged != nil {
 		go onChanged(affected)
+	}
+	return ok
+}
+
+// RetryPendingPurges retries cleanup for accounts marked pendingPurge in connected_folders.json.
+func (s *FolderStore) RetryPendingPurges() {
+	type pendingTarget struct {
+		key       string
+		userAlias string
+	}
+	s.mu.Lock()
+	var targets []pendingTarget
+	for key, acct := range s.accounts {
+		if acct == nil || !acct.PendingPurge || key == s.activeAccount || !IsValidAccountKey(key) {
+			continue
+		}
+		alias := ""
+		if isUserAlias(acct.UserAlias) {
+			alias = acct.UserAlias
+		}
+		targets = append(targets, pendingTarget{key: key, userAlias: alias})
+	}
+	tasksBase := s.tasksBaseDir
+	s.mu.Unlock()
+
+	if len(targets) == 0 {
+		return
+	}
+	for _, tgt := range targets {
+		if !purgeAccountDirs(tasksBase, tgt.key, tgt.userAlias) {
+			continue
+		}
+		s.mu.Lock()
+		if s.activeAccount != tgt.key {
+			if cur, exists := s.accounts[tgt.key]; exists && cur != nil && cur.PendingPurge {
+				delete(s.accounts, tgt.key)
+				_ = s.saveLocked()
+			}
+		}
+		s.mu.Unlock()
+	}
+}
+
+func isUserAlias(v string) bool {
+	if len(v) < 5 || len(v) > 16 || !strings.HasPrefix(v, "user") {
+		return false
+	}
+	if v[4] < '1' || v[4] > '9' {
+		return false
+	}
+	for i := 5; i < len(v); i++ {
+		if v[i] < '0' || v[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func purgeAccountDirs(tasksBase, accountKey, userAlias string) bool {
+	ok := true
+	if _, err := DropBackupOwners(tasksBase, accountKey); err != nil {
+		ok = false
+	}
+	if !removeDirTree(filepath.Join(tasksBase, sanitizeSegment(accountKey))) {
+		ok = false
+	}
+	if isUserAlias(userAlias) && !removeDirTree(filepath.Join(tasksBase, userAlias)) {
+		ok = false
+	}
+	return ok
+}
+
+func removeDirTree(dir string) bool {
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return os.IsNotExist(err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return true
+	}
+	if err := os.RemoveAll(dir); err != nil && !os.IsNotExist(err) {
+		return false
 	}
 	return true
 }

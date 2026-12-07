@@ -693,3 +693,119 @@ func TestFileBackupsMasterToggle(t *testing.T) {
 		t.Fatalf("expected BackupInfo=(false, 0, \"\") when FileBackups=false even with files on disk, got (%v, %d, %q)", hasOff, hrsOff, bdirOff)
 	}
 }
+
+func TestClearAccountPurgesDirsAndRetriesPendingPurge(t *testing.T) {
+	stateDir := t.TempDir()
+	store, err := NewFolderStore(stateDir, nil, nil, func() bool { return true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.SetActiveAccount("acct-1", "user1")
+	store.SetActiveAccount("acct-2", "user2")
+
+	// Create task dirs for acct-1 (both accountKey and userAlias) and acct-2.
+	acct1Dir, err := store.ChatTaskDir("acct-1", "chat-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	alias1Dir := filepath.Join(store.TasksBaseDir(), "user1", "chat-a")
+	if err := os.MkdirAll(alias1Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	acct2Dir, err := store.ChatTaskDir("acct-2", "chat-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// ClearAccount(acct-1) removes acct-1's task dirs and user1 alias dir without touching acct-2.
+	if !store.ClearAccount("acct-1") {
+		t.Fatalf("ClearAccount(acct-1) returned false")
+	}
+	if _, err := os.Stat(filepath.Dir(acct1Dir)); !os.IsNotExist(err) {
+		t.Fatalf("expected acct-1 tasks dir removed, stat err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Dir(alias1Dir)); !os.IsNotExist(err) {
+		t.Fatalf("expected user1 tasks dir removed, stat err=%v", err)
+	}
+	if _, err := os.Stat(acct2Dir); err != nil {
+		t.Fatalf("expected acct-2 tasks dir preserved, stat err=%v", err)
+	}
+
+	// Simulate an offline purge tombstone written by main.js (`pendingPurge: true`).
+	store2Path := filepath.Join(stateDir, "connected_folders.json")
+	pendingPayload := map[string]any{
+		"version": 2,
+		"accounts": map[string]any{
+			"acct-offline": map[string]any{
+				"userAlias":    "user9",
+				"pendingPurge": true,
+			},
+			"acct-2": map[string]any{
+				"userAlias": "user2",
+			},
+		},
+	}
+	raw, _ := json.Marshal(pendingPayload)
+	if err := os.WriteFile(store2Path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	offlineDir := filepath.Join(store.TasksBaseDir(), "acct-offline", "chat-c")
+	offlineAliasDir := filepath.Join(store.TasksBaseDir(), "user9", "chat-c")
+	if err := os.MkdirAll(offlineDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(offlineAliasDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	reloaded, err := NewFolderStore(stateDir, nil, nil, func() bool { return true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	reloaded.SetActiveAccount("acct-2", "user2")
+	reloaded.RetryPendingPurges()
+
+	if _, err := os.Stat(filepath.Dir(offlineDir)); !os.IsNotExist(err) {
+		t.Fatalf("expected acct-offline dir removed by RetryPendingPurges, stat err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Dir(offlineAliasDir)); !os.IsNotExist(err) {
+		t.Fatalf("expected user9 dir removed by RetryPendingPurges, stat err=%v", err)
+	}
+	if _, err := os.Stat(acct2Dir); err != nil {
+		t.Fatalf("expected acct-2 tasks dir preserved after RetryPendingPurges, stat err=%v", err)
+	}
+	afterRaw, err := os.ReadFile(store2Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(afterRaw), "acct-offline") {
+		t.Fatalf("expected acct-offline removed from store, got %s", string(afterRaw))
+	}
+
+	// Re-activating an account with pendingPurge=true clears the flag cleanly.
+	pendingReactivate := map[string]any{
+		"version": 2,
+		"accounts": map[string]any{
+			"acct-re": map[string]any{
+				"userAlias":    "user3",
+				"pendingPurge": true,
+			},
+		},
+	}
+	rawRe, _ := json.Marshal(pendingReactivate)
+	if err := os.WriteFile(store2Path, rawRe, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reloaded2, err := NewFolderStore(stateDir, nil, nil, func() bool { return true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	reloaded2.SetActiveAccount("acct-re", "user3")
+	reloaded2.RetryPendingPurges()
+	reloaded2.mu.Lock()
+	acctRe := reloaded2.accounts["acct-re"]
+	reloaded2.mu.Unlock()
+	if acctRe == nil || acctRe.PendingPurge {
+		t.Fatalf("expected PendingPurge cleared on SetActiveAccount, got %#v", acctRe)
+	}
+}
