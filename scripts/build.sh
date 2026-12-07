@@ -474,6 +474,18 @@ cmd_dev() {
   fi
   require_cmd "$electron_bin"
 
+  local tool_log="${DEV_TOOL_LOG:-names}"
+  case "$tool_log" in
+    off|names|full) ;;
+    *)
+      echo "Error: invalid DEV_TOOL_LOG='${tool_log}' (expected off, names, or full)." >&2
+      exit 1
+      ;;
+  esac
+  if [[ -z "${GEMINI_CONNECTOR_TOOL_LOG:-}" ]]; then
+    export GEMINI_CONNECTOR_TOOL_LOG="$tool_log"
+  fi
+
   local dev_dir="${REPO_ROOT}/.tmp/dev"
   stage_app "$dev_dir" debug
 
@@ -510,7 +522,16 @@ console.log("Dev N-API check OK:", ping, "electron=" + process.versions.electron
   fi
 
   local debug_port="${DEV_DEBUG_PORT:-9224}"
-  local dev_flags=(--enable-logging)
+  local dev_flags=()
+  if [[ "${DEV_CHROMIUM_LOG:-1}" != "0" ]]; then
+    dev_flags+=(--enable-logging)
+    export ELECTRON_ENABLE_LOGGING=1
+  else
+    unset ELECTRON_ENABLE_LOGGING
+  fi
+  if [[ -n "${DEV_LOG_LEVEL:-}" ]]; then
+    dev_flags+=("--log-level=${DEV_LOG_LEVEL}")
+  fi
   if [[ "$debug_port" != "0" ]]; then
     dev_flags+=("--remote-debugging-port=${debug_port}")
   fi
@@ -536,18 +557,58 @@ console.log("Dev N-API check OK:", ping, "electron=" + process.versions.electron
     user_data_args+=("--user-data-dir=${XDG_CONFIG_HOME:-$HOME/.config}/gemini-desktop/electron")
   fi
 
+  local state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/gemini-desktop"
+  local tail_logs="${DEV_TAIL_LOGS:-1}"
+
   unset ELECTRON_FORCE_IS_PACKAGED
   export ELECTRON_IS_DEV=1
-  export ELECTRON_ENABLE_LOGGING=1
   export ELECTRON_ENABLE_STACK_DUMPING=1
 
   echo "Launching Electron dev window: ${electron_bin}"
   echo "  App dir   : ${dev_dir}/app"
   if [[ "$debug_port" != "0" ]]; then
-    echo "  CDP port  : ${debug_port}"
+    echo "  CDP URL   : http://127.0.0.1:${debug_port}/json/list"
   fi
   if [[ -n "${DEV_INSPECT_PORT:-}" ]]; then
     echo "  Inspect   : ${DEV_INSPECT_PORT}"
+  fi
+  echo "  Tool log  : ${GEMINI_CONNECTOR_TOOL_LOG}"
+  if [[ "${DEV_CHROMIUM_LOG:-1}" != "0" ]]; then
+    echo "  Logs      : ${state_dir}/connector.log | ${state_dir}/logs/gemini.log | ${state_dir}/logs/chromium.log"
+  else
+    echo "  Logs      : ${state_dir}/connector.log | ${state_dir}/logs/gemini.log"
+  fi
+  echo "  Tail logs : $([[ "$tail_logs" == "1" ]] && echo on || echo off)"
+
+  if [[ "$tail_logs" == "1" ]]; then
+    (
+      umask 077
+      mkdir -p "${state_dir}/logs"
+      touch "${state_dir}/connector.log" "${state_dir}/logs/gemini.log"
+    )
+    local tail_pid=""
+    local app_pid=""
+    tail -n 0 -F "${state_dir}/connector.log" "${state_dir}/logs/gemini.log" 2>/dev/null &
+    tail_pid=$!
+
+    _dev_cleanup() {
+      if [[ -n "$tail_pid" ]]; then
+        kill "$tail_pid" 2>/dev/null || true
+      fi
+      if [[ -n "$app_pid" ]] && kill -0 "$app_pid" 2>/dev/null; then
+        kill -TERM "$app_pid" 2>/dev/null || true
+      fi
+    }
+    trap '_dev_cleanup' EXIT INT TERM
+
+    "$electron_bin" "${dev_dir}/app" "${user_data_args[@]}" "${dev_flags[@]}" "${flags[@]}" "${extra_args[@]}" "$@" &
+    app_pid=$!
+    local rc=0
+    wait "$app_pid" || rc=$?
+    _dev_cleanup
+    wait "$tail_pid" 2>/dev/null || true
+    trap - EXIT INT TERM
+    return "$rc"
   fi
 
   exec "$electron_bin" "${dev_dir}/app" "${user_data_args[@]}" "${dev_flags[@]}" "${flags[@]}" "${extra_args[@]}" "$@"

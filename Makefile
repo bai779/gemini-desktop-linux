@@ -3,6 +3,10 @@
 DEV_DEBUG_PORT ?= 9224
 DEV_INSPECT_PORT ?=
 DEV_ISOLATED ?= 0
+DEV_TOOL_LOG ?= names
+DEV_TAIL_LOGS ?= 1
+DEV_LOG_LEVEL ?=
+DEV_CHROMIUM_LOG ?= 1
 DEV_ARGS ?=
 ELECTRON_VERSION ?= 44.11.2
 FROM_TAG ?= 0
@@ -34,6 +38,10 @@ help:
 	@echo "  DEV_DEBUG_PORT=9224  Chrome DevTools port for make dev (0 to disable)"
 	@echo "  DEV_INSPECT_PORT=... Node inspector port for Electron main process"
 	@echo "  DEV_ISOLATED=1       Isolate XDG config/data/state dirs under .tmp/dev/home"
+	@echo "  DEV_TOOL_LOG=names   Connector tool call logging: off, names (default), or full"
+	@echo "  DEV_TAIL_LOGS=1      Stream connector.log and gemini.log to terminal (0 to disable)"
+	@echo "  DEV_LOG_LEVEL=...    Optional Electron main log level (e.g. debug)"
+	@echo "  DEV_CHROMIUM_LOG=1   Enable Chromium --enable-logging to chromium.log (0 to disable)"
 	@echo "  DEV_PREPARE_ONLY=1   Stage debug build and run N-API smoke check without GUI"
 	@echo "  ELECTRON_VERSION=... Bundled Electron version for deb/rpm/AppImage (default: $(ELECTRON_VERSION))"
 	@echo "  FROM_TAG=1           Build Arch package directly from PKGBUILD git tag source"
@@ -47,6 +55,10 @@ dev:
 	@DEV_DEBUG_PORT="$(DEV_DEBUG_PORT)" \
 	DEV_INSPECT_PORT="$(DEV_INSPECT_PORT)" \
 	DEV_ISOLATED="$(DEV_ISOLATED)" \
+	DEV_TOOL_LOG="$(DEV_TOOL_LOG)" \
+	DEV_TAIL_LOGS="$(DEV_TAIL_LOGS)" \
+	DEV_LOG_LEVEL="$(DEV_LOG_LEVEL)" \
+	DEV_CHROMIUM_LOG="$(DEV_CHROMIUM_LOG)" \
 	DEV_ARGS="$(DEV_ARGS)" \
 	bash scripts/build.sh dev
 
