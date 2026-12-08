@@ -72,6 +72,7 @@ type SessionManager struct {
 	desired       []string
 	active        map[string]*managedSession
 	failed        map[string]uint64
+	keyGen        map[string]uint64
 	generation    uint64
 	graceTimer    *time.Timer
 	graceDeadline time.Time
@@ -139,6 +140,7 @@ func NewSessionManager(cfg SessionManagerConfig) *SessionManager {
 		log:                logger,
 		active:             make(map[string]*managedSession),
 		failed:             make(map[string]uint64),
+		keyGen:             make(map[string]uint64),
 	}
 }
 
@@ -168,12 +170,12 @@ func (sm *SessionManager) SetDesired(ctx context.Context, keys []string) {
 		seen[k] = true
 		clean = append(clean, k)
 	}
+	prevSet := make(map[string]bool, len(sm.desired))
+	for _, k := range sm.desired {
+		prevSet[k] = true
+	}
 	sameSet := len(clean) > 0 && len(clean) == len(sm.desired)
 	if sameSet {
-		prevSet := make(map[string]bool, len(sm.desired))
-		for _, k := range sm.desired {
-			prevSet[k] = true
-		}
 		for _, k := range clean {
 			if !prevSet[k] {
 				sameSet = false
@@ -183,11 +185,25 @@ func (sm *SessionManager) SetDesired(ctx context.Context, keys []string) {
 	}
 	sm.desired = clean
 	sm.generation++
-	clear(sm.failed)
 	if sameSet {
 		for _, k := range clean {
+			sm.keyGen[k] = sm.generation
+			delete(sm.failed, k)
 			if sess, ok := sm.active[k]; ok {
 				sess.handoffPending = true
+			}
+		}
+	} else {
+		for _, k := range clean {
+			if !prevSet[k] {
+				sm.keyGen[k] = sm.generation
+				delete(sm.failed, k)
+			}
+		}
+		for k := range prevSet {
+			if !seen[k] {
+				delete(sm.failed, k)
+				delete(sm.keyGen, k)
 			}
 		}
 	}
@@ -314,7 +330,8 @@ func (sm *SessionManager) Reconcile(ctx context.Context) {
 			if _, exists := sm.active[key]; exists {
 				continue
 			}
-			if failedGen, hasFailed := sm.failed[key]; hasFailed && failedGen == sm.generation {
+			curGen := sm.keyGen[key]
+			if failedGen, hasFailed := sm.failed[key]; hasFailed && failedGen == curGen {
 				continue
 			}
 			sessCtx, cancel := context.WithCancel(ctx)
@@ -322,7 +339,7 @@ func (sm *SessionManager) Reconcile(ctx context.Context) {
 				key:      key,
 				acctKey:  acctKey,
 				acctSeq:  acctSeq,
-				startGen: sm.generation,
+				startGen: curGen,
 				cancel:   cancel,
 				done:     make(chan struct{}),
 			}

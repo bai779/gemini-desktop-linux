@@ -291,6 +291,15 @@ func (m *Consent) UnmarshalPB(b []byte) error {
 	return nil
 }
 
+// DesktopOSType represents assistant.proactive.DesktopDeviceInfo.OsType (1.26.0).
+type DesktopOSType int32
+
+const (
+	DesktopOSTypeUnspecified DesktopOSType = 0
+	DesktopOSTypeMacOS       DesktopOSType = 1
+	DesktopOSTypeWindows     DesktopOSType = 2
+)
+
 // DesktopDeviceInfo represents assistant.proactive.DesktopDeviceInfo.
 // Per 1.24.6, tool_declarations(2), bundled_mcp_servers(10), and skill_declarations(11) are omitted on wire.
 type DesktopDeviceInfo struct {
@@ -301,6 +310,7 @@ type DesktopDeviceInfo struct {
 	SupportedClientCapabilities []int32
 	EnableRemoteCommand         bool
 	Consent                     *Consent
+	OsType                      DesktopOSType
 	Unknown                     []byte
 }
 
@@ -330,6 +340,7 @@ func (m *DesktopDeviceInfo) MarshalPB() ([]byte, error) {
 			return nil, err
 		}
 	}
+	e.AppendInt32(12, int32(m.OsType))
 	e.AppendRaw(m.Unknown)
 	return e.Bytes(), nil
 }
@@ -365,6 +376,12 @@ func (m *DesktopDeviceInfo) UnmarshalPB(b []byte) error {
 		case 9:
 			m.Consent = &Consent{}
 			err = d.ReadMessage(m.Consent)
+		case 12:
+			var v int32
+			v, err = d.ReadInt32()
+			if err == nil {
+				m.OsType = DesktopOSType(v)
+			}
 		default:
 			var raw []byte
 			raw, err = d.Skip(fn, wt)

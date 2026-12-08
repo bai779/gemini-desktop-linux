@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -1277,7 +1278,8 @@ func TestSessionManagerSessionCompleteHandsOffWithoutEndingOnFollowUp(t *testing
 		t.Fatal("timed out waiting for chat-A normal end")
 	}
 
-	// Ensure chat-A does NOT reopen infinitely.
+	// Ensure chat-A does NOT reopen infinitely (even when Reconcile runs while chat-B is active).
+	sm.Reconcile(ctx)
 	time.Sleep(80 * time.Millisecond)
 	if got := seq.Load(); got != 2 {
 		t.Fatalf("chat-A reopened unexpectedly (%d times)", got)
@@ -1727,4 +1729,163 @@ func TestSessionManagerParallelSafeBatchAndSerialBarrier(t *testing.T) {
 	if content, _ := mixResp[2].Response.AsMap()["content"].(string); !strings.Contains(content, "barrier-ok") {
 		t.Fatalf("expected trailing view_file to see written content, got %#v", mixResp[2].Response.AsMap())
 	}
+}
+
+func TestSessionManagerConcurrentDesiredUpdatesDoNotReopenCompletedSession(t *testing.T) {
+	var mu sync.Mutex
+	opens := make(map[string]int)
+	openCh := make(chan string, 16)
+	completeA := make(chan struct{})
+	var completeOnce sync.Once
+
+	p := new(http.Protocols)
+	p.SetUnencryptedHTTP2(true)
+	h2cSrv := &http.Server{
+		Protocols: p,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != rpc.MethodExecuteRemote {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			f1, err := rpc.ReadFrame(r.Body)
+			if err != nil {
+				return
+			}
+			var cReq proto.ExecuteRemoteToolsRequest
+			_ = proto.Unmarshal(f1, &cReq)
+			key := ""
+			if cReq.Connect != nil {
+				key = cReq.Connect.SessionRoutingKey
+			}
+			mu.Lock()
+			opens[key]++
+			count := opens[key]
+			mu.Unlock()
+
+			w.Header().Set("Content-Type", "application/grpc")
+			w.Header().Set("Trailer", "Grpc-Status")
+			w.WriteHeader(http.StatusOK)
+			ack, _ := proto.Marshal(&proto.ExecuteRemoteToolsResponse{
+				ConnectAck: &proto.RemoteToolConnectResponse{Connected: true},
+			})
+			_ = rpc.WriteFrame(w, ack)
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush()
+			}
+			openCh <- fmt.Sprintf("%s#%d", key, count)
+
+			if key == "chat-A" && count == 1 {
+				select {
+				case <-completeA:
+					done, _ := proto.Marshal(&proto.ExecuteRemoteToolsResponse{
+						SessionComplete: &proto.RemoteToolSessionComplete{},
+					})
+					_ = rpc.WriteFrame(w, done)
+					if fl, ok := w.(http.Flusher); ok {
+						fl.Flush()
+					}
+					w.Header().Set("Grpc-Status", "0")
+					return
+				case <-r.Context().Done():
+					return
+				}
+			}
+			<-r.Context().Done()
+		}),
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = h2cSrv.Serve(ln) }()
+	defer h2cSrv.Close()
+
+	client, err := rpc.NewClient(rpc.ClientConfig{
+		Endpoint:      ln.Addr().String(),
+		Insecure:      true,
+		TokenProvider: rpc.StaticTokenProvider("tok"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	endCh := make(chan string, 16)
+	sm := NewSessionManager(SessionManagerConfig{
+		Opener:      client.ExecuteRemoteTools,
+		DeviceID:    func() string { return "dev-gen" },
+		AuthState:   func() (string, uint64, bool) { return "acct-1", 1, true },
+		RemoveGrace: 20 * time.Millisecond,
+		OnSessionEnd: func(chatID string) {
+			endCh <- chatID
+		},
+		Logger: log.New(&bytes.Buffer{}, "", 0),
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer func() {
+		cancel()
+		sm.Wait()
+	}()
+
+	waitOpen := func(want string) {
+		t.Helper()
+		select {
+		case got := <-openCh:
+			if got != want {
+				t.Fatalf("opened %q, want %q", got, want)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for %q", want)
+		}
+	}
+	waitEnd := func(want string) {
+		t.Helper()
+		select {
+		case got := <-endCh:
+			if got != want {
+				t.Fatalf("ended %q, want %q", got, want)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for end of %q", want)
+		}
+	}
+
+	// Case 1: [A] -> [A, B] -> [A], then A receives SessionComplete -> must NOT reopen.
+	sm.SetDesired(ctx, []string{"chat-A"})
+	waitOpen("chat-A#1")
+	sm.SetDesired(ctx, []string{"chat-A", "chat-B"})
+	waitOpen("chat-B#1")
+	sm.SetDesired(ctx, []string{"chat-A"})
+	waitEnd("chat-B")
+
+	completeOnce.Do(func() { close(completeA) })
+	waitEnd("chat-A")
+	sm.Reconcile(ctx)
+	time.Sleep(50 * time.Millisecond)
+
+	mu.Lock()
+	aOpens := opens["chat-A"]
+	mu.Unlock()
+	if aOpens != 1 {
+		t.Fatalf("chat-A reopened after SessionComplete following concurrent SetDesired (opens=%d, want 1)", aOpens)
+	}
+
+	// Case 2: B joins while completed A remains in desired -> B opens, A still stays closed.
+	sm.SetDesired(ctx, []string{"chat-A", "chat-B"})
+	waitOpen("chat-B#2")
+	sm.Reconcile(ctx)
+	time.Sleep(50 * time.Millisecond)
+
+	mu.Lock()
+	aOpens = opens["chat-A"]
+	bOpens := opens["chat-B"]
+	mu.Unlock()
+	if aOpens != 1 || bOpens != 2 {
+		t.Fatalf("unexpected opens after B joined: chat-A=%d (want 1), chat-B=%d (want 2)", aOpens, bOpens)
+	}
+
+	// Case 3: A leaves desired and later returns -> opens fresh stream.
+	sm.SetDesired(ctx, []string{"chat-B"})
+	sm.SetDesired(ctx, []string{"chat-A", "chat-B"})
+	waitOpen("chat-A#2")
 }

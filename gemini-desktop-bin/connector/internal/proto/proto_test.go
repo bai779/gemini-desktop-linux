@@ -131,6 +131,26 @@ func TestRegisterDeviceRequestRoundtripAndOmittedFields(t *testing.T) {
 	if !dec.DesktopDeviceInfo.LastRegisteredTime.AsTime().Equal(now) {
 		t.Fatalf("timestamp mismatch: got %v want %v", dec.DesktopDeviceInfo.LastRegisteredTime.AsTime(), now)
 	}
+	if dec.DesktopDeviceInfo.OsType != DesktopOSTypeUnspecified {
+		t.Fatalf("expected OsType unspecified by default, got %v", dec.DesktopDeviceInfo.OsType)
+	}
+
+	// Verify OsType field 12 round-trips when explicitly set and is omitted when Unspecified.
+	req.DesktopDeviceInfo.OsType = DesktopOSTypeWindows
+	bWin, err := Marshal(req)
+	if err != nil {
+		t.Fatalf("Marshal with OsType: %v", err)
+	}
+	if len(bWin) <= len(b) {
+		t.Fatalf("expected OsType field 12 to be encoded when non-zero (len %d <= %d)", len(bWin), len(b))
+	}
+	var decWin RegisterDeviceRequest
+	if err := Unmarshal(bWin, &decWin); err != nil {
+		t.Fatalf("Unmarshal with OsType: %v", err)
+	}
+	if decWin.DesktopDeviceInfo.OsType != DesktopOSTypeWindows || len(decWin.DesktopDeviceInfo.Unknown) != 0 {
+		t.Fatalf("unexpected OsType roundtrip: got %v, unknown=%x", decWin.DesktopDeviceInfo.OsType, decWin.DesktopDeviceInfo.Unknown)
+	}
 }
 
 func TestExecuteRemoteToolsRoundtrip(t *testing.T) {
