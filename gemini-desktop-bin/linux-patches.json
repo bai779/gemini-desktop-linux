@@ -1256,5 +1256,35 @@
       }
     },
     "fix": "$R = !1"
+  },
+  {
+    "id": "linux-cookie-exchange-allow-regional-domains",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {
+      "pattern": "$H === \"www.google.com\" || $H === \"google.com\"",
+      "inside": {
+        "kind": "function_declaration",
+        "has": {"pattern": "\"accounts.sandbox.google.com\"", "stopBy": "end"},
+        "stopBy": "end"
+      }
+    },
+    "fix": "/^(?:accounts\\.|www\\.)?google\\.(?:[a-z]{2,3}|(?:co|com)\\.[a-z]{2})$/.test($H)"
+  },
+  {
+    "id": "linux-cookie-exchange-landing-regional-domains",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {
+      "pattern": "$H === \"www.google.com\" || $H === \"google.com\"",
+      "inside": {
+        "kind": "function_declaration",
+        "not": {"has": {"pattern": "\"accounts.sandbox.google.com\"", "stopBy": "end"}},
+        "stopBy": "end"
+      }
+    },
+    "fix": "/^(?:www\\.)?google\\.(?:[a-z]{2,3}|(?:co|com)\\.[a-z]{2})$/.test($H)"
   }
 ]
