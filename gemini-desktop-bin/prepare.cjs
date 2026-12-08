@@ -64,7 +64,7 @@ function resolveUpstreamVersion() {
       if (match && match[1].trim()) return match[1].trim();
     } catch {}
   }
-  return '1.26.0';
+  return '1.25.6';
 }
 
 const packageJsonPath = path.join(application, 'package.json');
