@@ -2,7 +2,7 @@
 
 [中文](README.md) | English
 
-Unofficial Linux port of the official Google Gemini desktop app for `x86_64`. Built on top of Windows Teamfood `1.25.4`, it runs the official application resources via Electron while using a Rust native module and a Go connector for Linux desktop integration and local Tasks.
+Unofficial Linux port of the official Google Gemini desktop app for `x86_64` and `arm64` (`aarch64`). Built on top of Windows Teamfood `1.25.4`, it runs the official application resources via Electron while using a Rust native module and a Go connector for Linux desktop integration and local Tasks.
 
 ## Installation
 
@@ -14,7 +14,7 @@ yay -S gemini-desktop-linux       # Built from source (tracks release tags)
 yay -S gemini-desktop-linux-git   # Development build (tracks latest main branch)
 ```
 
-You can also download builds for your distribution from [GitHub Releases](https://github.com/xxnuo/gemini-desktop-linux/releases). The Arch package uses the system `electron44`, while all other package formats bundle Electron.
+You can also download builds for your distribution from [GitHub Releases](https://github.com/xxnuo/gemini-desktop-linux/releases). The Arch package uses the system `electron44`, while all other package formats bundle Electron. ARM64 (`aarch64`) builds (`.rpm` / `.deb` / `.AppImage`) can be downloaded from the **Actions → Build ARM64** tab.
 
 | Platform | Package Format | Install or Run |
 | --- | --- | --- |
