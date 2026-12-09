@@ -2,7 +2,7 @@
 
 中文 | [English](README.en.md)
 
-Google 官方 Gemini 桌面应用的非官方 Linux 移植版，面向 `x86_64`。项目以 Windows Teamfood `1.25.4` 为上游，通过 Electron 运行官方应用资源，并用 Rust 原生模块和 Go 连接器实现 Linux 桌面集成与本地 Tasks。
+Google 官方 Gemini 桌面应用的非官方 Linux 移植版，支持 `x86_64` 与 `arm64`（`aarch64`）。项目以 Windows Teamfood `1.25.4` 为上游，通过 Electron 运行官方应用资源，并用 Rust 原生模块和 Go 连接器实现 Linux 桌面集成与本地 Tasks。
 
 ## 安装
 
@@ -14,7 +14,7 @@ yay -S gemini-desktop-linux       # 源码编译版（跟踪 Release tag）
 yay -S gemini-desktop-linux-git   # 开发版（跟踪最新 main 分支）
 ```
 
-也可从 [GitHub Releases](https://github.com/xxnuo/gemini-desktop-linux/releases) 选择对应发行版的构建产物。Arch 包使用系统 `electron44`，其余格式自带 Electron。
+也可从 [GitHub Releases](https://github.com/xxnuo/gemini-desktop-linux/releases) 选择对应发行版的构建产物。Arch 包使用系统 `electron44`，其余格式自带 Electron。ARM64（`aarch64`）构建产物（`.rpm` / `.deb` / `.AppImage`）可在仓库的 **Actions → Build ARM64** 页面下载。
 
 | 平台 | 包格式 | 安装或运行 |
 | --- | --- | --- |
