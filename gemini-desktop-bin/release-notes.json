@@ -14,9 +14,9 @@
         "en": "Linux Computer Control, Upstream 1.28.7, and Session Stability"
       },
       "summary": {
-        "zh_CN": "跟进上游 Windows teamfood 1.28.7，新增纯 Go 实现的 Linux 电脑控制（X11/Wayland），加固连接器会话与并发冲突检测，并将桌面版设置按钮移至主界面右上角。",
-        "zh_TW": "跟進上游 Windows teamfood 1.28.7，新增純 Go 實作的 Linux 電腦控制（X11/Wayland），強化連接器工作階段與衝突偵測，並將桌面版設定按鈕移至主畫面右上角。",
-        "en": "Upgrades to upstream Windows teamfood 1.28.7, introduces pure-Go Linux Computer Control (X11/Wayland), hardens connector sessions and socket conflict detection, and moves Desktop Settings to a visible top-right button."
+        "zh_CN": "跟进上游 Windows teamfood 1.28.7，新增纯 Go 实现的 Linux 电脑控制（X11/Wayland），加固连接器会话与并发冲突检测，并内置更新说明与 Linux 专属功能指南弹窗。",
+        "zh_TW": "跟進上游 Windows teamfood 1.28.7，新增純 Go 實作的 Linux 電腦控制（X11/Wayland），強化連接器工作階段與衝突偵測，並內建更新說明與 Linux 專屬功能指南彈窗。",
+        "en": "Upgrades to upstream Windows teamfood 1.28.7, introduces pure-Go Linux Computer Control (X11/Wayland), hardens connector sessions and socket conflict detection, and adds an in-app What's New & Linux Features guide dialog."
       },
       "highlights": [
         {
@@ -83,19 +83,19 @@
         },
         {
           "title": {
-            "zh_CN": "更显眼的桌面版设置入口与更新说明",
-            "zh_TW": "更明顯的桌面版設定入口與更新說明",
-            "en": "Visible Desktop Settings Button & What's New"
+            "zh_CN": "应用内更新说明与 Linux 专属功能指南",
+            "zh_TW": "應用內更新說明與 Linux 專屬功能指南",
+            "en": "In-App What's New & Linux Features Guide"
           },
           "desc": {
-            "zh_CN": "将「桌面版设置」从左下角弹出菜单移至主界面右上角图标按钮；版本升级后首次打开自动展示本弹窗，平时可从设置 → 关于或托盘菜单随时重看。",
-            "zh_TW": "將「桌面版設定」從左下角彈出選單移至主畫面右上角圖示按鈕；版本升級後首次開啟自動顯示本彈窗，平時可從設定 → 關於或系統列選單隨時重看。",
-            "en": "Moves Desktop Settings out of the popup menu to a visible icon button in the top-right bar. What's New opens once after each upgrade and remains accessible from Settings → About or the tray menu."
+            "zh_CN": "版本升级后首次打开自动展示本次更新弹窗，可切换查看「Linux 专属功能」与「历史更新」，平时可从左下角设置 → 桌面版设置 → 关于或托盘菜单随时重看。",
+            "zh_TW": "版本升級後首次開啟自動顯示本次更新彈窗，可切換檢視「Linux 專屬功能」與「歷史更新」，平時可從左下角設定 → 桌面版設定 → 關於或系統列選單隨時重看。",
+            "en": "Opens once after each upgrade showing What's New, with tabs for Linux Features and Update History. Re-open anytime from Bottom-left Settings → Desktop settings → About or the tray menu."
           },
           "location": {
-            "zh_CN": "主界面右上角 / 设置 → 关于 / 托盘菜单",
-            "zh_TW": "主畫面右上角 / 設定 → 關於 / 系統列選單",
-            "en": "Main window top-right / Settings → About / Tray menu"
+            "zh_CN": "左下角设置 → 桌面版设置 → 关于 / 托盘菜单",
+            "zh_TW": "左下角設定 → 桌面版設定 → 關於 / 系統列選單",
+            "en": "Bottom-left Settings → Desktop settings → About / Tray menu"
           },
           "target": {
             "tab": "about"
@@ -416,14 +416,14 @@
             "en": "Desktop Settings, What's New & Tray"
           },
           "desc": {
-            "zh_CN": "点击主界面右上角桌面图标按钮即可打开全部桌面设置；托盘菜单提供显示/隐藏、重新加载 Gemini、更新说明与功能指南、切换账号和退出。也支持 --open-settings 启动参数。",
-            "zh_TW": "點擊主畫面右上角桌面圖示按鈕即可開啟全部桌面設定；系統列選單提供顯示/隱藏、重新載入 Gemini、更新說明與功能指南、切換帳號與退出。亦支援 --open-settings 啟動參數。",
-            "en": "Click the desktop icon in the top-right bar to open all Desktop Settings. The tray menu offers show/hide, reload Gemini, What's New & Guide, account switching, and quit (or run --open-settings)."
+            "zh_CN": "在主界面左下角设置菜单点击「桌面版设置」打开全部设置；托盘菜单提供显示/隐藏、重新加载 Gemini、更新说明与功能指南、切换账号和退出。也支持 --open-settings 启动参数。",
+            "zh_TW": "在主畫面左下角設定選單點擊「桌面版設定」開啟全部設定；系統列選單提供顯示/隱藏、重新載入 Gemini、更新說明與功能指南、切換帳號與退出。亦支援 --open-settings 啟動參數。",
+            "en": "Open Desktop settings from the bottom-left Settings menu. The tray menu offers show/hide, reload Gemini, What's New & Guide, account switching, and quit (or run --open-settings)."
           },
           "location": {
-            "zh_CN": "主界面右上角 / 托盘菜单 / 设置 → 关于",
-            "zh_TW": "主畫面右上角 / 系統列選單 / 設定 → 關於",
-            "en": "Top-right bar / Tray menu / Settings → About"
+            "zh_CN": "左下角设置 → 桌面版设置 / 托盘菜单 / 设置 → 关于",
+            "zh_TW": "左下角設定 → 桌面版設定 / 系統列選單 / 設定 → 關於",
+            "en": "Bottom-left Settings → Desktop settings / Tray menu / Settings → About"
           },
           "defaultState": {
             "zh_CN": "常驻可见",

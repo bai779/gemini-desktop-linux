@@ -83,7 +83,7 @@ def render_release_notes(data, tag, repo=None):
         "---",
     ]
     footer = [
-        "- 应用内查看功能入口与历史更新 / In-app guide & changelog: **主界面右上角桌面图标按钮** → **关于 → 更新内容与功能指南**（也可从系统托盘菜单打开）",
+        "- 应用内查看功能入口与历史更新 / In-app guide & changelog: **左下角设置 → 桌面版设置 → 关于 → 更新内容与功能指南**（也可从系统托盘菜单打开）",
     ]
     prev_tag = match.get("previousTag")
     if prev_tag:

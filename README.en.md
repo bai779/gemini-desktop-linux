@@ -29,7 +29,7 @@ After installation, launch **Gemini** from your application menu or run `gemini-
 
 | Feature | Location | Default |
 | --- | --- | --- |
-| Desktop Settings | Top-right desktop icon button / Tray menu / `--open-settings` | Always available |
+| Desktop Settings | Bottom-left Settings → Desktop settings / Tray menu / `--open-settings` | Always available |
 | What's New & Feature Guide | Auto-opens once after upgrade / Settings → About / Tray menu | Once per version |
 | Local Tasks & Connected Folders | Settings → Tasks | After sign-in |
 | Linux Computer Control (X11 / Wayland) | Settings → Tasks → Control computer (`Ctrl+Shift+Esc` or tray to stop) | Off by default |

@@ -28,7 +28,7 @@
       meta.appendChild(makeEl('span', 'meta-pill', `${labels.location_prefix}${item.location}`));
     }
     if (showDefault && item.defaultState) {
-      meta.appendChild(makeEl('span', 'meta-pill meta-pill-subtle', `${labels.default_badge}${item.defaultState}`));
+      meta.appendChild(makeEl('span', 'meta-pill meta-pill-subtle', item.defaultState));
     }
     if (meta.childNodes.length > 0) content.appendChild(meta);
     card.appendChild(content);
@@ -193,7 +193,7 @@
     }
     if (!payload) return;
     renderHeader(payload);
-    setTab(payload.mode === 'welcome' ? 'guide' : 'whats-new');
+    setTab('whats-new');
     document.getElementById('btn-got-it')?.focus?.();
   }
 

@@ -59,14 +59,22 @@ test('buildLocalizedPayload localizes release-notes.json for zh_CN, zh_TW, and e
   assert.equal(zh.mode, 'upgrade');
   assert.equal(zh.currentRelease.tag, 'v1.28.7-1');
   assert.match(zh.labels.dialog_title_upgrade, /已更新/);
+  assert.equal(zh.labels.tab_whats_new, '本次更新');
+  assert.equal(zh.labels.tab_guide, 'Linux 专属功能');
+  assert.equal(zh.labels.tab_changelog, '历史更新');
   assert.ok(zh.guide.length >= 4);
 
   assert.equal(tw.locale, 'zh_TW');
   assert.equal(tw.mode, 'welcome');
   assert.match(tw.labels.dialog_title_welcome, /歡迎/);
+  assert.equal(tw.labels.tab_guide, 'Linux 專屬功能');
+  assert.equal(tw.labels.tab_changelog, '歷史更新');
 
   assert.equal(en.locale, 'en');
   assert.equal(en.mode, 'manual');
   assert.match(en.labels.dialog_title_manual, /What's New/);
+  assert.equal(en.labels.tab_whats_new, "What's New");
+  assert.equal(en.labels.tab_guide, 'Linux Features');
+  assert.equal(en.labels.tab_changelog, 'Update History');
   assert.equal(en.releasesUrl, 'https://github.com/xxnuo/gemini-desktop-linux/releases');
 });
