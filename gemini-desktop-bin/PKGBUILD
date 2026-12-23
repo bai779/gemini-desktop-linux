@@ -12,8 +12,10 @@ depends=('electron44' 'at-spi2-core' 'glib2' 'glibc' 'libgcc' 'bash' 'xdg-utils'
 makedepends=('7zip' 'asar' 'ast-grep' 'cargo' 'git' 'go' 'nodejs')
 optdepends=(
   'bubblewrap: sandboxed local command execution'
-  'xdg-desktop-portal: global shortcuts and screen sharing on Wayland'
-  'pipewire: screen sharing on Wayland'
+  'xdg-desktop-portal: global shortcuts, screen sharing, and Wayland computer control'
+  'pipewire: screen sharing and Wayland computer control'
+  'gstreamer: PipeWire screen capture for Wayland computer control'
+  'gst-plugins-good: JPEG encoding for Wayland computer control capture'
   'libappindicator: tray icon support'
 )
 provides=('gemini-desktop')

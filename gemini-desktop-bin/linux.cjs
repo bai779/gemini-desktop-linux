@@ -76,6 +76,27 @@ let stcShortcut;
 let minichatShortcut;
 let shortcutState = {main: null, stc: null, minichat: null};
 let quitting = false;
+let cuaActive = false;
+let cuaControlHooks = null;
+
+function initCuaControl(hooks) {
+  cuaControlHooks = hooks || null;
+}
+
+function onCuaStatus(msg) {
+  const next = Boolean(msg && msg.active === true);
+  if (cuaActive !== next) {
+    cuaActive = next;
+    refreshTrayMenu();
+  }
+}
+
+function stopCuaFromTray() {
+  try {
+    const res = cuaControlHooks?.stopCua?.();
+    if (res && typeof res.catch === 'function') res.catch(() => {});
+  } catch {}
+}
 
 app.on('before-quit', () => {quitting = true;});
 
@@ -852,6 +873,7 @@ function refreshTrayMenu() {
     {label: translate('tray_show'), click: () => emit({cmd: 'SHOW'})},
     {label: translate('tray_hide'), click: () => emit({cmd: 'HIDE'})},
     {label: translate('reload_gemini'), click: () => reloadMainWindow()},
+    ...(cuaActive ? [{type: 'separator'}, {label: trayStopCuaLabel(), click: () => stopCuaFromTray()}] : []),
     {type: 'separator'},
     {label: translate('tray_settings'), click: () => emit({cmd: 'OPEN_SETTINGS'})},
     ...(isDevToolsMenuEnabled() ? [{label: trayDevToolsLabel(), click: () => openDevTools()}] : []),
@@ -1277,6 +1299,7 @@ const LINUX_SETTINGS_MESSAGES = {
     linux_desktop_settings_menu_item: 'Desktop settings',
     linux_tray_devtools: 'Open DevTools',
     linux_tray_disable_all_scripts: 'Disable all scripts',
+    linux_tray_stop_cua: 'Stop computer control',
     linux_capture_entire_screen: 'Entire screen',
     linux_capture_shared_source: 'Shared screen or window',
   },
@@ -1309,6 +1332,10 @@ const LINUX_SETTINGS_MESSAGES = {
     linux_desktop_settings_menu_item: '桌面版设置',
     linux_tray_devtools: '打开开发者工具',
     linux_tray_disable_all_scripts: '禁用全部脚本',
+    linux_tray_stop_cua: '停止电脑控制',
+    settings_computer_use_label: '控制电脑',
+    settings_computer_use_desc: '允许 Gemini 在任务期间查看你的屏幕、点击、输入和打开应用。',
+    settings_computer_use_toggle_error: '无法更新电脑控制设置。请确认已登录且当前会话支持 X11 或 Wayland。',
     linux_capture_entire_screen: '整个屏幕',
     linux_capture_shared_source: '共享的屏幕或窗口',
   },
@@ -1341,6 +1368,10 @@ const LINUX_SETTINGS_MESSAGES = {
     linux_desktop_settings_menu_item: '桌面版設定',
     linux_tray_devtools: '開啟開發人員工具',
     linux_tray_disable_all_scripts: '停用全部腳本',
+    linux_tray_stop_cua: '停止電腦控制',
+    settings_computer_use_label: '控制電腦',
+    settings_computer_use_desc: '允許 Gemini 在任務期間檢視你的螢幕、點擊、輸入與開啟應用程式。',
+    settings_computer_use_toggle_error: '無法更新電腦控制設定。請確認已登入且目前工作階段支援 X11 或 Wayland。',
     linux_capture_entire_screen: '整個螢幕',
     linux_capture_shared_source: '共用的螢幕或視窗',
   },
@@ -1373,6 +1404,7 @@ const LINUX_SETTINGS_MESSAGES = {
     linux_desktop_settings_menu_item: 'デスクトップ設定',
     linux_tray_devtools: '開発者ツールを開く',
     linux_tray_disable_all_scripts: 'すべてのスクリプトを無効化',
+    linux_tray_stop_cua: 'PC操作を停止',
     linux_capture_entire_screen: '画面全体',
     linux_capture_shared_source: '共有画面またはウィンドウ',
   },
@@ -1405,6 +1437,7 @@ const LINUX_SETTINGS_MESSAGES = {
     linux_desktop_settings_menu_item: '데스크톱 설정',
     linux_tray_devtools: '개발자 도구 열기',
     linux_tray_disable_all_scripts: '모든 스크립트 비활성화',
+    linux_tray_stop_cua: '컴퓨터 제어 중지',
     linux_capture_entire_screen: '전체 화면',
     linux_capture_shared_source: '공유 화면 또는 창',
   },
@@ -1444,9 +1477,20 @@ function trayDisableAllScriptsLabel() {
   return dict.linux_tray_disable_all_scripts;
 }
 
-function settingsMessages() {
+function trayStopCuaLabel() {
   const dict = LINUX_SETTINGS_MESSAGES[resolveLocale()] || LINUX_SETTINGS_MESSAGES.en;
+  return dict.linux_tray_stop_cua;
+}
+
+function settingsMessages() {
+  const locale = resolveLocale();
+  const dict = LINUX_SETTINGS_MESSAGES[locale] || LINUX_SETTINGS_MESSAGES.en;
   return {
+    ...(locale === 'zh_CN' || locale === 'zh_TW' ? {
+      settings_computer_use_label: dict.settings_computer_use_label,
+      settings_computer_use_desc: dict.settings_computer_use_desc,
+      settings_computer_use_toggle_error: dict.settings_computer_use_toggle_error,
+    } : {}),
     linux_tasks_auth_label: dict.linux_tasks_auth_label,
     linux_tasks_auth_desc_unauth: dict.linux_tasks_auth_desc_unauth,
     linux_tasks_auth_desc_auth: dict.linux_tasks_auth_desc_auth,
@@ -1954,6 +1998,8 @@ module.exports = {
   attachMinichatContextMenu,
   refreshTrayMenu,
   initConnectorAuth,
+  initCuaControl,
+  onCuaStatus,
   authorizeTasks,
   refreshConnectorToken,
   clearConnectorAuth,

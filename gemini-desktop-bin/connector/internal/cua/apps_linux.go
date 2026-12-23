@@ -1,0 +1,305 @@
+package cua
+
+import (
+	"bufio"
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+)
+
+type desktopEntry struct {
+	ID       string
+	Name     string
+	Exec     string
+	Hidden   bool
+	Terminal bool
+	Path     string
+}
+
+var friendlyAppAliases = map[string][]string{
+	"chrome":             {"google-chrome", "google-chrome-stable", "chromium", "chromium-browser"},
+	"google chrome":      {"google-chrome", "google-chrome-stable", "chromium", "chromium-browser"},
+	"edge":               {"microsoft-edge", "microsoft-edge-stable"},
+	"microsoft edge":     {"microsoft-edge", "microsoft-edge-stable"},
+	"firefox":            {"firefox", "firefox-esr"},
+	"vscode":             {"code", "code-oss", "codium", "visual studio code"},
+	"visual studio code": {"code", "code-oss", "codium", "visual studio code"},
+	"calc":               {"gnome-calculator", "kcalc", "galculator", "qalculate-gtk", "calculator"},
+	"calculator":         {"gnome-calculator", "kcalc", "galculator", "qalculate-gtk", "calculator"},
+	"notepad":            {"gnome-text-editor", "gedit", "kate", "mousepad", "pluma", "featherpad", "text editor"},
+	"text editor":        {"gnome-text-editor", "gedit", "kate", "mousepad", "pluma", "featherpad", "text editor"},
+	"files":              {"org.gnome.nautilus", "nautilus", "dolphin", "thunar", "nemo", "pcmanfm", "files"},
+	"explorer":           {"org.gnome.nautilus", "nautilus", "dolphin", "thunar", "nemo", "pcmanfm", "files"},
+	"word":               {"libreoffice-writer", "libreoffice writer", "lowriter"},
+	"excel":              {"libreoffice-calc", "libreoffice calc", "localc"},
+	"powerpoint":         {"libreoffice-impress", "libreoffice impress", "loimpress"},
+	"paint":              {"gimp", "pinta", "kolourpaint", "krita", "drawing"},
+}
+
+func desktopSearchDirs() []string {
+	var dirs []string
+	if xdgData := strings.TrimSpace(os.Getenv("XDG_DATA_HOME")); xdgData != "" {
+		dirs = append(dirs, filepath.Join(xdgData, "applications"))
+	} else if home, err := os.UserHomeDir(); err == nil && home != "" {
+		dirs = append(dirs, filepath.Join(home, ".local", "share", "applications"))
+		dirs = append(dirs, filepath.Join(home, ".local", "share", "flatpak", "exports", "share", "applications"))
+	}
+	if xdgDirs := strings.TrimSpace(os.Getenv("XDG_DATA_DIRS")); xdgDirs != "" {
+		for _, d := range filepath.SplitList(xdgDirs) {
+			if strings.TrimSpace(d) != "" {
+				dirs = append(dirs, filepath.Join(d, "applications"))
+			}
+		}
+	} else {
+		dirs = append(dirs,
+			"/usr/local/share/applications",
+			"/usr/share/applications",
+			"/var/lib/flatpak/exports/share/applications",
+		)
+	}
+	return dirs
+}
+
+func parseDesktopFile(path string) (desktopEntry, bool) {
+	f, err := os.Open(path)
+	if err != nil {
+		return desktopEntry{}, false
+	}
+	defer f.Close()
+
+	base := strings.TrimSuffix(filepath.Base(path), ".desktop")
+	entry := desktopEntry{
+		ID:   strings.ToLower(base),
+		Path: path,
+	}
+	inMain := false
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
+			inMain = line == "[Desktop Entry]"
+			continue
+		}
+		if !inMain {
+			continue
+		}
+		k, v, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		k = strings.TrimSpace(k)
+		v = strings.TrimSpace(v)
+		switch k {
+		case "Type":
+			if v != "Application" {
+				return desktopEntry{}, false
+			}
+		case "Name":
+			if entry.Name == "" {
+				entry.Name = v
+			}
+		case "Exec":
+			entry.Exec = v
+		case "Hidden", "NoDisplay":
+			if strings.EqualFold(v, "true") {
+				entry.Hidden = true
+			}
+		case "Terminal":
+			if strings.EqualFold(v, "true") {
+				entry.Terminal = true
+			}
+		}
+	}
+	if entry.Exec == "" || entry.Hidden {
+		return desktopEntry{}, false
+	}
+	return entry, true
+}
+
+func splitDesktopExec(raw string) []string {
+	var args []string
+	var cur strings.Builder
+	inToken := false
+	var quote rune
+	escaped := false
+
+	for _, r := range raw {
+		if escaped {
+			cur.WriteRune(r)
+			escaped = false
+			inToken = true
+			continue
+		}
+		if r == '\\' && quote != '\'' {
+			escaped = true
+			continue
+		}
+		if quote != 0 {
+			if r == quote {
+				quote = 0
+			} else {
+				cur.WriteRune(r)
+			}
+			inToken = true
+			continue
+		}
+		if r == '"' || r == '\'' {
+			quote = r
+			inToken = true
+			continue
+		}
+		if r == ' ' || r == '\t' {
+			if inToken {
+				args = append(args, cur.String())
+				cur.Reset()
+				inToken = false
+			}
+			continue
+		}
+		cur.WriteRune(r)
+		inToken = true
+	}
+	if inToken {
+		args = append(args, cur.String())
+	}
+
+	// Strip freedesktop field codes (%u, %U, %f, %F, %i, %c, %k, etc.).
+	clean := make([]string, 0, len(args))
+	for i, a := range args {
+		if i > 0 && len(a) == 2 && a[0] == '%' {
+			continue
+		}
+		if a == "env" && i == 0 {
+			continue
+		}
+		clean = append(clean, a)
+	}
+	return clean
+}
+
+func findDesktopApp(query string, dirs []string) ([]string, desktopEntry, error) {
+	q := strings.ToLower(strings.TrimSpace(query))
+	candidates := []string{q}
+	if aliases, ok := friendlyAppAliases[q]; ok {
+		candidates = append(candidates, aliases...)
+	}
+
+	var entries []desktopEntry
+	seen := map[string]bool{}
+	for _, dir := range dirs {
+		items, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, item := range items {
+			if item.IsDir() || !strings.HasSuffix(item.Name(), ".desktop") {
+				continue
+			}
+			full := filepath.Join(dir, item.Name())
+			if seen[item.Name()] {
+				continue
+			}
+			ent, ok := parseDesktopFile(full)
+			if !ok {
+				continue
+			}
+			seen[item.Name()] = true
+			entries = append(entries, ent)
+		}
+	}
+
+	// Exact ID / Name match first, then substring match.
+	for _, cand := range candidates {
+		for _, ent := range entries {
+			if ent.ID == cand || strings.EqualFold(ent.Name, cand) || strings.HasSuffix(ent.ID, "."+cand) {
+				if ent.Terminal && !allowTerminals() {
+					return nil, ent, &PolicyError{Code: ErrCodeSecurityBlocked, Message: fmt.Sprintf("refusing to launch terminal application %q", ent.Name)}
+				}
+				argv := splitDesktopExec(ent.Exec)
+				if len(argv) > 0 {
+					return argv, ent, nil
+				}
+			}
+		}
+	}
+	for _, cand := range candidates {
+		for _, ent := range entries {
+			if strings.Contains(ent.ID, cand) || strings.Contains(strings.ToLower(ent.Name), cand) {
+				if ent.Terminal && !allowTerminals() {
+					return nil, ent, &PolicyError{Code: ErrCodeSecurityBlocked, Message: fmt.Sprintf("refusing to launch terminal application %q", ent.Name)}
+				}
+				argv := splitDesktopExec(ent.Exec)
+				if len(argv) > 0 {
+					return argv, ent, nil
+				}
+			}
+		}
+	}
+
+	// Fallback: direct binary on PATH if allowed by policy.
+	for _, cand := range candidates {
+		if binPath, err := exec.LookPath(cand); err == nil {
+			if perr := CheckAppNameAllowed(binPath); perr != nil {
+				return nil, desktopEntry{}, perr
+			}
+			return []string{binPath}, desktopEntry{Name: filepath.Base(binPath)}, nil
+		}
+	}
+	return nil, desktopEntry{}, fmt.Errorf("application %q not found", query)
+}
+
+func launchLinuxApp(ctx context.Context, appName string, activeWinFn func(context.Context) (WindowInfo, error)) (WindowInfo, error) {
+	if err := CheckAppNameAllowed(appName); err != nil {
+		return WindowInfo{}, err
+	}
+	argv, ent, err := findDesktopApp(appName, desktopSearchDirs())
+	if err != nil {
+		return WindowInfo{}, err
+	}
+	if len(argv) == 0 {
+		return WindowInfo{}, fmt.Errorf("application %q has empty Exec command", appName)
+	}
+	if err := CheckAppNameAllowed(filepath.Base(argv[0])); err != nil {
+		return WindowInfo{}, err
+	}
+
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Stdin = nil
+	cmd.Stdout = nil
+	cmd.Stderr = nil
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		return WindowInfo{}, fmt.Errorf("launching %q: %w", appName, err)
+	}
+	_ = cmd.Process.Release()
+
+	win := WindowInfo{AppName: ent.Name}
+	if win.AppName == "" {
+		win.AppName = appName
+	}
+	if activeWinFn != nil {
+		deadline := time.Now().Add(1500 * time.Millisecond)
+		for time.Now().Before(deadline) {
+			if err := sleepContext(ctx, 150*time.Millisecond); err != nil {
+				break
+			}
+			if cur, werr := activeWinFn(ctx); werr == nil && cur.Title != "" {
+				win = cur
+				if strings.Contains(strings.ToLower(cur.AppName), strings.ToLower(appName)) ||
+					strings.Contains(strings.ToLower(cur.Title), strings.ToLower(appName)) ||
+					strings.Contains(strings.ToLower(cur.AppName), strings.ToLower(ent.Name)) {
+					return win, nil
+				}
+			}
+		}
+	}
+	return win, nil
+}

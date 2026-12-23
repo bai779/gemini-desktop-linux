@@ -833,7 +833,7 @@
     "rule": {
       "pattern": "Yb(Wu)"
     },
-    "fix": "Yb(Wu), require(\"./linux-auth.cjs\").isNativeSignInEnabled() ? require(\"./linux-auth.cjs\").initConnectorBridge({setToken: Vl, clearAccount: oE, onTokenRequest: fE, isAuthenticated: () => qi !== \"\", onAuthChanged: () => Cg()}) : require(\"./linux.cjs\").initConnectorAuth({setToken: Vl, clearAccount: oE, onTokenRequest: fE, isAuthenticated: () => qi !== \"\", onAuthChanged: () => Cg(), sendSandboxPolicy: p => hE({cmd: \"SET_SANDBOX_POLICY\", command_sandbox: p.commandSandbox, restrict_file_tools: p.restrictFileTools, browser_tools: p.browserTools, browser_script_tools: p.browserScriptTools, use_antigravity_mcp: p.useAntigravityMcp, file_backups: p.fileBackups})})"
+    "fix": "Yb(Wu), require(\"./linux.cjs\").initCuaControl({stopCua: () => hE({cmd: \"CUA_STOP\"})}), require(\"./linux-auth.cjs\").isNativeSignInEnabled() ? require(\"./linux-auth.cjs\").initConnectorBridge({setToken: Vl, clearAccount: oE, onTokenRequest: fE, isAuthenticated: () => qi !== \"\", onAuthChanged: () => Cg()}) : require(\"./linux.cjs\").initConnectorAuth({setToken: Vl, clearAccount: oE, onTokenRequest: fE, isAuthenticated: () => qi !== \"\", onAuthChanged: () => Cg(), sendSandboxPolicy: p => hE({cmd: \"SET_SANDBOX_POLICY\", command_sandbox: p.commandSandbox, restrict_file_tools: p.restrictFileTools, browser_tools: p.browserTools, browser_script_tools: p.browserScriptTools, use_antigravity_mcp: p.useAntigravityMcp, file_backups: p.fileBackups})})"
   },
   {
     "id": "linux-tasks-auth-fields",
@@ -1305,5 +1305,26 @@
       }
     },
     "fix": "if (process.platform !== \"win32\" || $FLAG) return;"
+  },
+  {
+    "id": "linux-enable-computer-use-flag",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {
+      "kind": "function_declaration",
+      "pattern": "function $FN() { let $E = process.env.GEMINI_ENABLE_COMPUTER_USE; $$$BODY }"
+    },
+    "fix": "function $FN() { let $E = process.env.GEMINI_ENABLE_COMPUTER_USE; return !($E === \"0\" || $E === \"false\"); }"
+  },
+  {
+    "id": "linux-connector-cua-status-event",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {
+      "pattern": "$CMD === \"BACKUP_OUTCOME\" && $FN($MSG)"
+    },
+    "fix": "$CMD === \"BACKUP_OUTCOME\" ? $FN($MSG) : $CMD === \"CUA_STATUS\" && require(\"./linux.cjs\").onCuaStatus($MSG)"
   }
 ]

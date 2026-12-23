@@ -953,6 +953,15 @@ func sanitizeToolValue(key string, v any) any {
 	switch x := v.(type) {
 	case nil, bool, int, int64, float64:
 		return x
+	case *proto.RobinImage:
+		if x == nil {
+			return nil
+		}
+		n := 0
+		if x.Value != nil {
+			n = len(x.Value.Content)
+		}
+		return fmt.Sprintf("[image %dx%d %d bytes]", x.WidthPx, x.HeightPx, n)
 	case string:
 		if looksLikeSecretValue(x) {
 			return "[REDACTED]"

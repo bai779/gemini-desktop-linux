@@ -43,6 +43,7 @@ type folderStoreAccount struct {
 	UserAlias            string              `json:"userAlias,omitempty"`
 	AllowFolderSearch    bool                `json:"allowFolderSearch,omitempty"`
 	AlertOnBackupFailure *bool               `json:"alertOnBackupFailure,omitempty"`
+	ComputerUseEnabled   bool                `json:"computerUseEnabled,omitempty"`
 	PendingPurge         bool                `json:"pendingPurge,omitempty"`
 	Mounted              []string            `json:"mounted,omitempty"`
 	ByChat               map[string][]string `json:"byChat,omitempty"`
@@ -259,6 +260,47 @@ func (s *FolderStore) SetAlertOnBackupFailure(accountKey string, alert bool) (st
 	}
 	if changed && s.onChanged != nil {
 		s.onChanged(nil)
+	}
+	return StatusUpdated, nil
+}
+
+// ComputerUseEnabled reports whether accountKey has opted in to Computer Use (CUA).
+// Defaults to false and never migrates from the pre-auth "default" partition.
+func (s *FolderStore) ComputerUseEnabled(accountKey string) bool {
+	acct := strings.TrimSpace(accountKey)
+	if !IsValidAccountKey(acct) || acct == "default" {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	a, ok := s.accounts[acct]
+	if !ok || a == nil {
+		return false
+	}
+	return a.ComputerUseEnabled
+}
+
+// SetComputerUseEnabled persists the per-account Computer Use opt-in preference.
+func (s *FolderStore) SetComputerUseEnabled(accountKey string, enabled bool) (string, error) {
+	acct := strings.TrimSpace(accountKey)
+	if !IsValidAccountKey(acct) || acct == "default" {
+		return StatusFailedAccessDenied, errors.New("missing or invalid account_key")
+	}
+	s.mu.Lock()
+	a := s.ensureAccountLocked(acct)
+	prev := a.ComputerUseEnabled
+	changed := prev != enabled
+	a.ComputerUseEnabled = enabled
+	var err error
+	if changed {
+		err = s.saveLocked()
+		if err != nil {
+			a.ComputerUseEnabled = prev
+		}
+	}
+	s.mu.Unlock()
+	if err != nil {
+		return StatusFailedUnknown, err
 	}
 	return StatusUpdated, nil
 }
