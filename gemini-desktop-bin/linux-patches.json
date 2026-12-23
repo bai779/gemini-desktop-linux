@@ -434,6 +434,16 @@
     "fix": "$F.ipcMain.on(\"gemini:open-conversation-subscribe\", ($E, $T) => { $$$BODY }); $F.ipcMain.on(\"linux:get-desktop-settings-label\", (ev, lang) => { try { ev.returnValue = require(\"./linux.cjs\").desktopSettingsLabel(typeof lang === \"string\" ? lang : \"\"); } catch { ev.returnValue = \"Desktop settings\"; } }); $F.ipcMain.on(\"linux:open-settings\", ev => { try { if (!B(ev, J) || !oo(ev)) return; A && !A.isDestroyed() && ar(A, gi() ?? void 0); } catch {} })"
   },
   {
+    "id": "linux-preload-early-userscripts",
+    "language": "JavaScript",
+    "files": ["src/preload.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {
+      "pattern": "$ELECTRON.contextBridge.exposeInMainWorld(\"geminiNative\", $API)"
+    },
+    "fix": "$ELECTRON.contextBridge.exposeInMainWorld(\"geminiNative\", $API); try { if (window === window.top) { let _early = $ELECTRON.ipcRenderer.sendSync(\"linux:get-early-userscripts\", window.location.href); if (_early && _early.bootstrap && Array.isArray(_early.scripts) && _early.scripts.length > 0) { $ELECTRON.webFrame.executeJavaScript(_early.bootstrap).catch(() => {}); for (let _s of _early.scripts) { if (_s && typeof _s.code === \"string\") { $ELECTRON.webFrame.executeJavaScript(_s.code).then(res => { try { $ELECTRON.ipcRenderer.send(\"linux:early-userscript-result\", res && res.ok === !1 ? {id: _s.id, ok: !1, error: String(res.error || \"Unknown script error\")} : {id: _s.id, ok: !0}); } catch {} }, err => { try { $ELECTRON.ipcRenderer.send(\"linux:early-userscript-result\", {id: _s.id, ok: !1, error: err && err.message ? String(err.message) : String(err)}); } catch {} }); } } } } } catch {}"
+  },
+  {
     "id": "linux-preload-desktop-settings-menu",
     "language": "JavaScript",
     "files": ["src/preload.js"],

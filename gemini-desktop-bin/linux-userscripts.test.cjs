@@ -74,25 +74,29 @@ test('parseScriptMetadata parses headers and falls back safely', () => {
     '// @name Auto Confirm',
     '// @description Automatically confirms safe prompts',
     '// @target minichat',
+    '// @run-at document-start',
     'console.log(1);',
   ].join('\n');
   assert.deepEqual(userscripts.parseScriptMetadata(full, 'auto.js'), {
     name: 'Auto Confirm',
     description: 'Automatically confirms safe prompts',
     target: 'minichat',
+    runAt: 'document-start',
   });
 
-  const invalidTarget = '// @target sidebar\n// @name Bad Target\n';
+  const invalidTarget = '// @target sidebar\n// @run-at invalid-phase\n// @name Bad Target\n';
   assert.deepEqual(userscripts.parseScriptMetadata(invalidTarget, 'bad.js'), {
     name: 'Bad Target',
     description: '',
     target: 'all',
+    runAt: 'document-idle',
   });
 
   assert.deepEqual(userscripts.parseScriptMetadata('console.log(1);', 'plain.js'), {
     name: 'plain.js',
     description: '',
     target: 'all',
+    runAt: 'document-idle',
   });
 });
 
@@ -938,6 +942,7 @@ test('bundled built-in scripts have valid metadata, i18n, and syntax', () => {
     assert.ok(filenames.includes('export-chat.js'));
     assert.ok(filenames.includes('auto-allow-actions.js'));
     assert.ok(filenames.includes('default-tasks-mode.js'));
+    assert.ok(filenames.includes('task-thinking-level.js'));
 
     const messages = mgr.getState().messages;
     assert.ok(messages.btn_wrap_on && messages.btn_wrap_on.length > 0, `${locale} should define btn_wrap_on`);
@@ -947,6 +952,7 @@ test('bundled built-in scripts have valid metadata, i18n, and syntax', () => {
       assert.ok(s.name && s.name !== s.filename, `${s.filename} (${locale}) should have localized @name`);
       assert.ok(s.description && s.description.length > 0, `${s.filename} (${locale}) should have @description`);
       assert.ok(['all', 'main', 'minichat'].includes(s.target), `${s.filename} has valid @target`);
+      assert.ok(['document-idle', 'document-start'].includes(s.runAt), `${s.filename} has valid @run-at`);
       if (s.filename === 'export-chat.js') {
         assert.equal(s.target, 'main');
         assert.match(s.description, /top-right menu|右上角/);
@@ -957,6 +963,10 @@ test('bundled built-in scripts have valid metadata, i18n, and syntax', () => {
       }
       if (s.filename === 'default-tasks-mode.js') {
         assert.equal(s.target, 'all');
+      }
+      if (s.filename === 'task-thinking-level.js') {
+        assert.equal(s.target, 'all');
+        assert.equal(s.runAt, 'document-start');
       }
       const source = fs.readFileSync(path.join(realBuiltinDir, s.filename), 'utf8');
       const wrapped = userscripts.buildScriptCode({...s, source}, 'main', locale);
@@ -2310,4 +2320,334 @@ test('built-in default-tasks-mode.js switches main and minichat to Tasks mode, r
     assert.equal(unsubResetCalled, 1);
     assert.equal(unsubShownCalled, 1);
   }
+});
+
+test('document-start scripts use early IPC, skip duplicate dom-ready injection, respect guards, and reload matching views on toggle', async t => {
+  const {env, builtinDir} = makeTempEnv(t);
+  const appEmitter = new EventEmitter();
+  appEmitter.getLocale = () => 'en';
+  const ipcListeners = new Map();
+  const ipcMain = {
+    on(channel, fn) {
+      ipcListeners.set(channel, fn);
+    },
+  };
+  const mgr = userscripts._createManagerForTests({
+    env,
+    builtinDir,
+    electron: {app: appEmitter, ipcMain},
+    console: {log() {}, warn() {}, error() {}},
+  });
+  const dir = mgr.userscriptsDir();
+  fs.mkdirSync(dir, {recursive: true});
+  fs.writeFileSync(
+    path.join(builtinDir, 'early.js'),
+    [
+      '// @name Early Builtin',
+      '// @target main',
+      '// @run-at document-start',
+      'window.__earlyRuns = (window.__earlyRuns || 0) + 1;',
+      'return () => { window.__earlyCleaned = (window.__earlyCleaned || 0) + 1; };',
+    ].join('\n'),
+    'utf8'
+  );
+  fs.writeFileSync(
+    path.join(builtinDir, 'idle.js'),
+    [
+      '// @name Idle Builtin',
+      '// @target all',
+      'window.__idleRuns = (window.__idleRuns || 0) + 1;',
+    ].join('\n'),
+    'utf8'
+  );
+
+  mgr.init();
+  const handlers = new Map();
+  mgr.registerSettingsIpc({handleIpc: (ch, fn) => handlers.set(ch, fn)}, () => true);
+
+  const mainWc = makeVmWebContents('https://gemini.google.com/app');
+  mainWc.mainFrame = {url: 'https://gemini.google.com/app'};
+  let mainReloads = 0;
+  mainWc.reload = () => {
+    mainReloads++;
+    delete mainWc._window.__earlyRuns;
+    delete mainWc._window.__earlyCleaned;
+    delete mainWc._window.__idleRuns;
+  };
+
+  const miniWc = makeVmWebContents('https://gemini.google.com/mini');
+  miniWc.mainFrame = {url: 'https://gemini.google.com/mini'};
+  let miniReloads = 0;
+  miniWc.reload = () => { miniReloads++; };
+
+  mgr.attachWebContents(mainWc);
+  mgr.attachWebContents(miniWc);
+
+  // Toggling idle script does NOT reload views.
+  const idleOn = await handlers.get('settings:set-userscripts-config')(
+    {},
+    {toggleScript: {id: 'builtin:idle.js', filename: 'idle.js', enabled: true}}
+  );
+  assert.equal(idleOn.reloadedViews, undefined);
+  assert.equal(mainReloads, 0);
+  assert.equal(miniReloads, 0);
+
+  // Toggling document-start script (@target main) reloads main only.
+  const earlyOn = await handlers.get('settings:set-userscripts-config')(
+    {},
+    {toggleScript: {id: 'builtin:early.js', filename: 'early.js', enabled: true}}
+  );
+  assert.equal(earlyOn.reloadedViews, 1);
+  assert.equal(mainReloads, 1);
+  assert.equal(miniReloads, 0);
+
+  // Early IPC rejects subframes and disallowed URLs.
+  const getEarly = ipcListeners.get('linux:get-early-userscripts');
+  const sendResult = ipcListeners.get('linux:early-userscript-result');
+  const subframeEv = {sender: mainWc, senderFrame: {url: 'https://gemini.google.com/app'}};
+  getEarly(subframeEv, 'https://gemini.google.com/app');
+  assert.equal(subframeEv.returnValue, null);
+
+  const evilEv = {sender: mainWc, senderFrame: {url: 'https://evil.example/'}};
+  mainWc.mainFrame = evilEv.senderFrame;
+  getEarly(evilEv, 'https://evil.example/');
+  assert.equal(evilEv.returnValue, null);
+
+  mainWc.mainFrame = {url: 'https://gemini.google.com/app'};
+  const mainEv = {sender: mainWc, senderFrame: mainWc.mainFrame};
+  getEarly(mainEv, 'https://gemini.google.com/app');
+  assert.ok(mainEv.returnValue.bootstrap);
+  assert.deepEqual(mainEv.returnValue.scripts.map(s => s.id), ['builtin:early.js']);
+
+  // Mini Chat does not receive @target main early script.
+  const miniEv = {sender: miniWc, senderFrame: miniWc.mainFrame};
+  getEarly(miniEv, 'https://gemini.google.com/mini');
+  assert.equal(miniEv.returnValue.bootstrap, '');
+  assert.deepEqual(miniEv.returnValue.scripts, []);
+
+  // Execute early payload synchronously in main world, then fire dom-ready injection.
+  await mainWc.executeJavaScript(mainEv.returnValue.bootstrap);
+  const earlyRes = await mainWc.executeJavaScript(mainEv.returnValue.scripts[0].code);
+  assert.equal(earlyRes.ok, true);
+  assert.equal(mainWc._window.__earlyRuns, 1);
+
+  await mgr.injectIntoWebContents(mainWc, {forceReload: false, cleanupWhenDisabled: false});
+  // dom-ready keeps early script alive and does NOT re-execute it, while running idle script.
+  assert.equal(mainWc._window.__earlyRuns, 1);
+  assert.equal(mainWc._window.__earlyCleaned || 0, 0);
+  assert.equal(mainWc._window.__idleRuns, 1);
+
+  // Result reporting only accepts IDs actually served to that WebContents.
+  sendResult(mainEv, {id: 'builtin:idle.js', ok: false, error: 'spoofed'});
+  assert.equal(mgr._lastErrors.get('builtin:idle.js'), undefined);
+  sendResult(mainEv, {id: 'builtin:early.js', ok: false, error: 'boom'});
+  assert.equal(mgr._lastErrors.get('builtin:early.js'), 'boom');
+  sendResult(mainEv, {id: 'builtin:early.js', ok: true});
+  assert.equal(mgr._lastErrors.get('builtin:early.js'), undefined);
+
+  // Crash guard blocks early scripts until resumed.
+  mainWc.emit('render-process-gone', {}, {reason: 'crashed'});
+  const pausedEv = {sender: mainWc, senderFrame: mainWc.mainFrame};
+  getEarly(pausedEv, 'https://gemini.google.com/app');
+  assert.equal(pausedEv.returnValue.bootstrap, '');
+  assert.deepEqual(pausedEv.returnValue.scripts, []);
+
+  // Resuming crash guard reloads matching view.
+  const resumed = await handlers.get('settings:set-userscripts-config')({}, {resumeCrashGuard: true});
+  assert.equal(resumed.reloadedViews, 1);
+  assert.equal(mainReloads, 2);
+
+  // Disabling early script reloads the view so unmodified page is restored.
+  const earlyOff = await handlers.get('settings:set-userscripts-config')(
+    {},
+    {toggleScript: {id: 'builtin:early.js', filename: 'early.js', enabled: false}}
+  );
+  assert.equal(earlyOff.reloadedViews, 1);
+  assert.equal(mainReloads, 3);
+  assert.equal(miniReloads, 0);
+});
+
+test('built-in task-thinking-level.js unlocks Task policies in rt=c and JSON responses, matches Stc parser, and cleans up', async t => {
+  const realBuiltinDir = path.join(__dirname, '..', 'userscripts');
+  const {env} = makeTempEnv(t);
+  const appEmitter = new EventEmitter();
+  appEmitter.getLocale = () => 'zh_CN';
+  const mgr = userscripts._createManagerForTests({
+    env,
+    builtinDir: realBuiltinDir,
+    electron: {app: appEmitter},
+    console: {log() {}, warn() {}, error() {}},
+  });
+  mgr.saveConfig({enabled: false, autoReload: false, enabledBuiltins: ['task-thinking-level.js']});
+
+  function encodeChunk(frames) {
+    const body = '\n' + JSON.stringify(frames) + '\n';
+    return String(body.length) + body;
+  }
+
+  // Exact reproduction of Gemini Web's Ttc/Stc parser.
+  function parseWithStc(raw) {
+    assert.ok(raw.startsWith(")]}'\n\n"));
+    let pos = 6;
+    const out = [];
+    while (pos < raw.length) {
+      const nl = raw.indexOf('\n', pos);
+      assert.notEqual(nl, -1, 'expected newline after chunk length');
+      const lenStr = raw.slice(pos, nl);
+      const len = Number(lenStr);
+      assert.ok(Number.isInteger(len) && len > 0, `invalid chunk length: ${lenStr}`);
+      assert.ok(nl + len <= raw.length, `chunk overflows body: ${nl} + ${len} > ${raw.length}`);
+      const chunk = raw.substr(nl, len);
+      const parsed = JSON.parse(chunk);
+      assert.ok(Array.isArray(parsed));
+      out.push(...parsed);
+      pos = nl + len;
+    }
+    assert.equal(pos, raw.length);
+    return out;
+  }
+
+  function makeOtAQ7bPayload() {
+    const payload = new Array(25).fill(null);
+    const levels3 = [[1, '低', '快速'], [4, '中', '均衡'], [2, '高', '深入分析']];
+    const levels1 = [[1, '低', '快速']];
+    const chatHeader = (mode, variant, title, style) => {
+      const h = new Array(17).fill(null);
+      h[1] = mode;
+      h[3] = variant;
+      h[14] = null;
+      h[15] = style;
+      h[16] = title;
+      return h;
+    };
+    const taskHeader = (mode, variant) => {
+      const h = new Array(15).fill(null);
+      h[1] = mode;
+      h[3] = variant;
+      h[14] = null;
+      return h;
+    };
+    const lockedHeader = (mode) => {
+      const h = new Array(15).fill(null);
+      h[1] = mode;
+      h[14] = [1, 'locked'];
+      return h;
+    };
+    payload[24] = [
+      'neon_launch_ultra_mode_quota_ultra_policy',
+      [
+        // Auto (no levels)
+        [chatHeader(6, null, null, 1), null, 1, [1]],
+        // Hydrogen chat & task
+        [chatHeader(1, null, '思考程度', 2), levels3, null, [1]],
+        [taskHeader(1, null), levels1, 1, [2]],
+        // Neon chat & task (with variant)
+        [chatHeader(3, 'var-neon', '思考程度', 2), levels3, null, [1]],
+        [taskHeader(3, 'var-neon'), levels1, 1, [2]],
+        // Carbon locked upsell (must stay untouched)
+        [chatHeader(8, null, '思考程度', 2), levels3, null, [1]],
+        [lockedHeader(8), levels1, 1, [2]],
+        // Different variant without matching chat entry (must stay untouched)
+        [taskHeader(3, 'other-variant'), levels1, 1, [2]],
+      ],
+    ];
+    return payload;
+  }
+
+  const wc = makeVmWebContents('https://gemini.google.com/app');
+  wc._ctx.URL = URL;
+  wc._ctx.Headers = Headers;
+  wc._ctx.Response = Response;
+  wc._ctx.location = {href: 'https://gemini.google.com/app'};
+
+  const responses = new Map();
+  const origFetch = async (input) => {
+    const u = typeof input === 'string' ? input : input?.url || '';
+    const hit = responses.get(u);
+    if (!hit) throw new Error(`unexpected fetch: ${u}`);
+    return hit;
+  };
+  wc._window.fetch = origFetch;
+
+  const earlyPayload = mgr.getEarlyScriptsPayload(wc, 'https://gemini.google.com/app');
+  assert.deepEqual(earlyPayload.scripts.map(s => s.id), ['builtin:task-thinking-level.js']);
+  await wc.executeJavaScript(earlyPayload.bootstrap);
+  const execRes = await wc.executeJavaScript(earlyPayload.scripts[0].code);
+  assert.equal(execRes.ok, true);
+  assert.notEqual(wc._window.fetch, origFetch, 'fetch wrapper must be installed synchronously');
+
+  // 1. Batched rt=c chunked response with ESY5D + otAQ7b + CJK characters
+  const otUrl = 'https://gemini.google.com/_/BardChatUi/data/batchexecute?rpcids=ESY5D,otAQ7b&source-path=%2Fapp&rt=c';
+  const esyFrame = ['wrb.fr', 'ESY5D', JSON.stringify({ok: true, note: '保留不变'})];
+  const otFrame = ['wrb.fr', 'otAQ7b', JSON.stringify(makeOtAQ7bPayload())];
+  const trailerFrame = ['di', 123];
+  const rawRtc = ")]}'\n\n" + encodeChunk([esyFrame]) + encodeChunk([otFrame]) + encodeChunk([trailerFrame]);
+  const origRtcResp = new Response(rawRtc, {
+    status: 200,
+    headers: {'content-type': 'text/plain; charset=utf-8', 'content-length': '9999'},
+  });
+  Object.defineProperty(origRtcResp, 'url', {value: otUrl});
+  responses.set(otUrl, origRtcResp);
+
+  const gotRtc = await wc._window.fetch(otUrl);
+  assert.notEqual(gotRtc, origRtcResp);
+  assert.equal(gotRtc.headers.get('content-length'), null);
+  assert.equal(gotRtc.url, otUrl);
+  const decodedFrames = parseWithStc(await gotRtc.text());
+  assert.deepEqual(decodedFrames[0], esyFrame);
+  assert.deepEqual(decodedFrames[2], trailerFrame);
+  const patchedPayload = JSON.parse(decodedFrames[1][2]);
+  const entries = patchedPayload[24][1];
+  // Auto untouched
+  assert.equal(entries[0][1], null);
+  // Hydrogen Task unlocked while keeping entry[2] === 1
+  assert.equal(entries[2][1].length, 3);
+  assert.equal(entries[2][2], 1);
+  assert.equal(entries[2][0][15], 2);
+  assert.equal(entries[2][0][16], '思考程度');
+  // Neon Task variant unlocked independently (cloned array)
+  assert.equal(entries[4][1].length, 3);
+  assert.notEqual(entries[4][1], entries[3][1]);
+  assert.equal(entries[4][0][16], '思考程度');
+  // Locked upsell & unmatched variant stay untouched
+  assert.equal(entries[6][1].length, 1);
+  assert.equal(entries[7][1].length, 1);
+
+  // 2. Non-chunked JSON fallback
+  const jsonUrl = 'https://gemini.google.com/_/BardChatUi/data/batchexecute?rpcids=otAQ7b';
+  const rawJson = ")]}'\n" + JSON.stringify([['wrb.fr', 'otAQ7b', JSON.stringify(makeOtAQ7bPayload())]]);
+  responses.set(jsonUrl, new Response(rawJson, {status: 200}));
+  const gotJson = await wc._window.fetch(jsonUrl);
+  const jsonFrames = JSON.parse((await gotJson.text()).slice(5));
+  assert.equal(JSON.parse(jsonFrames[0][2])[24][1][2][1].length, 3);
+
+  // 3. Free-account / already-unlocked / malformed / non-otAQ7b return exact original Response
+  const freePayload = new Array(25).fill(null);
+  freePayload[24] = ['launch_free_policy', [[new Array(17).fill(null), null, 1, [1]]]];
+  const freeUrl = 'https://gemini.google.com/_/BardChatUi/data/batchexecute?rpcids=otAQ7b&free=1&rt=c';
+  const freeResp = new Response(")]}'\n\n" + encodeChunk([['wrb.fr', 'otAQ7b', JSON.stringify(freePayload)]]), {status: 200});
+  responses.set(freeUrl, freeResp);
+  assert.equal(await wc._window.fetch(freeUrl), freeResp);
+
+  const alreadyPayload = makeOtAQ7bPayload();
+  alreadyPayload[24][1][2][1] = JSON.parse(JSON.stringify(alreadyPayload[24][1][1][1]));
+  alreadyPayload[24][1][4][1] = JSON.parse(JSON.stringify(alreadyPayload[24][1][3][1]));
+  const alreadyUrl = 'https://gemini.google.com/_/BardChatUi/data/batchexecute?rpcids=otAQ7b&already=1&rt=c';
+  const alreadyResp = new Response(")]}'\n\n" + encodeChunk([['wrb.fr', 'otAQ7b', JSON.stringify(alreadyPayload)]]), {status: 200});
+  responses.set(alreadyUrl, alreadyResp);
+  assert.equal(await wc._window.fetch(alreadyUrl), alreadyResp);
+
+  const badUrl = 'https://gemini.google.com/_/BardChatUi/data/batchexecute?rpcids=otAQ7b&bad=1&rt=c';
+  const badResp = new Response(")]}'\n\nnot-valid-chunk", {status: 200});
+  responses.set(badUrl, badResp);
+  assert.equal(await wc._window.fetch(badUrl), badResp);
+
+  const otherUrl = 'https://gemini.google.com/_/BardChatUi/data/batchexecute?rpcids=ESY5D&rt=c';
+  const otherResp = new Response(")]}'\n\n" + encodeChunk([esyFrame]), {status: 200});
+  responses.set(otherUrl, otherResp);
+  assert.equal(await wc._window.fetch(otherUrl), otherResp);
+
+  // 4. Cleanup restores original window.fetch
+  wc._window.__geminiUserscripts.cleanupAll();
+  assert.equal(wc._window.fetch, origFetch);
 });

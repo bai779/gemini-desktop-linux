@@ -89,9 +89,19 @@
   let statusNotice = null; // {text: string, isError: boolean} | null
   let copyTimer = null;
   let viewerCopyTimer = null;
+  let reloadRefreshTimer = null;
   let activeViewer = null; // {script, content, size} | null
   let viewerWordWrap = loadViewerWordWrap();
   const pendingDeletes = new Map(); // scriptId -> timeoutId
+
+  function scheduleFollowUpRefresh(state) {
+    if (!state || !(Number(state.reloadedViews) > 0)) return;
+    if (reloadRefreshTimer) clearTimeout(reloadRefreshTimer);
+    reloadRefreshTimer = setTimeout(() => {
+      reloadRefreshTimer = null;
+      refresh();
+    }, 1500);
+  }
 
   function msg(state, key) {
     return (state && state.messages && state.messages[key]) || FALLBACK_MESSAGES[key] || key;
@@ -272,6 +282,7 @@
           statusNotice = {text: String(next.error), isError: true};
         }
         render(next);
+        scheduleFollowUpRefresh(next);
       }
     } catch (err) {
       statusNotice = {text: err && err.message ? String(err.message) : String(err), isError: true};
@@ -533,6 +544,7 @@
               statusNotice = {text: msg(res, 'reload_done').replace('$1', count), isError: false};
             }
             render(res);
+            scheduleFollowUpRefresh(res);
           }
         } catch (err) {
           statusNotice = {text: err && err.message ? String(err.message) : String(err), isError: true};
@@ -949,6 +961,7 @@
           statusNotice = {text: msg(next, 'disable_all_done'), isError: false};
         }
         render(next);
+        scheduleFollowUpRefresh(next);
       }
     } catch (err) {
       statusNotice = {text: err && err.message ? String(err.message) : String(err), isError: true};
