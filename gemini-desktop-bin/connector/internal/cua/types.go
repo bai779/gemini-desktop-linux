@@ -59,12 +59,14 @@ const (
 
 // WindowInfo describes a desktop window for target safety checks and result reporting.
 type WindowInfo struct {
-	AppName string
-	ExePath string
-	Class   string
-	Title   string
-	PID     int
-	Rect    image.Rectangle
+	ID        uint64
+	NativeRef string
+	AppName   string
+	ExePath   string
+	Class     string
+	Title     string
+	PID       int
+	Rect      image.Rectangle
 }
 
 // CaptureData holds a raw RGBA desktop screenshot and its logical coordinate bounds.

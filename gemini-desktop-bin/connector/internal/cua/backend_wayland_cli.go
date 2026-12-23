@@ -264,8 +264,16 @@ func (b *WaylandCLIBackend) Hotkey(ctx context.Context, keys []KeySpec) error {
 	return errors.New("wayland cli: hotkey requires ydotool")
 }
 
+func (b *WaylandCLIBackend) ListWindows(ctx context.Context) ([]WindowInfo, error) {
+	return listCompositorWindows(ctx)
+}
+
+func (b *WaylandCLIBackend) ActivateWindow(ctx context.Context, win WindowInfo) error {
+	return activateCompositorWindow(ctx, win)
+}
+
 func (b *WaylandCLIBackend) LaunchApp(ctx context.Context, appName string) (WindowInfo, error) {
-	return launchLinuxApp(ctx, appName, b.ActiveWindow)
+	return launchLinuxApp(ctx, appName, b.ActiveWindow, b)
 }
 
 func (b *WaylandCLIBackend) UserIdle(_ context.Context) (time.Duration, error) {

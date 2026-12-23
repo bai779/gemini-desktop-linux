@@ -444,6 +444,7 @@ func NewApp(opts Options) (*App, error) {
 						app.log.Printf("[connector] Computer use enabled for account using backend=%s", backendName)
 					}
 				}
+				prev := app.folders.ComputerUseEnabled(accountKey)
 				status, err := app.folders.SetComputerUseEnabled(accountKey, enabled)
 				if err != nil {
 					return false, status, err
@@ -452,6 +453,9 @@ func NewApp(opts Options) (*App, error) {
 					app.stopCUA()
 				}
 				app.reconcileCUA("computer_use_toggle")
+				if prev != enabled && ipcSrv != nil {
+					ipcSrv.NotifyFoldersChanged("")
+				}
 				return enabled, status, nil
 			},
 			CuaStatus: func() (bool, bool) {
@@ -586,7 +590,11 @@ func (a *App) Run(ctx context.Context) error {
 		}
 	}()
 
-	go a.registrar.Run(runCtx)
+	registrarStop := make(chan struct{})
+	go func() {
+		defer close(registrarStop)
+		a.registrar.Run(runCtx)
+	}()
 	go a.monitor.Run(runCtx)
 
 	if a.ipcServer != nil {
@@ -594,12 +602,14 @@ func (a *App) Run(ctx context.Context) error {
 		err := a.ipcServer.Serve(runCtx)
 		cancel()
 		<-reconcileStop
+		<-registrarStop
 		a.sessions.Wait()
 		return err
 	}
 
 	<-runCtx.Done()
 	<-reconcileStop
+	<-registrarStop
 	a.sessions.Wait()
 	return nil
 }
@@ -684,6 +694,9 @@ func (a *App) registerDeviceOnce(ctx context.Context) error {
 		time.Now(),
 	)
 	_, err := a.rpcClient.RegisterDevice(ctx, req)
+	if err == nil {
+		a.log.Printf("[connector] RegisterDevice capabilities: count=%d cua=%v browser=%v full_fs=%v local_fs=%v", len(caps), computerUse, browserTools, fullFS, localFS)
+	}
 	return err
 }
 

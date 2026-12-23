@@ -1001,12 +1001,124 @@ func (b *WaylandPortalBackend) Hotkey(ctx context.Context, keys []KeySpec) error
 	return sleepContext(ctx, x11ClickHoldDelay)
 }
 
+func (b *WaylandPortalBackend) ListWindows(ctx context.Context) ([]WindowInfo, error) {
+	return listCompositorWindows(ctx)
+}
+
+func (b *WaylandPortalBackend) ActivateWindow(ctx context.Context, win WindowInfo) error {
+	return activateCompositorWindow(ctx, win)
+}
+
 func (b *WaylandPortalBackend) LaunchApp(ctx context.Context, appName string) (WindowInfo, error) {
-	return launchLinuxApp(ctx, appName, b.ActiveWindow)
+	return launchLinuxApp(ctx, appName, b.ActiveWindow, b)
 }
 
 func (b *WaylandPortalBackend) UserIdle(_ context.Context) (time.Duration, error) {
 	return 0, errors.New("wayland portal idle probe unavailable")
+}
+
+func listCompositorWindows(ctx context.Context) ([]WindowInfo, error) {
+	cctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancel()
+
+	if os.Getenv("HYPRLAND_INSTANCE_SIGNATURE") != "" {
+		if out, err := exec.CommandContext(cctx, "hyprctl", "clients", "-j").Output(); err == nil {
+			var clients []struct {
+				Address string `json:"address"`
+				Class   string `json:"class"`
+				Title   string `json:"title"`
+				PID     int    `json:"pid"`
+				At      []int  `json:"at"`
+				Size    []int  `json:"size"`
+			}
+			if json.Unmarshal(out, &clients) == nil {
+				wins := make([]WindowInfo, 0, len(clients))
+				for _, c := range clients {
+					if c.Address == "" && c.Class == "" && c.Title == "" {
+						continue
+					}
+					w := WindowInfo{
+						NativeRef: c.Address,
+						AppName:   c.Class,
+						Class:     c.Class,
+						Title:     c.Title,
+						PID:       c.PID,
+						ExePath:   readProcExe(c.PID),
+					}
+					if len(c.At) == 2 && len(c.Size) == 2 {
+						w.Rect = image.Rect(c.At[0], c.At[1], c.At[0]+c.Size[0], c.At[1]+c.Size[1])
+					}
+					wins = append(wins, w)
+				}
+				return wins, nil
+			}
+		}
+	}
+
+	if os.Getenv("SWAYSOCK") != "" {
+		if out, err := exec.CommandContext(cctx, "swaymsg", "-t", "get_tree").Output(); err == nil {
+			var root swayNode
+			if json.Unmarshal(out, &root) == nil {
+				var wins []WindowInfo
+				collectSwayWindows(&root, &wins)
+				return wins, nil
+			}
+		}
+	}
+
+	return nil, ErrWindowInfoUnavailable
+}
+
+func activateCompositorWindow(ctx context.Context, win WindowInfo) error {
+	cctx, cancel := context.WithTimeout(ctx, 1000*time.Millisecond)
+	defer cancel()
+
+	if os.Getenv("HYPRLAND_INSTANCE_SIGNATURE") != "" && win.NativeRef != "" {
+		if err := exec.CommandContext(cctx, "hyprctl", "dispatch", "focuswindow", "address:"+win.NativeRef).Run(); err != nil {
+			return fmt.Errorf("hyprctl focuswindow: %w", err)
+		}
+		return nil
+	}
+	if os.Getenv("SWAYSOCK") != "" && win.ID != 0 {
+		if err := exec.CommandContext(cctx, "swaymsg", fmt.Sprintf("[con_id=%d]", win.ID), "focus").Run(); err != nil {
+			return fmt.Errorf("swaymsg focus: %w", err)
+		}
+		return nil
+	}
+	return ErrWindowInfoUnavailable
+}
+
+func collectSwayWindows(n *swayNode, out *[]WindowInfo) {
+	if n == nil {
+		return
+	}
+	if len(n.Nodes) == 0 && len(n.FloatingNodes) == 0 && n.ID != 0 && (n.AppID != "" || n.WindowProperties.Class != "" || n.Name != "") {
+		app := n.AppID
+		if app == "" {
+			app = n.WindowProperties.Class
+		}
+		w := WindowInfo{
+			ID:      uint64(n.ID),
+			AppName: app,
+			Class:   app,
+			Title:   n.Name,
+			PID:     n.PID,
+			ExePath: readProcExe(n.PID),
+			Rect:    image.Rect(n.Rect.X, n.Rect.Y, n.Rect.X+n.Rect.Width, n.Rect.Y+n.Rect.Height),
+		}
+		if n.Focused {
+			*out = append([]WindowInfo{w}, *out...)
+		} else {
+			*out = append(*out, w)
+		}
+		return
+	}
+	for i := range n.Nodes {
+		collectSwayWindows(&n.Nodes[i], out)
+	}
+	for i := range n.FloatingNodes {
+		collectSwayWindows(&n.FloatingNodes[i], out)
+	}
 }
 
 // queryCompositorActiveWindow provides best-effort active window metadata on Sway / Hyprland.
@@ -1017,23 +1129,21 @@ func queryCompositorActiveWindow(ctx context.Context) (WindowInfo, error) {
 	if os.Getenv("HYPRLAND_INSTANCE_SIGNATURE") != "" {
 		if out, err := exec.CommandContext(cctx, "hyprctl", "activewindow", "-j").Output(); err == nil {
 			var hypr struct {
-				Class string `json:"class"`
-				Title string `json:"title"`
-				PID   int    `json:"pid"`
-				At    []int  `json:"at"`
-				Size  []int  `json:"size"`
+				Address string `json:"address"`
+				Class   string `json:"class"`
+				Title   string `json:"title"`
+				PID     int    `json:"pid"`
+				At      []int  `json:"at"`
+				Size    []int  `json:"size"`
 			}
 			if json.Unmarshal(out, &hypr) == nil && (hypr.Class != "" || hypr.Title != "") {
 				win := WindowInfo{
-					AppName: hypr.Class,
-					Class:   hypr.Class,
-					Title:   hypr.Title,
-					PID:     hypr.PID,
-				}
-				if hypr.PID > 0 {
-					if exe, err := os.Readlink(fmt.Sprintf("/proc/%d/exe", hypr.PID)); err == nil {
-						win.ExePath = exe
-					}
+					NativeRef: hypr.Address,
+					AppName:   hypr.Class,
+					Class:     hypr.Class,
+					Title:     hypr.Title,
+					PID:       hypr.PID,
+					ExePath:   readProcExe(hypr.PID),
 				}
 				if len(hypr.At) == 2 && len(hypr.Size) == 2 {
 					win.Rect = image.Rect(hypr.At[0], hypr.At[1], hypr.At[0]+hypr.Size[0], hypr.At[1]+hypr.Size[1])
@@ -1049,6 +1159,7 @@ func queryCompositorActiveWindow(ctx context.Context) (WindowInfo, error) {
 			if json.Unmarshal(out, &root) == nil {
 				if found, ok := findFocusedSwayNode(&root); ok {
 					win := WindowInfo{
+						ID:      uint64(found.ID),
 						AppName: found.AppID,
 						Class:   found.AppID,
 						Title:   found.Name,
@@ -1059,11 +1170,7 @@ func queryCompositorActiveWindow(ctx context.Context) (WindowInfo, error) {
 						win.AppName = found.WindowProperties.Class
 						win.Class = found.WindowProperties.Class
 					}
-					if found.PID > 0 {
-						if exe, err := os.Readlink(fmt.Sprintf("/proc/%d/exe", found.PID)); err == nil {
-							win.ExePath = exe
-						}
-					}
+					win.ExePath = readProcExe(found.PID)
 					return win, nil
 				}
 			}
@@ -1074,6 +1181,7 @@ func queryCompositorActiveWindow(ctx context.Context) (WindowInfo, error) {
 }
 
 type swayNode struct {
+	ID               int64      `json:"id"`
 	Focused          bool       `json:"focused"`
 	Name             string     `json:"name"`
 	AppID            string     `json:"app_id"`

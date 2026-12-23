@@ -117,29 +117,55 @@ func findVisualInfo(screen *xproto.ScreenInfo, vid xproto.Visualid) xproto.Visua
 	}
 }
 
+func readProcExe(pid int) string {
+	if pid <= 1 {
+		return ""
+	}
+	exe, err := os.Readlink(fmt.Sprintf("/proc/%d/exe", pid))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSuffix(exe, " (deleted)")
+}
+
 func collectSelfPIDs(parentPID int) map[int]bool {
 	self := map[int]bool{os.Getpid(): true}
 	if parentPID > 1 {
 		self[parentPID] = true
-		addChildPIDs(parentPID, self)
+		addSameExeChildPIDs(parentPID, self)
 	}
-	addChildPIDs(os.Getpid(), self)
 	return self
 }
 
-func addChildPIDs(pid int, out map[int]bool) {
-	entries, err := os.ReadDir(fmt.Sprintf("/proc/%d/task", pid))
-	if err != nil {
+func addSameExeChildPIDs(parentPID int, out map[int]bool) {
+	parentExe := readProcExe(parentPID)
+	if parentExe == "" {
 		return
 	}
-	for _, e := range entries {
-		raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/task/%s/children", pid, e.Name()))
+	queue := []int{parentPID}
+	visited := map[int]bool{parentPID: true}
+	for len(queue) > 0 {
+		pid := queue[0]
+		queue = queue[1:]
+		entries, err := os.ReadDir(fmt.Sprintf("/proc/%d/task", pid))
 		if err != nil {
 			continue
 		}
-		for _, tok := range strings.Fields(string(raw)) {
-			if cpid, err := strconv.Atoi(tok); err == nil && cpid > 1 {
-				out[cpid] = true
+		for _, e := range entries {
+			raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/task/%s/children", pid, e.Name()))
+			if err != nil {
+				continue
+			}
+			for _, tok := range strings.Fields(string(raw)) {
+				cpid, err := strconv.Atoi(tok)
+				if err != nil || cpid <= 1 || visited[cpid] {
+					continue
+				}
+				visited[cpid] = true
+				if readProcExe(cpid) == parentExe {
+					out[cpid] = true
+					queue = append(queue, cpid)
+				}
 			}
 		}
 	}
@@ -425,7 +451,7 @@ func (b *X11Backend) windowRectLocked(w xproto.Window) (image.Rectangle, error) 
 }
 
 func (b *X11Backend) windowInfoLocked(w xproto.Window) (WindowInfo, error) {
-	info := WindowInfo{}
+	info := WindowInfo{ID: uint64(w)}
 	if prop, err := b.propLocked(w, "_NET_WM_NAME"); err == nil && len(prop.Value) > 0 {
 		info.Title = string(prop.Value)
 	} else if prop, err := b.propLocked(w, "WM_NAME"); err == nil && len(prop.Value) > 0 {
@@ -829,8 +855,184 @@ func (b *X11Backend) Hotkey(ctx context.Context, keys []KeySpec) error {
 	return sleepContext(ctx, x11ClickHoldDelay)
 }
 
+func (b *X11Backend) isNormalClientWindowLocked(w xproto.Window) bool {
+	prop, err := b.propLocked(w, "_NET_WM_WINDOW_TYPE")
+	if err != nil || len(prop.Value) < 4 {
+		return true
+	}
+	blockedNames := []string{
+		"_NET_WM_WINDOW_TYPE_DOCK",
+		"_NET_WM_WINDOW_TYPE_DESKTOP",
+		"_NET_WM_WINDOW_TYPE_SPLASH",
+		"_NET_WM_WINDOW_TYPE_NOTIFICATION",
+		"_NET_WM_WINDOW_TYPE_TOOLTIP",
+	}
+	blockedAtoms := make(map[xproto.Atom]bool, len(blockedNames))
+	for _, name := range blockedNames {
+		if a, aerr := b.atomLocked(name); aerr == nil && a != 0 {
+			blockedAtoms[a] = true
+		}
+	}
+	for i := 0; i+4 <= len(prop.Value); i += 4 {
+		a := xproto.Atom(xgb.Get32(prop.Value[i : i+4]))
+		if blockedAtoms[a] {
+			return false
+		}
+	}
+	return true
+}
+
+func (b *X11Backend) ListWindows(_ context.Context) ([]WindowInfo, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return nil, errors.New("x11 backend closed")
+	}
+
+	var candidates []xproto.Window
+	if prop, err := b.propLocked(b.root, "_NET_CLIENT_LIST_STACKING"); err == nil && len(prop.Value) >= 4 {
+		for i := len(prop.Value) - 4; i >= 0; i -= 4 {
+			candidates = append(candidates, xproto.Window(xgb.Get32(prop.Value[i:i+4])))
+		}
+	}
+	if len(candidates) == 0 {
+		if prop, err := b.propLocked(b.root, "_NET_CLIENT_LIST"); err == nil && len(prop.Value) >= 4 {
+			for i := len(prop.Value) - 4; i >= 0; i -= 4 {
+				candidates = append(candidates, xproto.Window(xgb.Get32(prop.Value[i:i+4])))
+			}
+		}
+	}
+	if len(candidates) == 0 {
+		tree, err := xproto.QueryTree(b.conn, b.root).Reply()
+		if err != nil {
+			return nil, ErrWindowInfoUnavailable
+		}
+		for i := len(tree.Children) - 1; i >= 0; i-- {
+			w := tree.Children[i]
+			if !b.isWindowViewableLocked(w) {
+				continue
+			}
+			candidates = append(candidates, w)
+		}
+	}
+
+	seen := make(map[xproto.Window]bool, len(candidates))
+	wins := make([]WindowInfo, 0, len(candidates))
+	for _, w := range candidates {
+		if w <= 1 || w == b.root || seen[w] {
+			continue
+		}
+		seen[w] = true
+		if !b.isNormalClientWindowLocked(w) {
+			continue
+		}
+		info, err := b.windowInfoLocked(w)
+		if err != nil {
+			continue
+		}
+		if info.Title == "" && info.AppName == "" && info.Class == "" {
+			continue
+		}
+		wins = append(wins, info)
+	}
+	return wins, nil
+}
+
+func (b *X11Backend) sendEWMHClientMessageLocked(target xproto.Window, atomName string, data [5]uint32) error {
+	atom, err := b.atomLocked(atomName)
+	if err != nil || atom == 0 {
+		return fmt.Errorf("x11 intern %s: %w", atomName, err)
+	}
+	ev := xproto.ClientMessageEvent{
+		Format: 32,
+		Window: target,
+		Type:   atom,
+		Data:   xproto.ClientMessageDataUnionData32New(data[:]),
+	}
+	mask := uint32(xproto.EventMaskSubstructureRedirect | xproto.EventMaskSubstructureNotify)
+	return xproto.SendEventChecked(b.conn, false, b.root, mask, string(ev.Bytes())).Check()
+}
+
+func (b *X11Backend) activateWindowOnceLocked(w xproto.Window) error {
+	// Switch workspace if the target window lives on a different virtual desktop.
+	if wDeskProp, err := b.propLocked(w, "_NET_WM_DESKTOP"); err == nil && len(wDeskProp.Value) >= 4 {
+		winDesk := xgb.Get32(wDeskProp.Value[0:4])
+		if curDeskProp, derr := b.propLocked(b.root, "_NET_CURRENT_DESKTOP"); derr == nil && len(curDeskProp.Value) >= 4 {
+			curDesk := xgb.Get32(curDeskProp.Value[0:4])
+			if winDesk != 0xffffffff && winDesk != curDesk {
+				_ = b.sendEWMHClientMessageLocked(b.root, "_NET_CURRENT_DESKTOP", [5]uint32{winDesk, 0, 0, 0, 0})
+			}
+		}
+	}
+
+	// Unminimize if _NET_WM_STATE_HIDDEN is set.
+	if hiddenAtom, err := b.atomLocked("_NET_WM_STATE_HIDDEN"); err == nil && hiddenAtom != 0 {
+		if b.hasWMStateLocked(w, hiddenAtom) {
+			_ = b.sendEWMHClientMessageLocked(w, "_NET_WM_STATE", [5]uint32{0, uint32(hiddenAtom), 0, 2, 0})
+			_ = xproto.MapWindow(b.conn, w)
+		}
+	}
+
+	// Source indication 2 (pager/user) prevents xfwm4 focus-stealing suppression.
+	_ = b.sendEWMHClientMessageLocked(w, "_NET_ACTIVE_WINDOW", [5]uint32{2, 0, 0, 0, 0})
+	_ = xproto.ConfigureWindow(b.conn, w, xproto.ConfigWindowStackMode, []uint32{xproto.StackModeAbove})
+	_ = xproto.SetInputFocus(b.conn, xproto.InputFocusPointerRoot, w, xproto.TimeCurrentTime)
+	_, _ = xproto.GetInputFocus(b.conn).Reply()
+	return nil
+}
+
+func (b *X11Backend) ActivateWindow(ctx context.Context, win WindowInfo) error {
+	if win.ID == 0 {
+		return errors.New("x11: cannot activate window without ID")
+	}
+	w := xproto.Window(win.ID)
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return errors.New("x11 backend closed")
+	}
+	if err := b.activateWindowOnceLocked(w); err != nil {
+		b.mu.Unlock()
+		return err
+	}
+	b.mu.Unlock()
+
+	start := time.Now()
+	deadline := start.Add(800 * time.Millisecond)
+	retried := false
+	var lastActive WindowInfo
+	for time.Now().Before(deadline) {
+		cur, err := b.ActiveWindow(ctx)
+		if err != nil {
+			if errors.Is(err, ErrWindowInfoUnavailable) {
+				return nil
+			}
+		} else {
+			lastActive = cur
+			if cur.ID == win.ID {
+				return nil
+			}
+		}
+		if !retried && time.Since(start) >= 350*time.Millisecond {
+			retried = true
+			b.mu.Lock()
+			if !b.closed {
+				_ = b.activateWindowOnceLocked(w)
+			}
+			b.mu.Unlock()
+		}
+		if err := sleepContext(ctx, 50*time.Millisecond); err != nil {
+			return err
+		}
+	}
+	return &PolicyError{
+		Code:    ErrCodeExecutionFailed,
+		Message: fmt.Sprintf("failed to activate window (%s); active window remained (%s)", describeWindow(win), describeWindow(lastActive)),
+	}
+}
+
 func (b *X11Backend) LaunchApp(ctx context.Context, appName string) (WindowInfo, error) {
-	return launchLinuxApp(ctx, appName, b.ActiveWindow)
+	return launchLinuxApp(ctx, appName, b.ActiveWindow, b)
 }
 
 func (b *X11Backend) UserIdle(_ context.Context) (time.Duration, error) {

@@ -9,6 +9,7 @@ import (
 	"image/color"
 	"image/jpeg"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -397,10 +398,181 @@ func TestSafetyPoliciesAndWaylandUnavailableWindow(t *testing.T) {
 	}
 
 	// Blocked open_app targets.
-	for _, bad := range []string{"sudo", "bash", "/usr/bin/pkexec", "xfce4-terminal", "keepassxc", "firefox --incognito", "https://example.com", "../bin/foo"} {
+	for _, bad := range []string{"sudo", "bash", "/usr/bin/pkexec", "xfce4-terminal", "keepassxc", "firefox --incognito", "-e", "foo -e", "-", "- foo", "foo -", "https://example.com", "../bin/foo"} {
 		if err := CheckAppNameAllowed(bad); err == nil {
 			t.Fatalf("expected AppName %q to be blocked", bad)
 		}
+	}
+	// Allowed window titles with standalone infix "-".
+	for _, okName := range []string{"next - Thunar", "README.md - Visual Studio Code", "Thunar"} {
+		if err := CheckAppNameAllowed(okName); err != nil {
+			t.Fatalf("expected AppName %q to be allowed, got %v", okName, err)
+		}
+	}
+
+	// Panel refusal guides caller to open_app; self-PID refusal includes window details.
+	if err := CheckWindowAllowed(WindowInfo{PID: 504, AppName: "xfce4-panel", Class: "xfce4-panel", Title: "xfce4-panel"}, fb.selfPIDs); err == nil || !strings.Contains(err.Error(), "open_app") {
+		t.Fatalf("expected panel refusal mentioning open_app, got %v", err)
+	}
+	if err := CheckWindowAllowed(WindowInfo{PID: 9999, AppName: "electron", Title: "Gemini"}, fb.selfPIDs); err == nil || !strings.Contains(err.Error(), "Gemini") || !strings.Contains(err.Error(), "electron") {
+		t.Fatalf("expected self-PID refusal with window details, got %v", err)
+	}
+}
+
+func TestCollectSelfPIDsExcludesExternalChild(t *testing.T) {
+	// Spawn an external child whose /proc/<pid>/exe differs from the test binary.
+	cmd := exec.Command("sh", "-c", "sleep 5")
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start external child: %v", err)
+	}
+	defer func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	}()
+
+	self := collectSelfPIDs(os.Getpid())
+	if !self[os.Getpid()] {
+		t.Fatalf("expected current PID %d in selfPIDs", os.Getpid())
+	}
+	if self[cmd.Process.Pid] {
+		t.Fatalf("external child PID %d must not be in selfPIDs", cmd.Process.Pid)
+	}
+}
+
+func TestFindBestMatchingWindowPriority(t *testing.T) {
+	selfPIDs := map[int]bool{9999: true}
+	wins := []WindowInfo{
+		{ID: 1, PID: 9999, AppName: "electron", Title: "next - Thunar"},
+		{ID: 2, PID: 100, AppName: "xfce4-panel", Title: "xfce4-panel"},
+		{ID: 3, PID: 200, AppName: "thunar", Class: "Thunar", Title: "Downloads - Thunar"},
+		{ID: 4, PID: 200, AppName: "thunar", Class: "Thunar", Title: "next - Thunar"},
+		{ID: 5, PID: 300, AppName: "firefox", Class: "firefox", Title: "next docs - Mozilla Firefox"},
+	}
+	// Exact title wins over earlier substring matches; self/panel skipped.
+	got, ok := findBestMatchingWindow("next - Thunar", nil, wins, selfPIDs)
+	if !ok || got.ID != 4 {
+		t.Fatalf("expected exact title match ID 4, got ok=%v win=%+v", ok, got)
+	}
+	// Substring in title beats app/class match.
+	got, ok = findBestMatchingWindow("next docs", nil, wins, selfPIDs)
+	if !ok || got.ID != 5 {
+		t.Fatalf("expected title substring match ID 5, got ok=%v win=%+v", ok, got)
+	}
+	// App/class match returns top-most allowed matching window.
+	got, ok = findBestMatchingWindow("Thunar", nil, wins, selfPIDs)
+	if !ok || got.ID != 3 {
+		t.Fatalf("expected app match ID 3, got ok=%v win=%+v", ok, got)
+	}
+	// Multi-word query matches across title + app.
+	got, ok = findBestMatchingWindow("downloads thunar", nil, wins, selfPIDs)
+	if !ok || got.ID != 3 {
+		t.Fatalf("expected multi-word match ID 3, got ok=%v win=%+v", ok, got)
+	}
+}
+
+type mockSwitcher struct {
+	wins        []WindowInfo
+	listErr     error
+	activateErr error
+	activated   []WindowInfo
+	selfPIDs    map[int]bool
+	onActivate  func(WindowInfo)
+}
+
+func (m *mockSwitcher) ListWindows(_ context.Context) ([]WindowInfo, error) {
+	return m.wins, m.listErr
+}
+
+func (m *mockSwitcher) ActivateWindow(_ context.Context, win WindowInfo) error {
+	m.activated = append(m.activated, win)
+	if m.activateErr != nil {
+		return m.activateErr
+	}
+	if m.onActivate != nil {
+		m.onActivate(win)
+	}
+	return nil
+}
+
+func (m *mockSwitcher) SelfPIDs() map[int]bool { return m.selfPIDs }
+
+func TestLaunchLinuxAppFocusesExistingAndUsesHomeDir(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	appsDir := filepath.Join(tmp, "applications")
+	if err := os.MkdirAll(appsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cwdOut := filepath.Join(tmp, "spawn-cwd.txt")
+	script := filepath.Join(tmp, "dummy-app.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\npwd > "+cwdOut+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	desk := "[Desktop Entry]\nType=Application\nName=DummyApp\nExec=" + script + "\nTerminal=false\n"
+	if err := os.WriteFile(filepath.Join(appsDir, "dummyapp.desktop"), []byte(desk), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_DATA_HOME", tmp)
+	t.Setenv("XDG_DATA_DIRS", "")
+
+	// 1. Existing matching window is activated without spawning.
+	active := WindowInfo{ID: 1, PID: 9999, AppName: "electron", Title: "Gemini"}
+	sw := &mockSwitcher{
+		selfPIDs: map[int]bool{9999: true},
+		wins: []WindowInfo{
+			active,
+			{ID: 42, PID: 200, AppName: "thunar", Class: "Thunar", Title: "next - Thunar"},
+		},
+		onActivate: func(w WindowInfo) { active = w },
+	}
+	got, err := launchLinuxApp(ctx, "next - Thunar", func(context.Context) (WindowInfo, error) { return active, nil }, sw)
+	if err != nil {
+		t.Fatalf("expected existing window activation, got err: %v", err)
+	}
+	if got.ID != 42 || len(sw.activated) != 1 || sw.activated[0].ID != 42 {
+		t.Fatalf("unexpected activated window: got=%+v activated=%+v", got, sw.activated)
+	}
+	if _, serr := os.Stat(cwdOut); serr == nil {
+		t.Fatal("must not spawn new process when existing window matches")
+	}
+
+	// 2. Activation failure returns error rather than spawning duplicate.
+	swFail := &mockSwitcher{
+		selfPIDs:    map[int]bool{9999: true},
+		wins:        []WindowInfo{{ID: 42, PID: 200, AppName: "dummyapp", Title: "DummyApp"}},
+		activateErr: errors.New("wm refused"),
+	}
+	if _, err := launchLinuxApp(ctx, "DummyApp", nil, swFail); err == nil || !strings.Contains(err.Error(), "wm refused") {
+		t.Fatalf("expected activation error, got %v", err)
+	}
+	if _, serr := os.Stat(cwdOut); serr == nil {
+		t.Fatal("must not spawn duplicate process when activation fails")
+	}
+
+	// 3. Spawning uses user home dir as cmd.Dir and errors if focus stays stuck on selfPIDs.
+	stuckSelf := WindowInfo{ID: 1, PID: 9999, AppName: "electron", Title: "Gemini"}
+	swEmpty := &mockSwitcher{selfPIDs: map[int]bool{9999: true}, wins: []WindowInfo{stuckSelf}}
+	shortCtx, cancel := context.WithTimeout(ctx, 400*time.Millisecond)
+	defer cancel()
+	_, err = launchLinuxApp(shortCtx, "DummyApp", func(context.Context) (WindowInfo, error) { return stuckSelf, nil }, swEmpty)
+	if err == nil || !strings.Contains(err.Error(), "focus remained") {
+		t.Fatalf("expected focus-stuck error, got %v", err)
+	}
+	// Wait briefly for wrapper script to finish writing pwd.
+	deadline := time.Now().Add(2 * time.Second)
+	var raw []byte
+	for time.Now().Before(deadline) {
+		raw, err = os.ReadFile(cwdOut)
+		if err == nil && len(bytes.TrimSpace(raw)) > 0 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if err != nil {
+		t.Fatalf("expected spawned app to record cwd: %v", err)
+	}
+	if gotCwd, wantCwd := strings.TrimSpace(string(raw)), userHomeOrRoot(); gotCwd != wantCwd {
+		t.Fatalf("spawned cwd = %q, want %q", gotCwd, wantCwd)
 	}
 }
 

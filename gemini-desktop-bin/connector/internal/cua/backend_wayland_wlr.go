@@ -36,8 +36,9 @@ const (
 	wlKeyPressed  uint32 = 1
 	wlKeymapXKBV1 uint32 = 1
 
-	wlrScreencopyFlagYInvert uint32 = 1
-	wlrToplevelStateActive   uint32 = 2
+	wlrScreencopyFlagYInvert  uint32 = 1
+	wlrToplevelStateMinimized uint32 = 1
+	wlrToplevelStateActive    uint32 = 2
 )
 
 type wlGlobal struct {
@@ -65,10 +66,11 @@ type wlOutputInfo struct {
 }
 
 type wlToplevelInfo struct {
-	id     uint32
-	title  string
-	appID  string
-	active bool
+	id        uint32
+	title     string
+	appID     string
+	minimized bool
+	active    bool
 }
 
 // wlWire handles pure-Go Wayland wire framing and SCM_RIGHTS fd passing.
@@ -489,13 +491,17 @@ func (b *WaylandWlrBackend) handleCommonEventLocked(msg wlMsg) {
 			}
 		case 4: // state
 			if arr, _, ok := wlReadArray(msg.body, 0); ok {
+				minimized := false
 				active := false
 				for i := 0; i+4 <= len(arr); i += 4 {
-					if binary.LittleEndian.Uint32(arr[i:i+4]) == wlrToplevelStateActive {
+					switch binary.LittleEndian.Uint32(arr[i : i+4]) {
+					case wlrToplevelStateMinimized:
+						minimized = true
+					case wlrToplevelStateActive:
 						active = true
-						break
 					}
 				}
+				tl.minimized = minimized
 				tl.active = active
 			}
 		case 6: // closed
@@ -871,10 +877,83 @@ func (b *WaylandWlrBackend) ActiveWindow(ctx context.Context) (WindowInfo, error
 func (b *WaylandWlrBackend) activeWindowLocked(ctx context.Context) (WindowInfo, error) {
 	for _, tl := range b.topLvls {
 		if tl.active {
-			return WindowInfo{AppName: tl.appID, Class: tl.appID, Title: tl.title}, nil
+			return WindowInfo{ID: uint64(tl.id), AppName: tl.appID, Class: tl.appID, Title: tl.title}, nil
 		}
 	}
 	return queryCompositorActiveWindow(ctx)
+}
+
+func (b *WaylandWlrBackend) ListWindows(ctx context.Context) ([]WindowInfo, error) {
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return nil, errors.New("wayland wlr backend closed")
+	}
+	_ = b.roundtripLocked(nil)
+	var wins []WindowInfo
+	for _, tl := range b.topLvls {
+		info := WindowInfo{
+			ID:      uint64(tl.id),
+			AppName: tl.appID,
+			Class:   tl.appID,
+			Title:   tl.title,
+		}
+		if tl.active {
+			wins = append([]WindowInfo{info}, wins...)
+		} else {
+			wins = append(wins, info)
+		}
+	}
+	b.mu.Unlock()
+	if len(wins) == 0 {
+		return listCompositorWindows(ctx)
+	}
+	return wins, nil
+}
+
+func (b *WaylandWlrBackend) ActivateWindow(ctx context.Context, win WindowInfo) error {
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return errors.New("wayland wlr backend closed")
+	}
+	if b.topMgr != 0 && b.seatID != 0 && win.ID != 0 {
+		if tl, ok := b.topLvls[uint32(win.ID)]; ok {
+			if tl.minimized {
+				// zwlr_foreign_toplevel_handle_v1.unset_minimized = opcode 3
+				_ = b.wire.send(tl.id, 3, nil)
+			}
+			// zwlr_foreign_toplevel_handle_v1.activate = opcode 4 (opcode 5 is close!)
+			_ = b.wire.send(tl.id, 4, wlPutUint32(nil, b.seatID))
+			_ = b.roundtripLocked(nil)
+			b.mu.Unlock()
+
+			deadline := time.Now().Add(600 * time.Millisecond)
+			for time.Now().Before(deadline) {
+				b.mu.Lock()
+				if b.closed {
+					b.mu.Unlock()
+					return errors.New("wayland wlr backend closed")
+				}
+				_ = b.roundtripLocked(nil)
+				cur, exists := b.topLvls[uint32(win.ID)]
+				active := exists && cur.active
+				b.mu.Unlock()
+				if active {
+					return nil
+				}
+				if err := sleepContext(ctx, 50*time.Millisecond); err != nil {
+					return err
+				}
+			}
+			return &PolicyError{
+				Code:    ErrCodeExecutionFailed,
+				Message: fmt.Sprintf("failed to activate Wayland window (%s)", describeWindow(win)),
+			}
+		}
+	}
+	b.mu.Unlock()
+	return activateCompositorWindow(ctx, win)
 }
 
 func (b *WaylandWlrBackend) WindowAt(_ context.Context, _, _ int) (WindowInfo, error) {
@@ -1220,7 +1299,7 @@ func (b *WaylandWlrBackend) TypeText(ctx context.Context, text string) error {
 }
 
 func (b *WaylandWlrBackend) LaunchApp(ctx context.Context, appName string) (WindowInfo, error) {
-	return launchLinuxApp(ctx, appName, b.ActiveWindow)
+	return launchLinuxApp(ctx, appName, b.ActiveWindow, b)
 }
 
 func (b *WaylandWlrBackend) UserIdle(_ context.Context) (time.Duration, error) {

@@ -3,6 +3,7 @@ package cua
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -11,6 +12,12 @@ import (
 	"syscall"
 	"time"
 )
+
+type windowSwitcher interface {
+	ListWindows(ctx context.Context) ([]WindowInfo, error)
+	ActivateWindow(ctx context.Context, win WindowInfo) error
+	SelfPIDs() map[int]bool
+}
 
 type desktopEntry struct {
 	ID       string
@@ -256,13 +263,171 @@ func findDesktopApp(query string, dirs []string) ([]string, desktopEntry, error)
 	return nil, desktopEntry{}, fmt.Errorf("application %q not found", query)
 }
 
-func launchLinuxApp(ctx context.Context, appName string, activeWinFn func(context.Context) (WindowInfo, error)) (WindowInfo, error) {
+func userHomeOrRoot() string {
+	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+		return home
+	}
+	return "/"
+}
+
+func expandAppCandidates(query string, extraCandidates []string) []string {
+	q := strings.ToLower(strings.TrimSpace(query))
+	seen := map[string]bool{}
+	var out []string
+	add := func(s string) {
+		s = strings.ToLower(strings.TrimSpace(s))
+		if s == "" || seen[s] {
+			return
+		}
+		seen[s] = true
+		out = append(out, s)
+	}
+	add(q)
+	if aliases, ok := friendlyAppAliases[q]; ok {
+		for _, a := range aliases {
+			add(a)
+		}
+	}
+	for _, ex := range extraCandidates {
+		add(ex)
+	}
+	return out
+}
+
+func splitQueryWords(q string) []string {
+	var words []string
+	for _, tok := range strings.Fields(q) {
+		if tok == "-" {
+			continue
+		}
+		if len(tok) >= 2 {
+			words = append(words, tok)
+		}
+	}
+	return words
+}
+
+func matchWindowScore(query string, extraCandidates []string, win WindowInfo) int {
+	q := strings.ToLower(strings.TrimSpace(query))
+	if q == "" {
+		return 0
+	}
+	titleTrim := strings.TrimSpace(win.Title)
+	titleLower := strings.ToLower(titleTrim)
+	appLower := strings.ToLower(strings.TrimSpace(win.AppName))
+	classLower := strings.ToLower(strings.TrimSpace(win.Class))
+	exeBase := ""
+	if strings.TrimSpace(win.ExePath) != "" {
+		exeBase = strings.ToLower(filepath.Base(strings.TrimSpace(win.ExePath)))
+	}
+
+	if titleTrim != "" && strings.EqualFold(titleTrim, strings.TrimSpace(query)) {
+		return 1000
+	}
+	if len(q) >= 2 && titleLower != "" && strings.Contains(titleLower, q) {
+		return 800
+	}
+
+	cands := expandAppCandidates(query, extraCandidates)
+	for _, cand := range cands {
+		if (appLower != "" && appLower == cand) ||
+			(classLower != "" && classLower == cand) ||
+			(exeBase != "" && exeBase == cand) {
+			return 700
+		}
+	}
+
+	words := splitQueryWords(q)
+	if len(words) >= 2 {
+		hay := titleLower + " " + appLower + " " + classLower
+		allMatch := true
+		for _, w := range words {
+			if !strings.Contains(hay, w) {
+				allMatch = false
+				break
+			}
+		}
+		if allMatch {
+			return 600
+		}
+	}
+
+	for _, cand := range cands {
+		if len(cand) < 3 {
+			continue
+		}
+		if (appLower != "" && strings.Contains(appLower, cand)) ||
+			(classLower != "" && strings.Contains(classLower, cand)) ||
+			(exeBase != "" && strings.Contains(exeBase, cand)) {
+			return 500
+		}
+	}
+	return 0
+}
+
+func findBestMatchingWindow(query string, extraCandidates []string, wins []WindowInfo, selfPIDs map[int]bool) (WindowInfo, bool) {
+	bestScore := 0
+	var best WindowInfo
+	for _, w := range wins {
+		if CheckWindowAllowed(w, selfPIDs) != nil {
+			continue
+		}
+		score := matchWindowScore(query, extraCandidates, w)
+		if score > bestScore {
+			bestScore = score
+			best = w
+		}
+	}
+	return best, bestScore > 0
+}
+
+func launchLinuxApp(ctx context.Context, appName string, activeWinFn func(context.Context) (WindowInfo, error), switcher windowSwitcher) (WindowInfo, error) {
 	if err := CheckAppNameAllowed(appName); err != nil {
 		return WindowInfo{}, err
 	}
-	argv, ent, err := findDesktopApp(appName, desktopSearchDirs())
-	if err != nil {
-		return WindowInfo{}, err
+	argv, ent, lookupErr := findDesktopApp(appName, desktopSearchDirs())
+	if lookupErr != nil {
+		var pe *PolicyError
+		if errors.As(lookupErr, &pe) {
+			return WindowInfo{}, lookupErr
+		}
+	}
+	var extraCandidates []string
+	if lookupErr == nil {
+		if ent.ID != "" {
+			extraCandidates = append(extraCandidates, ent.ID)
+		}
+		if ent.Name != "" {
+			extraCandidates = append(extraCandidates, ent.Name)
+		}
+		if len(argv) > 0 && argv[0] != "" {
+			extraCandidates = append(extraCandidates, filepath.Base(argv[0]))
+		}
+	}
+
+	var selfPIDs map[int]bool
+	var initialWins []WindowInfo
+	var listErr error
+	if switcher != nil {
+		selfPIDs = switcher.SelfPIDs()
+		initialWins, listErr = switcher.ListWindows(ctx)
+		if listErr == nil {
+			if best, found := findBestMatchingWindow(appName, extraCandidates, initialWins, selfPIDs); found {
+				if err := switcher.ActivateWindow(ctx, best); err != nil {
+					return WindowInfo{}, err
+				}
+				if activeWinFn != nil {
+					if cur, werr := activeWinFn(ctx); werr == nil && CheckWindowAllowed(cur, selfPIDs) == nil {
+						return cur, nil
+					}
+				}
+				return best, nil
+			}
+		}
+	}
+
+	if lookupErr != nil {
+		return WindowInfo{}, lookupErr
 	}
 	if len(argv) == 0 {
 		return WindowInfo{}, fmt.Errorf("application %q has empty Exec command", appName)
@@ -271,7 +436,17 @@ func launchLinuxApp(ctx context.Context, appName string, activeWinFn func(contex
 		return WindowInfo{}, err
 	}
 
+	beforeIDs := make(map[uint64]bool, len(initialWins))
+	if listErr == nil {
+		for _, w := range initialWins {
+			if w.ID != 0 {
+				beforeIDs[w.ID] = true
+			}
+		}
+	}
+
 	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Dir = userHomeOrRoot()
 	cmd.Stdin = nil
 	cmd.Stdout = nil
 	cmd.Stderr = nil
@@ -279,25 +454,68 @@ func launchLinuxApp(ctx context.Context, appName string, activeWinFn func(contex
 	if err := cmd.Start(); err != nil {
 		return WindowInfo{}, fmt.Errorf("launching %q: %w", appName, err)
 	}
-	_ = cmd.Process.Release()
+	spawnedPID := 0
+	if cmd.Process != nil {
+		spawnedPID = cmd.Process.Pid
+		_ = cmd.Process.Release()
+	}
 
 	win := WindowInfo{AppName: ent.Name}
 	if win.AppName == "" {
 		win.AppName = appName
 	}
-	if activeWinFn != nil {
-		deadline := time.Now().Add(1500 * time.Millisecond)
-		for time.Now().Before(deadline) {
-			if err := sleepContext(ctx, 150*time.Millisecond); err != nil {
-				break
-			}
-			if cur, werr := activeWinFn(ctx); werr == nil && cur.Title != "" {
-				win = cur
-				if strings.Contains(strings.ToLower(cur.AppName), strings.ToLower(appName)) ||
-					strings.Contains(strings.ToLower(cur.Title), strings.ToLower(appName)) ||
-					strings.Contains(strings.ToLower(cur.AppName), strings.ToLower(ent.Name)) {
-					return win, nil
+
+	deadline := time.Now().Add(3000 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if err := sleepContext(ctx, 150*time.Millisecond); err != nil {
+			break
+		}
+		if activeWinFn != nil {
+			if cur, werr := activeWinFn(ctx); werr == nil && CheckWindowAllowed(cur, selfPIDs) == nil {
+				if (spawnedPID > 0 && cur.PID == spawnedPID) || matchWindowScore(appName, extraCandidates, cur) > 0 {
+					return cur, nil
 				}
+			}
+		}
+		if switcher != nil {
+			curWins, lerr := switcher.ListWindows(ctx)
+			if lerr == nil {
+				var cand WindowInfo
+				found := false
+				for _, w := range curWins {
+					if w.ID != 0 && !beforeIDs[w.ID] && CheckWindowAllowed(w, selfPIDs) == nil {
+						cand = w
+						found = true
+						break
+					}
+				}
+				if !found {
+					cand, found = findBestMatchingWindow(appName, extraCandidates, curWins, selfPIDs)
+				}
+				if found {
+					if aerr := switcher.ActivateWindow(ctx, cand); aerr == nil {
+						if activeWinFn != nil {
+							if cur, werr := activeWinFn(ctx); werr == nil && CheckWindowAllowed(cur, selfPIDs) == nil {
+								return cur, nil
+							}
+						}
+						return cand, nil
+					}
+				}
+			}
+		}
+	}
+
+	if activeWinFn != nil {
+		if cur, werr := activeWinFn(ctx); werr == nil {
+			if cur.PID > 0 && selfPIDs[cur.PID] {
+				return WindowInfo{}, &PolicyError{
+					Code:    ErrCodeExecutionFailed,
+					Message: fmt.Sprintf("launched %q, but input focus remained on the Gemini window (%s); try open_app again or click the window", appName, describeWindow(cur)),
+				}
+			}
+			if CheckWindowAllowed(cur, selfPIDs) == nil {
+				return cur, nil
 			}
 		}
 	}

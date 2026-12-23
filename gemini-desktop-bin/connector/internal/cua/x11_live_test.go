@@ -5,10 +5,13 @@ package cua
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"image/jpeg"
 	"os"
 	"testing"
 	"time"
+
+	"github.com/jezek/xgb/xproto"
 )
 
 func TestX11BackendLive(t *testing.T) {
@@ -72,4 +75,81 @@ func TestX11BackendLive(t *testing.T) {
 	if _, err := b.UserIdle(ctx); err != nil {
 		t.Logf("UserIdle returned %v (ok on bare Xvfb)", err)
 	}
+
+	t.Run("ListAndActivateWindow", func(t *testing.T) {
+		createTestWin := func(title, inst, class string, pid uint32, x, y int16) xproto.Window {
+			t.Helper()
+			wid, err := xproto.NewWindowId(b.conn)
+			if err != nil {
+				t.Fatalf("NewWindowId: %v", err)
+			}
+			err = xproto.CreateWindowChecked(
+				b.conn,
+				b.screen.RootDepth,
+				wid,
+				b.root,
+				x, y, 300, 200, 0,
+				xproto.WindowClassInputOutput,
+				b.screen.RootVisual,
+				xproto.CwEventMask,
+				[]uint32{xproto.EventMaskExposure},
+			).Check()
+			if err != nil {
+				t.Fatalf("CreateWindowChecked(%s): %v", title, err)
+			}
+			b.mu.Lock()
+			utf8Atom, _ := b.atomLocked("UTF8_STRING")
+			netNameAtom, _ := b.atomLocked("_NET_WM_NAME")
+			netPIDAtom, _ := b.atomLocked("_NET_WM_PID")
+			b.mu.Unlock()
+			_ = xproto.ChangePropertyChecked(b.conn, xproto.PropModeReplace, wid, xproto.AtomWmName, xproto.AtomString, 8, uint32(len(title)), []byte(title)).Check()
+			if utf8Atom != 0 && netNameAtom != 0 {
+				_ = xproto.ChangePropertyChecked(b.conn, xproto.PropModeReplace, wid, netNameAtom, utf8Atom, 8, uint32(len(title)), []byte(title)).Check()
+			}
+			wmClass := append([]byte(inst), 0)
+			wmClass = append(wmClass, []byte(class)...)
+			wmClass = append(wmClass, 0)
+			_ = xproto.ChangePropertyChecked(b.conn, xproto.PropModeReplace, wid, xproto.AtomWmClass, xproto.AtomString, 8, uint32(len(wmClass)), wmClass).Check()
+			if netPIDAtom != 0 {
+				var pidBuf [4]byte
+				binary.LittleEndian.PutUint32(pidBuf[:], pid)
+				_ = xproto.ChangePropertyChecked(b.conn, xproto.PropModeReplace, wid, netPIDAtom, xproto.AtomCardinal, 32, 1, pidBuf[:]).Check()
+			}
+			if err := xproto.MapWindowChecked(b.conn, wid).Check(); err != nil {
+				t.Fatalf("MapWindowChecked(%s): %v", title, err)
+			}
+			return wid
+		}
+
+		winThunar := createTestWin("next - Thunar", "thunar", "Thunar", 99991, 20, 20)
+		winOther := createTestWin("Other Window", "other", "Other", 99992, 400, 20)
+		defer func() {
+			_ = xproto.DestroyWindow(b.conn, winThunar)
+			_ = xproto.DestroyWindow(b.conn, winOther)
+		}()
+		_, _ = xproto.GetInputFocus(b.conn).Reply()
+
+		wins, err := b.ListWindows(ctx)
+		if err != nil {
+			t.Fatalf("ListWindows: %v", err)
+		}
+		target, found := findBestMatchingWindow("next - Thunar", nil, wins, b.SelfPIDs())
+		if !found || target.ID != uint64(winThunar) {
+			t.Fatalf("expected to find winThunar=%d in %+v, got found=%v target=%+v", winThunar, wins, found, target)
+		}
+
+		if err := b.ActivateWindow(ctx, WindowInfo{ID: uint64(winOther), Title: "Other Window"}); err != nil {
+			t.Fatalf("ActivateWindow(winOther): %v", err)
+		}
+		if err := b.ActivateWindow(ctx, target); err != nil {
+			t.Fatalf("ActivateWindow(winThunar): %v", err)
+		}
+		active, err := b.ActiveWindow(ctx)
+		if err != nil {
+			t.Fatalf("ActiveWindow: %v", err)
+		}
+		if active.ID != uint64(winThunar) || active.Title != "next - Thunar" {
+			t.Fatalf("expected active winThunar (%d, next - Thunar), got %+v", winThunar, active)
+		}
+	})
 }

@@ -1311,27 +1311,45 @@ func TestAppCuaEnabledEndToEndAndStop(t *testing.T) {
 	defer conn.Close()
 	r := bufio.NewReader(conn)
 	cuaStatusCh := make(chan bool, 8)
-	send := func(m any) ipc.Reply {
-		b, _ := json.Marshal(m)
-		_, _ = conn.Write(append(b, '\n'))
+	foldersChangedCh := make(chan string, 8)
+	replyCh := make(chan ipc.Reply, 8)
+	readerErrCh := make(chan error, 1)
+	go func() {
 		for {
 			line, err := r.ReadBytes('\n')
 			if err != nil {
-				t.Fatalf("read line: %v", err)
+				readerErrCh <- err
+				return
 			}
 			var probe map[string]any
 			_ = json.Unmarshal(line, &probe)
-			if probe["cmd"] == "CUA_STATUS" {
+			switch probe["cmd"] {
+			case "CUA_STATUS":
 				if act, ok := probe["active"].(bool); ok {
 					cuaStatusCh <- act
 				}
-				continue
-			}
-			if probe["cmd"] == "REPLY" {
+			case "FOLDERS_CHANGED":
+				chat, _ := probe["chat"].(string)
+				foldersChangedCh <- chat
+			case "REPLY":
 				var rep ipc.Reply
 				_ = json.Unmarshal(line, &rep)
-				return rep
+				replyCh <- rep
 			}
+		}
+	}()
+	send := func(m any) ipc.Reply {
+		b, _ := json.Marshal(m)
+		_, _ = conn.Write(append(b, '\n'))
+		select {
+		case rep := <-replyCh:
+			return rep
+		case err := <-readerErrCh:
+			t.Fatalf("read line: %v", err)
+			return ipc.Reply{}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("timed out waiting for reply to %v", m)
+			return ipc.Reply{}
 		}
 	}
 
@@ -1354,9 +1372,14 @@ func TestAppCuaEnabledEndToEndAndStop(t *testing.T) {
 		t.Fatal("timed out waiting for initial RegisterDevice")
 	}
 
-	// Opt in -> immediately re-registers with 492 and persists across FolderStore reload.
+	// Opt in -> immediately re-registers with 492, notifies FOLDERS_CHANGED, and persists across FolderStore reload.
 	if rep := send(map[string]any{"id": "3", "cmd": "SET_COMPUTER_USE_ENABLED", "account_key": "acct-cua", "computer_use_enabled": true}); !rep.OK || rep.ComputerUseEnabled == nil || !*rep.ComputerUseEnabled {
 		t.Fatalf("SET_COMPUTER_USE_ENABLED(true) failed: %#v", rep)
+	}
+	select {
+	case <-foldersChangedCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for FOLDERS_CHANGED after enabling CUA")
 	}
 	if !app.folders.ComputerUseEnabled("acct-cua") {
 		t.Fatal("expected ComputerUseEnabled persisted in FolderStore")
@@ -1407,9 +1430,14 @@ func TestAppCuaEnabledEndToEndAndStop(t *testing.T) {
 		t.Fatal("timed out waiting for CUA ToolResult over gRPC")
 	}
 
-	// Disable -> removes 492 immediately.
+	// Disable -> removes 492 immediately and notifies FOLDERS_CHANGED.
 	if rep := send(map[string]any{"id": "6", "cmd": "SET_COMPUTER_USE_ENABLED", "account_key": "acct-cua", "computer_use_enabled": false}); !rep.OK || rep.ComputerUseEnabled == nil || *rep.ComputerUseEnabled {
 		t.Fatalf("SET_COMPUTER_USE_ENABLED(false) failed: %#v", rep)
+	}
+	select {
+	case <-foldersChangedCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for FOLDERS_CHANGED after disabling CUA")
 	}
 	waitFor492(false)
 

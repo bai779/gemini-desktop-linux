@@ -318,7 +318,11 @@ func (d *Dispatcher) checkPointerTarget(ctx context.Context, normX, normY int) e
 			Message: fmt.Sprintf("verifying target window at (%d, %d): %v", px, py, err),
 		}
 	}
-	return CheckWindowAllowed(win, d.backend.SelfPIDs())
+	if err := CheckWindowAllowed(win, d.backend.SelfPIDs()); err != nil {
+		d.log.Printf("[cua] blocked pointer target window app=%q class=%q title=%q pid=%d: %v", win.AppName, win.Class, win.Title, win.PID, err)
+		return err
+	}
+	return nil
 }
 
 func (d *Dispatcher) checkKeyboardTarget(ctx context.Context) error {
@@ -332,7 +336,11 @@ func (d *Dispatcher) checkKeyboardTarget(ctx context.Context) error {
 			Message: fmt.Sprintf("verifying active window for keyboard input: %v", err),
 		}
 	}
-	return CheckWindowAllowed(win, d.backend.SelfPIDs())
+	if err := CheckWindowAllowed(win, d.backend.SelfPIDs()); err != nil {
+		d.log.Printf("[cua] blocked keyboard target window app=%q class=%q title=%q pid=%d: %v", win.AppName, win.Class, win.Title, win.PID, err)
+		return err
+	}
+	return nil
 }
 
 func (d *Dispatcher) desktopBounds(ctx context.Context) (image.Rectangle, error) {

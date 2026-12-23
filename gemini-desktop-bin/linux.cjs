@@ -88,6 +88,9 @@ function onCuaStatus(msg) {
   if (cuaActive !== next) {
     cuaActive = next;
     refreshTrayMenu();
+    for (const sync of renderThrottleSyncers) {
+      try { sync(cuaActive); } catch {}
+    }
   }
 }
 
@@ -305,6 +308,7 @@ const mainBoundsTracked = new WeakSet();
 const minichatBoundsTracked = new WeakSet();
 const renderThrottleTracked = new WeakSet();
 const renderThrottleWcs = new WeakSet();
+const renderThrottleSyncers = new Set();
 const BLUR_THROTTLE_GRACE_MS = 400;
 const UNFOCUSED_RAF_INTERVAL_MS = 250;
 
@@ -467,7 +471,7 @@ function attachWindowRenderThrottle(win) {
   }
   renderThrottleTracked.add(win);
 
-  let currentUnfocused = typeof win.isFocused === 'function' ? !win.isFocused() : false;
+  let currentUnfocused = (typeof win.isFocused === 'function' ? !win.isFocused() : false) && !cuaActive;
   let blurTimer = null;
 
   const clearBlurTimer = () => {
@@ -508,17 +512,30 @@ function attachWindowRenderThrottle(win) {
     }
   };
 
-  collectAndSync(currentUnfocused);
-
-  win.on?.('blur', () => {
+  const scheduleBlurThrottle = () => {
     clearBlurTimer();
+    if (cuaActive) return;
     blurTimer = setTimeout(() => {
       blurTimer = null;
-      if (win.isDestroyed?.() || win.isFocused?.()) return;
+      if (cuaActive || win.isDestroyed?.() || win.isFocused?.()) return;
       collectAndSync(true);
     }, BLUR_THROTTLE_GRACE_MS);
     blurTimer.unref?.();
-  });
+  };
+
+  const syncForCua = active => {
+    if (active) {
+      clearBlurTimer();
+      collectAndSync(false);
+    } else if (!win.isDestroyed?.() && typeof win.isFocused === 'function' && !win.isFocused()) {
+      scheduleBlurThrottle();
+    }
+  };
+  renderThrottleSyncers.add(syncForCua);
+
+  collectAndSync(currentUnfocused);
+
+  win.on?.('blur', scheduleBlurThrottle);
 
   win.on?.('focus', () => {
     clearBlurTimer();
@@ -532,7 +549,10 @@ function attachWindowRenderThrottle(win) {
     }
   });
 
-  win.on?.('closed', clearBlurTimer);
+  win.on?.('closed', () => {
+    clearBlurTimer();
+    renderThrottleSyncers.delete(syncForCua);
+  });
   return true;
 }
 

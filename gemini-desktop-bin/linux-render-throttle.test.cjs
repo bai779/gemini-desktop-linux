@@ -275,3 +275,50 @@ test('attachWindowRenderThrottle debounces blur (400ms), cancels on focus, syncs
     assert.equal(linux.attachWindowRenderThrottle(win), false);
   }
 });
+
+test('onCuaStatus suspends blur throttle while CUA is active and resumes when idle', async t => {
+  const linux = loadLinuxWithMockElectron(t, {GEMINI_DISABLE_BLUR_THROTTLE: ''});
+  const win = new EventEmitter();
+  t.after(() => {
+    linux.onCuaStatus({active: false});
+    win.emit('closed');
+  });
+  let focused = false;
+  win.isDestroyed = () => false;
+  win.isFocused = () => focused;
+
+  const wc = new EventEmitter();
+  const executed = [];
+  wc.isDestroyed = () => false;
+  wc.getType = () => 'window';
+  wc.getURL = () => 'https://gemini.google.com/app/cua';
+  wc.executeJavaScript = async code => { executed.push(code); };
+  win.contentView = {children: [{webContents: wc}]};
+
+  assert.equal(linux.attachWindowRenderThrottle(win), true);
+  assert.match(executed[executed.length - 1], /setUnfocused\(true\)/);
+
+  // Activating CUA immediately unthrottles even though window is unfocused.
+  linux.onCuaStatus({active: true});
+  assert.match(executed[executed.length - 1], /setUnfocused\(false\)/);
+
+  // Blur events while CUA is active must not re-engage throttling.
+  const countDuringCua = executed.length;
+  win.emit('blur');
+  await new Promise(r => setTimeout(r, 460));
+  assert.equal(
+    executed.slice(countDuringCua).some(c => c.includes('setUnfocused(true)')),
+    false,
+    'blur throttle must stay suspended while CUA is active'
+  );
+
+  // Ending CUA while still unfocused re-engages throttling after grace period.
+  const countAfterStop = executed.length;
+  linux.onCuaStatus({active: false});
+  await new Promise(r => setTimeout(r, 460));
+  assert.equal(
+    executed.slice(countAfterStop).some(c => c.includes('setUnfocused(true)')),
+    true,
+    'blur throttle should resume after CUA stops while unfocused'
+  );
+});

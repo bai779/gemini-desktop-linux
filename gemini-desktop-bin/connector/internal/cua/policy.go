@@ -21,10 +21,14 @@ var (
 		"x11-ssh-askpass", "lxqt-openssh-askpass",
 	}
 
-	blockedLockersAndPanels = []string{
+	blockedLockers = []string{
 		"xscreensaver", "i3lock", "swaylock", "gtklock", "light-locker",
 		"xfce4-screensaver", "kscreenlocker", "kscreenlocker_greet",
-		"gnome-screensaver", "xfce4-panel", "polybar", "waybar", "tint2", "plank",
+		"gnome-screensaver",
+	}
+
+	blockedPanels = []string{
+		"xfce4-panel", "polybar", "waybar", "tint2", "plank",
 		"gnome-shell", // shell overlay/lock screen check is only matched by class/exe below when exact
 	}
 
@@ -150,12 +154,32 @@ func CheckNotRoot() error {
 	return nil
 }
 
+func describeWindow(win WindowInfo) string {
+	var parts []string
+	if t := strings.TrimSpace(win.Title); t != "" {
+		parts = append(parts, fmt.Sprintf("title=%q", t))
+	}
+	if a := strings.TrimSpace(win.AppName); a != "" {
+		parts = append(parts, fmt.Sprintf("app=%q", a))
+	}
+	if c := strings.TrimSpace(win.Class); c != "" && !strings.EqualFold(c, win.AppName) {
+		parts = append(parts, fmt.Sprintf("class=%q", c))
+	}
+	if win.PID > 0 {
+		parts = append(parts, fmt.Sprintf("pid=%d", win.PID))
+	}
+	if len(parts) == 0 {
+		return "unknown window"
+	}
+	return strings.Join(parts, ", ")
+}
+
 // CheckWindowAllowed validates whether win may receive pointer or keyboard input.
 func CheckWindowAllowed(win WindowInfo, selfPIDs map[int]bool) error {
 	if win.PID > 0 && selfPIDs[win.PID] {
 		return &PolicyError{
 			Code:    ErrCodeSecurityBlocked,
-			Message: "refusing to actuate own process window",
+			Message: fmt.Sprintf("refusing to actuate own process window (%s); focus a target window first using open_app or click", describeWindow(win)),
 		}
 	}
 
@@ -164,14 +188,14 @@ func CheckWindowAllowed(win WindowInfo, selfPIDs map[int]bool) error {
 	classLower := strings.ToLower(strings.TrimSpace(win.Class))
 	titleLower := strings.ToLower(strings.TrimSpace(win.Title))
 
-	checkList := func(list []string, reason string, allowSubstring bool) error {
+	checkList := func(list []string, reason string, allowSubstring bool, suffix string) error {
 		for _, item := range list {
 			if item == "gnome-shell" {
 				// Only block gnome-shell overlay/panel if both exe and class match shell chrome directly.
 				if exeBase == item && (classLower == "" || classLower == item) {
 					return &PolicyError{
 						Code:    ErrCodeSecurityBlocked,
-						Message: fmt.Sprintf("blocked %s %q", reason, item),
+						Message: fmt.Sprintf("blocked %s %q%s", reason, item, suffix),
 					}
 				}
 				continue
@@ -183,7 +207,7 @@ func CheckWindowAllowed(win WindowInfo, selfPIDs map[int]bool) error {
 				if field == item || (allowSubstring && len(item) >= 5 && strings.Contains(field, item)) {
 					return &PolicyError{
 						Code:    ErrCodeSecurityBlocked,
-						Message: fmt.Sprintf("blocked %s %q", reason, field),
+						Message: fmt.Sprintf("blocked %s %q%s", reason, field, suffix),
 					}
 				}
 			}
@@ -191,17 +215,20 @@ func CheckWindowAllowed(win WindowInfo, selfPIDs map[int]bool) error {
 		return nil
 	}
 
-	if err := checkList(blockedPasswordManagers, "password manager", true); err != nil {
+	if err := checkList(blockedPasswordManagers, "password manager", true, ""); err != nil {
 		return err
 	}
-	if err := checkList(blockedAuthDialogs, "security prompt", true); err != nil {
+	if err := checkList(blockedAuthDialogs, "security prompt", true, ""); err != nil {
 		return err
 	}
-	if err := checkList(blockedLockersAndPanels, "desktop shell or lock surface", false); err != nil {
+	if err := checkList(blockedLockers, "lock screen surface", false, ""); err != nil {
+		return err
+	}
+	if err := checkList(blockedPanels, "desktop panel", false, "; use open_app with the app name or window title to switch or focus existing windows"); err != nil {
 		return err
 	}
 	if !allowTerminals() {
-		if err := checkList(blockedTerminals, "terminal emulator", false); err != nil {
+		if err := checkList(blockedTerminals, "terminal emulator", false, ""); err != nil {
 			return err
 		}
 	}
@@ -410,7 +437,12 @@ func CheckAppNameAllowed(raw string) error {
 			}
 		}
 	}
-	for _, tok := range strings.Fields(trimmed) {
+	fields := strings.Fields(trimmed)
+	for i, tok := range fields {
+		// Allow standalone infix "-" (e.g. window titles like "next - Thunar").
+		if tok == "-" && i > 0 && i < len(fields)-1 {
+			continue
+		}
 		if strings.HasPrefix(tok, "-") {
 			return &PolicyError{
 				Code:    ErrCodeSecurityBlocked,
