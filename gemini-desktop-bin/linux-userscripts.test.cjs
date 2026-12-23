@@ -2853,10 +2853,28 @@ test('built-in export-chat.js auto-loads full paginated infinite-scroller histor
     h('model-response', {}, [h('message-content', {}, [h('div', {class: 'markdown'}, [h('p', {}, [a])])])]),
   ]);
 
-  const scroller = h('infinite-scroller', {}, [makeTurn(3, '问题3', '回答3')]);
+  const sidebarScroller = h('infinite-scroller', {class: 'lr26-theme'}, [
+    h('div', {class: 'loading-content-spinner-container'}, [
+      h('mat-progress-spinner', {role: 'progressbar'}),
+    ]),
+  ]);
+  sidebarScroller.scrollHeight = 1248;
+  sidebarScroller.clientHeight = 718;
+  sidebarScroller.scrollTop = 25;
+  let sidebarScrollEvents = 0;
+  sidebarScroller.addEventListener('scroll', () => { sidebarScrollEvents++; });
+  document.body.appendChild(h('bard-sidenav', {}, [
+    h('side-navigation-content', {}, [sidebarScroller]),
+  ]));
+
+  const scroller = h('infinite-scroller', {'data-test-id': 'chat-history-container'}, [makeTurn(3, '问题3', '回答3')]);
   scroller.scrollHeight = 1200;
   scroller.clientHeight = 600;
   scroller.scrollTop = 400;
+
+  const chatWindowContent = h('chat-window-content', {}, [
+    h('div', {id: 'chat-history'}, [scroller]),
+  ]);
 
   let pageStep = 0;
   let cancelMode = false;
@@ -2875,13 +2893,16 @@ test('built-in export-chat.js auto-loads full paginated infinite-scroller histor
       }, 40);
     } else if (pageStep === 1) {
       pageStep = 2;
+      const bar = h('mat-progress-bar', {mode: 'indeterminate', role: 'progressbar'});
+      chatWindowContent.insertBefore(bar, chatWindowContent.childNodes[0]);
       setTimeout(() => {
+        bar.remove();
         scroller.insertBefore(makeTurn(1, '问题1', '回答1'), scroller.childNodes[0]);
         scroller.scrollHeight += 600;
-      }, 40);
+      }, 1700);
     }
   });
-  document.body.appendChild(scroller);
+  document.body.appendChild(chatWindowContent);
 
   const downloads = [];
   const blobs = new Map();
@@ -2923,11 +2944,13 @@ test('built-in export-chat.js auto-loads full paginated infinite-scroller histor
   assert.equal(modal.querySelector('.gdu-export-btn-secondary').disabled, true);
   assert.match(modal.querySelector('.gdu-export-hint').textContent, /正在加载完整对话历史/);
 
-  // Wait for 2 prepends + idle retries to finish
-  const deadline = Date.now() + 6000;
+  // Wait for 2 prepends (including slow 1700ms mat-progress-bar page) + idle retries to finish
+  const deadline = Date.now() + 10000;
   while (Date.now() < deadline && modal.querySelector('.gdu-export-btn-primary').disabled) {
     await new Promise(r => setTimeout(r, 50));
   }
+  assert.equal(sidebarScrollEvents, 0, 'sidebar infinite-scroller must never be scrolled');
+  assert.equal(sidebarScroller.scrollTop, 25, 'sidebar scrollTop must stay untouched');
   assert.ok(scrollEvents >= 3);
   assert.equal(modal.querySelector('.gdu-export-btn-primary').disabled, false);
   const badgesText = modal.querySelectorAll('.gdu-export-badge').map(b => b.textContent).join(' | ');
@@ -3046,9 +3069,22 @@ test('built-in continue-in-new-task.js orders above export-chat, loads full hist
         h('message-content', {}, [h('div', {class: 'markdown'}, [h('p', {}, [a])])]),
       ]),
     ]);
-    const scroller = h('infinite-scroller', {}, [makeTurn('最新问题', '内部思考B', '最新回答')]);
+    const sidebarScroller = h('infinite-scroller', {class: 'lr26-theme'}, [
+      h('div', {class: 'loading-content-spinner-container'}, [
+        h('mat-progress-spinner', {role: 'progressbar'}),
+      ]),
+    ]);
+    sidebarScroller.scrollHeight = 1248;
+    sidebarScroller.scrollTop = 10;
+    let sidebarScrollEvents = 0;
+    sidebarScroller.addEventListener('scroll', () => { sidebarScrollEvents++; });
+
+    const scroller = h('infinite-scroller', {'data-test-id': 'chat-history-container'}, [makeTurn('最新问题', '内部思考B', '最新回答')]);
     scroller.scrollHeight = 1200;
     scroller.scrollTop = 200;
+    const chatWindowContent = h('chat-window-content', {}, [
+      h('div', {id: 'chat-history'}, [scroller]),
+    ]);
     let prepended = false;
     scroller.addEventListener('scroll', () => {
       if (scroller.scrollTop === 0 && !prepended) {
@@ -3071,12 +3107,15 @@ test('built-in continue-in-new-task.js orders above export-chat, loads full hist
     let editorInputs = 0;
 
     const newChatLink = h('a', {href: '/app'}, ['发起新对话']);
-    const sidenav = h('bard-sidenav', {}, [newChatLink]);
+    const sidenav = h('bard-sidenav', {}, [
+      newChatLink,
+      h('side-navigation-content', {}, [sidebarScroller]),
+    ]);
     newChatLink.addEventListener('click', () => {
       // Simulate SPA transition to /app
       loc.href = 'https://gemini.google.com/app';
       loc.pathname = '/app';
-      scroller.remove();
+      chatWindowContent.remove();
       titleBar.remove();
       convActions.remove();
 
@@ -3140,7 +3179,7 @@ test('built-in continue-in-new-task.js orders above export-chat, loads full hist
     document.body.appendChild(sidenav);
     document.body.appendChild(convActions);
     document.body.appendChild(titleBar);
-    document.body.appendChild(scroller);
+    document.body.appendChild(chatWindowContent);
 
     const askedCids = [];
     const sessMap = new Map();
@@ -3188,6 +3227,7 @@ test('built-in continue-in-new-task.js orders above export-chat, loads full hist
     while (Date.now() < deadline && editorInputs === 0) {
       await new Promise(r => setTimeout(r, 50));
     }
+    assert.equal(sidebarScrollEvents, 0, 'sidebar infinite-scroller must never be scrolled');
     assert.deepEqual(askedCids, ['c_2821c200a3010c70']);
     assert.equal(tasksSelected, true);
     assert.equal(tasksClicks, 1);

@@ -1484,9 +1484,42 @@ function sleepCancelable(ms, isCancelled) {
   });
 }
 
-function snapshotTurns() {
-  const all = typeof document.querySelectorAll === 'function'
-    ? [...document.querySelectorAll('user-query, model-response')]
+const HISTORY_LOADER_SELECTOR =
+  'mat-progress-bar, mat-progress-spinner, [role="progressbar"], .loading-history-spinner, bard-loading-indicator';
+const HISTORY_LOADER_IGNORE_ANCESTOR =
+  'user-query, model-response, bard-sidenav, side-navigation-content';
+
+function findChatHistoryScroller(doc = document) {
+  const direct = queryFirst(doc, [
+    'infinite-scroller[data-test-id="chat-history-container"]',
+    '#chat-history infinite-scroller',
+    'chat-window infinite-scroller',
+  ]);
+  if (direct) return direct;
+
+  if (typeof doc.querySelector === 'function') {
+    try {
+      const turn = doc.querySelector('user-query, model-response');
+      const ancestor = turn ? closestSelector(turn, 'infinite-scroller') : null;
+      if (ancestor) return ancestor;
+    } catch {}
+  }
+
+  if (typeof doc.querySelectorAll === 'function') {
+    try {
+      for (const el of doc.querySelectorAll('infinite-scroller')) {
+        if (el.querySelector?.('user-query, model-response')) return el;
+      }
+    } catch {}
+  }
+
+  return null;
+}
+
+function snapshotTurns(scroller) {
+  const root = scroller && typeof scroller.querySelectorAll === 'function' ? scroller : document;
+  const all = typeof root.querySelectorAll === 'function'
+    ? [...root.querySelectorAll('user-query, model-response')]
     : [];
   const nodes = all.filter(n => !matchesSelector(n, 'pending-request') && !closestSelector(n, 'pending-request'));
   const roles = nodes.map(n => ({
@@ -1496,13 +1529,35 @@ function snapshotTurns() {
 }
 
 function hasHistoryLoader(scroller) {
+  if (!scroller) return false;
   try {
-    return Boolean(
-      scroller.querySelector?.('mat-progress-spinner, [role="progressbar"], .loading-history-spinner, bard-loading-indicator')
-    );
+    const parentScope = scroller.parentElement &&
+      scroller.parentElement !== document.body &&
+      scroller.parentElement !== document.documentElement
+      ? scroller.parentElement
+      : null;
+    const scope = closestSelector(scroller, 'chat-window-content, chat-window') || parentScope || scroller;
+    if (typeof scope.querySelectorAll === 'function') {
+      for (const el of scope.querySelectorAll(HISTORY_LOADER_SELECTOR)) {
+        if (!closestSelector(el, HISTORY_LOADER_IGNORE_ANCESTOR)) return true;
+      }
+      return false;
+    }
+    const hit = scope.querySelector?.(HISTORY_LOADER_SELECTOR);
+    return Boolean(hit && !closestSelector(hit, HISTORY_LOADER_IGNORE_ANCESTOR));
   } catch {
     return false;
   }
+}
+
+async function waitForLoaderToClear(scroller, isCancelled, maxWaitMs = 2000) {
+  const startedAt = Date.now();
+  while (hasHistoryLoader(scroller)) {
+    if (isCancelled?.()) return true;
+    if (Date.now() - startedAt >= maxWaitMs) return false;
+    if (await sleepCancelable(60, isCancelled)) return true;
+  }
+  return Boolean(isCancelled?.());
 }
 
 function dispatchScroll(scroller) {
@@ -1517,6 +1572,7 @@ function waitForScrollerGrowth(scroller, before, isCancelled, timeoutMs, maxLoad
     let settled = false;
     let mo = null;
     let pollTimer = null;
+    let lastLoaderSeenAt = 0;
     const startedAt = Date.now();
     const finish = result => {
       if (settled) return;
@@ -1534,14 +1590,18 @@ function waitForScrollerGrowth(scroller, before, isCancelled, timeoutMs, maxLoad
     };
     const check = () => {
       if (settled) return;
-      if (isCancelled?.()) return finish({grew: false, cancelled: true});
-      const cur = snapshotTurns();
+      if (isCancelled?.()) return finish({grew: false, cancelled: true, timedOutWithLoader: false});
+      const cur = snapshotTurns(scroller);
       if (cur.count > before.count || (cur.firstNode && cur.firstNode !== before.firstNode)) {
-        return finish({grew: true, cancelled: false});
+        return finish({grew: true, cancelled: false, timedOutWithLoader: false});
       }
-      const limit = hasHistoryLoader(scroller) ? maxLoaderWaitMs : timeoutMs;
-      if (Date.now() - startedAt >= limit) {
-        return finish({grew: false, cancelled: false});
+      const now = Date.now();
+      const loaderActive = hasHistoryLoader(scroller);
+      if (loaderActive) lastLoaderSeenAt = now;
+      const loaderGrace = loaderActive || (lastLoaderSeenAt > 0 && now - lastLoaderSeenAt < 450);
+      const limit = loaderGrace ? maxLoaderWaitMs : timeoutMs;
+      if (now - startedAt >= limit) {
+        return finish({grew: false, cancelled: false, timedOutWithLoader: loaderActive});
       }
       pollTimer = trackTimeout(() => {
         pollTimer = null;
@@ -1560,49 +1620,74 @@ function waitForScrollerGrowth(scroller, before, isCancelled, timeoutMs, maxLoad
 
 async function loadFullConversationHistory(scroller, opts = {}) {
   if (!scroller || !(Number(scroller.scrollHeight) > 0)) {
-    return {pagesLoaded: 0, cancelled: false};
+    return {pagesLoaded: 0, cancelled: false, timedOut: false};
   }
   const isCancelled = opts.isCancelled;
   const onProgress = opts.onProgress;
   const debounceWaitMs = opts.debounceWaitMs ?? 160;
-  const pageTimeoutMs = opts.pageTimeoutMs ?? 1400;
-  const maxLoaderWaitMs = opts.maxLoaderWaitMs ?? 6000;
-  const settleMs = opts.settleMs ?? 150;
+  const pageTimeoutMs = opts.pageTimeoutMs ?? 1500;
+  const retryTimeoutMs = opts.retryTimeoutMs ?? 900;
+  const maxLoaderWaitMs = opts.maxLoaderWaitMs ?? 12000;
+  const settleMs = opts.settleMs ?? 200;
   const maxPages = opts.maxPages ?? 100;
 
   const origScrollTop = Number(scroller.scrollTop) || 0;
   const origScrollHeight = Number(scroller.scrollHeight) || 0;
   let pagesLoaded = 0;
   let idleAttempts = 0;
+  let timedOut = false;
 
   try {
     for (let page = 0; page < maxPages; page++) {
-      if (isCancelled?.()) return {pagesLoaded, cancelled: true};
-      const before = snapshotTurns();
+      if (isCancelled?.()) return {pagesLoaded, cancelled: true, timedOut: false};
+      if (await waitForLoaderToClear(scroller, isCancelled, 2000)) {
+        return {pagesLoaded, cancelled: true, timedOut: false};
+      }
+      const before = snapshotTurns(scroller);
       scroller.scrollTop = 0;
       dispatchScroll(scroller);
 
       if (debounceWaitMs > 0 && (await sleepCancelable(debounceWaitMs, isCancelled))) {
-        return {pagesLoaded, cancelled: true};
+        return {pagesLoaded, cancelled: true, timedOut: false};
       }
 
-      const immediate = snapshotTurns();
+      if (Number(scroller.scrollTop) > 0 && !hasHistoryLoader(scroller)) {
+        scroller.scrollTop = 0;
+        dispatchScroll(scroller);
+        if (debounceWaitMs > 0 && (await sleepCancelable(debounceWaitMs, isCancelled))) {
+          return {pagesLoaded, cancelled: true, timedOut: false};
+        }
+      }
+
+      const immediate = snapshotTurns(scroller);
       let grew = immediate.count > before.count || (immediate.firstNode && immediate.firstNode !== before.firstNode);
+      let timedOutWithLoader = false;
       if (!grew) {
-        const waited = await waitForScrollerGrowth(scroller, before, isCancelled, pageTimeoutMs, maxLoaderWaitMs);
-        if (waited.cancelled) return {pagesLoaded, cancelled: true};
+        const timeoutMs = idleAttempts === 0 ? pageTimeoutMs : retryTimeoutMs;
+        const waited = await waitForScrollerGrowth(scroller, before, isCancelled, timeoutMs, maxLoaderWaitMs);
+        if (waited.cancelled) return {pagesLoaded, cancelled: true, timedOut: false};
         grew = waited.grew;
+        timedOutWithLoader = Boolean(waited.timedOutWithLoader);
       }
 
       if (grew) {
         if (settleMs > 0 && (await sleepCancelable(settleMs, isCancelled))) {
-          return {pagesLoaded, cancelled: true};
+          return {pagesLoaded, cancelled: true, timedOut: false};
+        }
+        if (await waitForLoaderToClear(scroller, isCancelled, 2000)) {
+          return {pagesLoaded, cancelled: true, timedOut: false};
         }
         pagesLoaded++;
         idleAttempts = 0;
-        const after = snapshotTurns();
+        timedOut = false;
+        const after = snapshotTurns(scroller);
         onProgress?.({turns: after.turns, count: after.count, pagesLoaded});
         continue;
+      }
+
+      if (timedOutWithLoader) {
+        timedOut = true;
+        break;
       }
 
       if (idleAttempts === 0) {
@@ -1610,14 +1695,14 @@ async function loadFullConversationHistory(scroller, opts = {}) {
         scroller.scrollTop = Math.min(80, Math.floor((Number(scroller.scrollHeight) || 0) * 0.1));
         dispatchScroll(scroller);
         if (await sleepCancelable(120, isCancelled)) {
-          return {pagesLoaded, cancelled: true};
+          return {pagesLoaded, cancelled: true, timedOut: false};
         }
         continue;
       }
 
       break;
     }
-    return {pagesLoaded, cancelled: false};
+    return {pagesLoaded, cancelled: false, timedOut};
   } finally {
     try {
       const delta = (Number(scroller.scrollHeight) || 0) - origScrollHeight;
@@ -2004,7 +2089,7 @@ function openModal() {
   root.appendChild(backdrop);
   modalEl = backdrop;
 
-  const scroller = typeof document.querySelector === 'function' ? document.querySelector('infinite-scroller') : null;
+  const scroller = findChatHistoryScroller(document);
   if (hasMessages && scroller && Number(scroller.scrollHeight) > 0) {
     let cancelled = false;
     cancelHistoryLoad = () => { cancelled = true; };
@@ -2025,7 +2110,10 @@ function openModal() {
       cancelHistoryLoad = null;
       const fullData = collectConversation(document);
       refreshSummaryAndButtons(fullData, false);
-      if (res.pagesLoaded > 0) {
+      if (res.timedOut) {
+        historyStatusEl.textContent = tr('scroll_hint');
+        historyStatusEl.style.display = 'block';
+      } else if (res.pagesLoaded > 0) {
         historyStatusEl.textContent = tr('history_loaded', fullData.turnCount);
         historyStatusEl.style.display = 'block';
       } else {
