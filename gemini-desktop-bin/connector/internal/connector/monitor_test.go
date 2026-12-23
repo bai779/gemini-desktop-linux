@@ -10,6 +10,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -224,9 +225,10 @@ func TestSessionManagerReconnectAllAndOnSessionEnd(t *testing.T) {
 	var endMu sync.Mutex
 	var ended []string
 	sm := NewSessionManager(SessionManagerConfig{
-		Opener:    client.ExecuteRemoteTools,
-		DeviceID:  func() string { return "dev-1" },
-		AuthState: func() (string, uint64, bool) { return "acct-1", 1, true },
+		Opener:              client.ExecuteRemoteTools,
+		DeviceID:            func() string { return "dev-1" },
+		AuthState:           func() (string, uint64, bool) { return "acct-1", 1, true },
+		DetachedIdleTimeout: -1,
 		OnSessionEnd: func(chatID string) {
 			endMu.Lock()
 			ended = append(ended, chatID)
@@ -1048,10 +1050,11 @@ func TestSessionManagerPerKeyGracePreservesAdjacentTurnsAndIsolatesConcurrentCha
 	ended := make(map[string]int)
 	endCh := make(chan string, 16)
 	sm := NewSessionManager(SessionManagerConfig{
-		Opener:      client.ExecuteRemoteTools,
-		DeviceID:    func() string { return "dev-grace" },
-		AuthState:   func() (string, uint64, bool) { return "acct-1", 1, true },
-		RemoveGrace: 80 * time.Millisecond,
+		Opener:              client.ExecuteRemoteTools,
+		DeviceID:            func() string { return "dev-grace" },
+		AuthState:           func() (string, uint64, bool) { return "acct-1", 1, true },
+		RemoveGrace:         80 * time.Millisecond,
+		DetachedIdleTimeout: -1,
 		OnSessionEnd: func(chatID string) {
 			endMu.Lock()
 			ended[chatID]++
@@ -1530,6 +1533,7 @@ func TestAppEndToEndAdjacentTurnPreservesBackgroundCommand(t *testing.T) {
 	}
 	// Disable bwrap requirement if unavailable or ensure fast grace for test.
 	app.sessions.removeGrace = 100 * time.Millisecond
+	app.sessions.detachedIdleTimeout = 100 * time.Millisecond
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -1811,10 +1815,11 @@ func TestSessionManagerConcurrentDesiredUpdatesDoNotReopenCompletedSession(t *te
 
 	endCh := make(chan string, 16)
 	sm := NewSessionManager(SessionManagerConfig{
-		Opener:      client.ExecuteRemoteTools,
-		DeviceID:    func() string { return "dev-gen" },
-		AuthState:   func() (string, uint64, bool) { return "acct-1", 1, true },
-		RemoveGrace: 20 * time.Millisecond,
+		Opener:              client.ExecuteRemoteTools,
+		DeviceID:            func() string { return "dev-gen" },
+		AuthState:           func() (string, uint64, bool) { return "acct-1", 1, true },
+		RemoveGrace:         20 * time.Millisecond,
+		DetachedIdleTimeout: -1,
 		OnSessionEnd: func(chatID string) {
 			endCh <- chatID
 		},
@@ -1888,4 +1893,725 @@ func TestSessionManagerConcurrentDesiredUpdatesDoNotReopenCompletedSession(t *te
 	sm.SetDesired(ctx, []string{"chat-B"})
 	sm.SetDesired(ctx, []string{"chat-A", "chat-B"})
 	waitOpen("chat-A#2")
+}
+
+func TestSessionManagerDetachedKeepAliveSurvivesWebCompleteUntilSessionComplete(t *testing.T) {
+	stream1Ready := make(chan struct{})
+	sendCall1 := make(chan struct{})
+	sendCall2 := make(chan struct{})
+	sendComplete := make(chan struct{})
+	gotResp1 := make(chan string, 1)
+	gotResp2 := make(chan string, 1)
+	var opens atomic.Int32
+
+	p := new(http.Protocols)
+	p.SetUnencryptedHTTP2(true)
+	h2cSrv := &http.Server{
+		Protocols: p,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != rpc.MethodExecuteRemote {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			if _, err := rpc.ReadFrame(r.Body); err != nil {
+				return
+			}
+			opens.Add(1)
+			w.Header().Set("Content-Type", "application/grpc")
+			w.Header().Set("Trailer", "Grpc-Status")
+			w.WriteHeader(http.StatusOK)
+
+			ack, _ := proto.Marshal(&proto.ExecuteRemoteToolsResponse{
+				ConnectAck: &proto.RemoteToolConnectResponse{Connected: true},
+			})
+			_ = rpc.WriteFrame(w, ack)
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush()
+			}
+			close(stream1Ready)
+
+			<-sendCall1
+			call1, _ := proto.Marshal(&proto.ExecuteRemoteToolsResponse{
+				ConversationID: "chat-long",
+				ToolCall: &proto.ClientFunctionCallArgs{
+					FunctionCalls: []*proto.FunctionCall{{Name: "ListMcpServers", ID: "tc-1"}},
+				},
+			})
+			_ = rpc.WriteFrame(w, call1)
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush()
+			}
+			f2, err := rpc.ReadFrame(r.Body)
+			if err != nil {
+				return
+			}
+			var res1 proto.ExecuteRemoteToolsRequest
+			_ = proto.Unmarshal(f2, &res1)
+			if res1.ToolResult != nil && len(res1.ToolResult.FunctionResponses) == 1 {
+				gotResp1 <- res1.ToolResult.FunctionResponses[0].ID
+			}
+
+			<-sendCall2
+			call2, _ := proto.Marshal(&proto.ExecuteRemoteToolsResponse{
+				ConversationID: "chat-long",
+				ToolCall: &proto.ClientFunctionCallArgs{
+					FunctionCalls: []*proto.FunctionCall{{Name: "ListMcpServers", ID: "tc-2"}},
+				},
+			})
+			_ = rpc.WriteFrame(w, call2)
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush()
+			}
+			f3, err := rpc.ReadFrame(r.Body)
+			if err != nil {
+				return
+			}
+			var res2 proto.ExecuteRemoteToolsRequest
+			_ = proto.Unmarshal(f3, &res2)
+			if res2.ToolResult != nil && len(res2.ToolResult.FunctionResponses) == 1 {
+				gotResp2 <- res2.ToolResult.FunctionResponses[0].ID
+			}
+
+			<-sendComplete
+			done, _ := proto.Marshal(&proto.ExecuteRemoteToolsResponse{
+				SessionComplete: &proto.RemoteToolSessionComplete{},
+			})
+			_ = rpc.WriteFrame(w, done)
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush()
+			}
+			w.Header().Set("Grpc-Status", "0")
+		}),
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = h2cSrv.Serve(ln) }()
+	defer h2cSrv.Close()
+
+	client, err := rpc.NewClient(rpc.ClientConfig{
+		Endpoint:      ln.Addr().String(),
+		Insecure:      true,
+		TokenProvider: rpc.StaticTokenProvider("tok"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	disp := tools.NewDispatcher(tools.Config{Logger: log.New(&bytes.Buffer{}, "", 0)})
+	endCh := make(chan string, 4)
+	sm := NewSessionManager(SessionManagerConfig{
+		Opener:              client.ExecuteRemoteTools,
+		DeviceID:            func() string { return "dev-long" },
+		AuthState:           func() (string, uint64, bool) { return "acct-1", 1, true },
+		Dispatcher:          disp,
+		RemoveGrace:         40 * time.Millisecond,
+		DetachedIdleTimeout: 250 * time.Millisecond,
+		OnSessionEnd:        func(chatID string) { endCh <- chatID },
+		Logger:              log.New(&bytes.Buffer{}, "", 0),
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sm.SetDesired(ctx, []string{"chat-long"})
+	select {
+	case <-stream1Ready:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for stream connect")
+	}
+
+	// Simulate premature web turn_lifecycle: complete after 880s.
+	sm.SetDesired(ctx, nil)
+	time.Sleep(100 * time.Millisecond)
+	select {
+	case id := <-endCh:
+		t.Fatalf("session %q ended prematurely after RemoveGrace", id)
+	default:
+	}
+
+	close(sendCall1)
+	select {
+	case id := <-gotResp1:
+		if id != "tc-1" {
+			t.Fatalf("got tool response %q, want tc-1", id)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for tool call 1 response on detached stream")
+	}
+
+	// Wait 180ms (cumulative > 250ms since detach) to prove tool call 1 refreshed idle timeout.
+	time.Sleep(180 * time.Millisecond)
+	close(sendCall2)
+	select {
+	case id := <-gotResp2:
+		if id != "tc-2" {
+			t.Fatalf("got tool response %q, want tc-2", id)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for tool call 2 response on refreshed detached stream")
+	}
+
+	close(sendComplete)
+	select {
+	case id := <-endCh:
+		if id != "chat-long" {
+			t.Fatalf("ended %q, want chat-long", id)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for OnSessionEnd after SessionComplete")
+	}
+	sm.Wait()
+	if got := opens.Load(); got != 1 {
+		t.Fatalf("expected single stream reused across detached tool calls, got %d opens", got)
+	}
+}
+
+func TestSessionManagerDetachedKeepAliveRolloverAndImmediateCloseOnNoActive(t *testing.T) {
+	var opens atomic.Int32
+	stream1Ready := make(chan struct{})
+	dropStream1 := make(chan struct{})
+	gotResp := make(chan string, 1)
+
+	p := new(http.Protocols)
+	p.SetUnencryptedHTTP2(true)
+	h2cSrv := &http.Server{
+		Protocols: p,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != rpc.MethodExecuteRemote {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			if _, err := rpc.ReadFrame(r.Body); err != nil {
+				return
+			}
+			cur := opens.Add(1)
+			w.Header().Set("Content-Type", "application/grpc")
+			w.Header().Set("Trailer", "Grpc-Status")
+			w.WriteHeader(http.StatusOK)
+
+			if cur == 3 {
+				ack, _ := proto.Marshal(&proto.ExecuteRemoteToolsResponse{
+					ConnectAck: &proto.RemoteToolConnectResponse{Connected: false},
+				})
+				_ = rpc.WriteFrame(w, ack)
+				if fl, ok := w.(http.Flusher); ok {
+					fl.Flush()
+				}
+				w.Header().Set("Grpc-Status", "0")
+				return
+			}
+
+			ack, _ := proto.Marshal(&proto.ExecuteRemoteToolsResponse{
+				ConnectAck: &proto.RemoteToolConnectResponse{Connected: true},
+			})
+			_ = rpc.WriteFrame(w, ack)
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush()
+			}
+
+			if cur == 1 {
+				close(stream1Ready)
+				<-dropStream1
+				w.Header().Set("Grpc-Status", "13")
+				return
+			}
+
+			call, _ := proto.Marshal(&proto.ExecuteRemoteToolsResponse{
+				ConversationID: "chat-roll",
+				ToolCall: &proto.ClientFunctionCallArgs{
+					FunctionCalls: []*proto.FunctionCall{{Name: "ListMcpServers", ID: "roll-1"}},
+				},
+			})
+			_ = rpc.WriteFrame(w, call)
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush()
+			}
+			f2, err := rpc.ReadFrame(r.Body)
+			if err == nil {
+				var res proto.ExecuteRemoteToolsRequest
+				_ = proto.Unmarshal(f2, &res)
+				if res.ToolResult != nil && len(res.ToolResult.FunctionResponses) == 1 {
+					gotResp <- res.ToolResult.FunctionResponses[0].ID
+				}
+			}
+			w.Header().Set("Grpc-Status", "14")
+		}),
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = h2cSrv.Serve(ln) }()
+	defer h2cSrv.Close()
+
+	client, err := rpc.NewClient(rpc.ClientConfig{
+		Endpoint:      ln.Addr().String(),
+		Insecure:      true,
+		TokenProvider: rpc.StaticTokenProvider("tok"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	disp := tools.NewDispatcher(tools.Config{Logger: log.New(&bytes.Buffer{}, "", 0)})
+	endCh := make(chan string, 4)
+	sm := NewSessionManager(SessionManagerConfig{
+		Opener:              client.ExecuteRemoteTools,
+		DeviceID:            func() string { return "dev-roll" },
+		AuthState:           func() (string, uint64, bool) { return "acct-1", 1, true },
+		Dispatcher:          disp,
+		RemoveGrace:         30 * time.Millisecond,
+		DetachedIdleTimeout: 5 * time.Second,
+		NoActiveRetries:     2,
+		NoActiveRetryDelay:  200 * time.Millisecond,
+		OnSessionEnd:        func(chatID string) { endCh <- chatID },
+		Logger:              log.New(&bytes.Buffer{}, "", 0),
+	})
+	sm.retryBase = 20 * time.Millisecond
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sm.SetDesired(ctx, []string{"chat-roll"})
+	select {
+	case <-stream1Ready:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for stream 1")
+	}
+
+	sm.SetDesired(ctx, nil)
+	time.Sleep(60 * time.Millisecond)
+	close(dropStream1)
+
+	select {
+	case id := <-gotResp:
+		if id != "roll-1" {
+			t.Fatalf("got %q, want roll-1", id)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for tool call response after rollover")
+	}
+
+	closeStart := time.Now()
+	select {
+	case id := <-endCh:
+		if id != "chat-roll" {
+			t.Fatalf("ended %q, want chat-roll", id)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for OnSessionEnd on ConnectAck(false)")
+	}
+	sm.Wait()
+	if elapsed := time.Since(closeStart); elapsed >= 180*time.Millisecond {
+		t.Fatalf("detached ConnectAck(false) took %v; expected immediate close without retry delay", elapsed)
+	}
+	if got := opens.Load(); got != 3 {
+		t.Fatalf("opens = %d, want 3 (no retry on detached ConnectAck(false))", got)
+	}
+}
+
+func TestSessionManagerDetachedKeepAliveIdleExpiryReopenInFlightAndHardDrop(t *testing.T) {
+	t.Run("IdleExpiry", func(t *testing.T) {
+		ready := make(chan struct{})
+		p := new(http.Protocols)
+		p.SetUnencryptedHTTP2(true)
+		h2cSrv := &http.Server{
+			Protocols: p,
+			Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if _, err := rpc.ReadFrame(r.Body); err != nil {
+					return
+				}
+				w.Header().Set("Content-Type", "application/grpc")
+				w.Header().Set("Trailer", "Grpc-Status")
+				w.WriteHeader(http.StatusOK)
+				ack, _ := proto.Marshal(&proto.ExecuteRemoteToolsResponse{
+					ConnectAck: &proto.RemoteToolConnectResponse{Connected: true},
+				})
+				_ = rpc.WriteFrame(w, ack)
+				if fl, ok := w.(http.Flusher); ok {
+					fl.Flush()
+				}
+				close(ready)
+				<-r.Context().Done()
+			}),
+		}
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() { _ = h2cSrv.Serve(ln) }()
+		defer h2cSrv.Close()
+
+		client, err := rpc.NewClient(rpc.ClientConfig{
+			Endpoint:      ln.Addr().String(),
+			Insecure:      true,
+			TokenProvider: rpc.StaticTokenProvider("tok"),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer client.Close()
+
+		endCh := make(chan string, 2)
+		sm := NewSessionManager(SessionManagerConfig{
+			Opener:              client.ExecuteRemoteTools,
+			DeviceID:            func() string { return "dev-idle" },
+			AuthState:           func() (string, uint64, bool) { return "acct-1", 1, true },
+			RemoveGrace:         20 * time.Millisecond,
+			DetachedIdleTimeout: 120 * time.Millisecond,
+			OnSessionEnd:        func(chatID string) { endCh <- chatID },
+			Logger:              log.New(&bytes.Buffer{}, "", 0),
+		})
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		sm.SetDesired(ctx, []string{"chat-idle"})
+		<-ready
+
+		detachedAt := time.Now()
+		sm.SetDesired(ctx, nil)
+		select {
+		case id := <-endCh:
+			if id != "chat-idle" {
+				t.Fatalf("ended %q, want chat-idle", id)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for idle expiry")
+		}
+		if elapsed := time.Since(detachedAt); elapsed < 90*time.Millisecond {
+			t.Fatalf("detached idle expired too early (%v, want >=90ms)", elapsed)
+		}
+		sm.Wait()
+	})
+
+	t.Run("ReDesiredAfterRemoveGraceOpensFreshStream", func(t *testing.T) {
+		var opens atomic.Int32
+		openCh := make(chan int32, 4)
+		stream1Cancelled := make(chan struct{})
+
+		p := new(http.Protocols)
+		p.SetUnencryptedHTTP2(true)
+		h2cSrv := &http.Server{
+			Protocols: p,
+			Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if _, err := rpc.ReadFrame(r.Body); err != nil {
+					return
+				}
+				cur := opens.Add(1)
+				w.Header().Set("Content-Type", "application/grpc")
+				w.Header().Set("Trailer", "Grpc-Status")
+				w.WriteHeader(http.StatusOK)
+				ack, _ := proto.Marshal(&proto.ExecuteRemoteToolsResponse{
+					ConnectAck: &proto.RemoteToolConnectResponse{Connected: true},
+				})
+				_ = rpc.WriteFrame(w, ack)
+				if fl, ok := w.(http.Flusher); ok {
+					fl.Flush()
+				}
+				openCh <- cur
+				<-r.Context().Done()
+				if cur == 1 {
+					close(stream1Cancelled)
+				}
+			}),
+		}
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() { _ = h2cSrv.Serve(ln) }()
+		defer h2cSrv.Close()
+
+		client, err := rpc.NewClient(rpc.ClientConfig{
+			Endpoint:      ln.Addr().String(),
+			Insecure:      true,
+			TokenProvider: rpc.StaticTokenProvider("tok"),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer client.Close()
+
+		var endCount atomic.Int32
+		sm := NewSessionManager(SessionManagerConfig{
+			Opener:              client.ExecuteRemoteTools,
+			DeviceID:            func() string { return "dev-reopen" },
+			AuthState:           func() (string, uint64, bool) { return "acct-1", 1, true },
+			RemoveGrace:         30 * time.Millisecond,
+			DetachedIdleTimeout: 2 * time.Second,
+			OnSessionEnd:        func(string) { endCount.Add(1) },
+			Logger:              log.New(&bytes.Buffer{}, "", 0),
+		})
+		ctx, cancel := context.WithCancel(context.Background())
+		defer func() {
+			cancel()
+			sm.Wait()
+		}()
+
+		sm.SetDesired(ctx, []string{"chat-reopen"})
+		if got := <-openCh; got != 1 {
+			t.Fatalf("opened %d, want 1", got)
+		}
+
+		sm.SetDesired(ctx, nil)
+		time.Sleep(60 * time.Millisecond)
+		sm.SetDesired(ctx, []string{"chat-reopen"})
+
+		select {
+		case got := <-openCh:
+			if got != 2 {
+				t.Fatalf("opened %d, want 2", got)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for fresh stream 2")
+		}
+		select {
+		case <-stream1Cancelled:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for detached stream 1 cancellation")
+		}
+		if got := endCount.Load(); got != 0 {
+			t.Fatalf("OnSessionEnd count = %d, want 0 when reopening detached session", got)
+		}
+	})
+
+	t.Run("InFlightToolProtection", func(t *testing.T) {
+		workDir := t.TempDir()
+		fs, err := tools.NewFolderStore(t.TempDir(), []string{workDir}, nil, nil)
+		if err != nil {
+			t.Fatalf("NewFolderStore: %v", err)
+		}
+		fs.SetActiveAccount("acct-1", "")
+		if _, _, err := fs.AttachFolder("chat-flight", workDir); err != nil {
+			t.Fatalf("AttachFolder: %v", err)
+		}
+		disp := tools.NewDispatcher(tools.Config{
+			Folders:             fs,
+			EnableRemoteCommand: true,
+			NetworkPolicy:       proto.NetworkAccessNever,
+			Logger:              log.New(&bytes.Buffer{}, "", 0),
+		})
+		defer disp.Commands.TerminateAll()
+
+		callSent := make(chan struct{})
+		gotResult := make(chan map[string]any, 1)
+		var resultTime atomic.Int64
+
+		p := new(http.Protocols)
+		p.SetUnencryptedHTTP2(true)
+		h2cSrv := &http.Server{
+			Protocols: p,
+			Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if _, err := rpc.ReadFrame(r.Body); err != nil {
+					return
+				}
+				w.Header().Set("Content-Type", "application/grpc")
+				w.Header().Set("Trailer", "Grpc-Status")
+				w.WriteHeader(http.StatusOK)
+				ack, _ := proto.Marshal(&proto.ExecuteRemoteToolsResponse{
+					ConnectAck: &proto.RemoteToolConnectResponse{Connected: true},
+				})
+				_ = rpc.WriteFrame(w, ack)
+				args, _ := proto.StructFromMap(map[string]any{
+					"CommandLine":       "sleep 0.18 && echo slow-done",
+					"WaitMsBeforeAsync": 1000,
+				})
+				call, _ := proto.Marshal(&proto.ExecuteRemoteToolsResponse{
+					ConversationID: "chat-flight",
+					ToolCall: &proto.ClientFunctionCallArgs{
+						FunctionCalls: []*proto.FunctionCall{{Name: "RunCommand", ID: "slow-1", Args: args}},
+					},
+				})
+				_ = rpc.WriteFrame(w, call)
+				if fl, ok := w.(http.Flusher); ok {
+					fl.Flush()
+				}
+				close(callSent)
+
+				f2, err := rpc.ReadFrame(r.Body)
+				if err == nil {
+					var res proto.ExecuteRemoteToolsRequest
+					_ = proto.Unmarshal(f2, &res)
+					if res.ToolResult != nil && len(res.ToolResult.FunctionResponses) == 1 {
+						resultTime.Store(time.Now().UnixNano())
+						gotResult <- res.ToolResult.FunctionResponses[0].Response.AsMap()
+					}
+				}
+				<-r.Context().Done()
+			}),
+		}
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() { _ = h2cSrv.Serve(ln) }()
+		defer h2cSrv.Close()
+
+		client, err := rpc.NewClient(rpc.ClientConfig{
+			Endpoint:      ln.Addr().String(),
+			Insecure:      true,
+			TokenProvider: rpc.StaticTokenProvider("tok"),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer client.Close()
+
+		endTimeCh := make(chan time.Time, 2)
+		sm := NewSessionManager(SessionManagerConfig{
+			Opener:              client.ExecuteRemoteTools,
+			DeviceID:            func() string { return "dev-flight" },
+			AuthState:           func() (string, uint64, bool) { return "acct-1", 1, true },
+			Dispatcher:          disp,
+			RemoveGrace:         20 * time.Millisecond,
+			DetachedIdleTimeout: 40 * time.Millisecond,
+			OnSessionEnd:        func(string) { endTimeCh <- time.Now() },
+			Logger:              log.New(&bytes.Buffer{}, "", 0),
+		})
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		sm.SetDesired(ctx, []string{"chat-flight"})
+		<-callSent
+		time.Sleep(30 * time.Millisecond)
+		// Leave desired while slow RunCommand is still executing.
+		sm.SetDesired(ctx, nil)
+
+		select {
+		case res := <-gotResult:
+			if out, _ := res["stdout"].(string); !strings.Contains(out, "slow-done") {
+				t.Fatalf("expected slow-done stdout, got %#v", res)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for in-flight tool result")
+		}
+
+		select {
+		case endedAt := <-endTimeCh:
+			rt := time.Unix(0, resultTime.Load())
+			if endedAt.Before(rt) {
+				t.Fatalf("session ended (%v) before tool result arrived (%v)", endedAt, rt)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for session end after in-flight tool completed")
+		}
+		sm.Wait()
+	})
+
+	t.Run("HardDropAndReconnectAllEndDetached", func(t *testing.T) {
+		newServer := func(ready chan struct{}) (*httptest.Server, *rpc.Client) {
+			srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if _, err := rpc.ReadFrame(r.Body); err != nil {
+					return
+				}
+				w.Header().Set("Content-Type", "application/grpc")
+				w.Header().Set("Trailer", "Grpc-Status")
+				w.WriteHeader(http.StatusOK)
+				ack, _ := proto.Marshal(&proto.ExecuteRemoteToolsResponse{
+					ConnectAck: &proto.RemoteToolConnectResponse{Connected: true},
+				})
+				_ = rpc.WriteFrame(w, ack)
+				if fl, ok := w.(http.Flusher); ok {
+					fl.Flush()
+				}
+				select {
+				case ready <- struct{}{}:
+				default:
+				}
+				<-r.Context().Done()
+			}))
+			srv.Config.Protocols = new(http.Protocols)
+			srv.Config.Protocols.SetUnencryptedHTTP2(true)
+			srv.Start()
+			cli, err := rpc.NewClient(rpc.ClientConfig{
+				Endpoint:      strings.TrimPrefix(srv.URL, "http://"),
+				Insecure:      true,
+				TokenProvider: rpc.StaticTokenProvider("tok"),
+			})
+			if err != nil {
+				srv.Close()
+				t.Fatal(err)
+			}
+			return srv, cli
+		}
+
+		// Sign-out hard drop ends detached session immediately.
+		ready1 := make(chan struct{}, 2)
+		srv1, cli1 := newServer(ready1)
+		defer srv1.Close()
+		defer cli1.Close()
+
+		var authMu sync.Mutex
+		acctKey := "acct-1"
+		acctSeq := uint64(1)
+		endCh1 := make(chan string, 2)
+		sm1 := NewSessionManager(SessionManagerConfig{
+			Opener:   cli1.ExecuteRemoteTools,
+			DeviceID: func() string { return "dev-drop" },
+			AuthState: func() (string, uint64, bool) {
+				authMu.Lock()
+				defer authMu.Unlock()
+				return acctKey, acctSeq, acctKey != ""
+			},
+			RemoveGrace:         20 * time.Millisecond,
+			DetachedIdleTimeout: 5 * time.Second,
+			OnSessionEnd:        func(chatID string) { endCh1 <- chatID },
+			Logger:              log.New(&bytes.Buffer{}, "", 0),
+		})
+		ctx1, cancel1 := context.WithCancel(context.Background())
+		defer cancel1()
+		sm1.SetDesired(ctx1, []string{"chat-signout"})
+		<-ready1
+		sm1.SetDesired(ctx1, nil)
+		time.Sleep(40 * time.Millisecond)
+
+		authMu.Lock()
+		acctKey = ""
+		acctSeq++
+		authMu.Unlock()
+		sm1.Reconcile(ctx1)
+		select {
+		case id := <-endCh1:
+			if id != "chat-signout" {
+				t.Fatalf("signout ended %q, want chat-signout", id)
+			}
+		case <-time.After(500 * time.Millisecond):
+			t.Fatal("detached session did not end immediately on sign-out")
+		}
+		sm1.Wait()
+
+		// ReconnectAll ends detached session cleanly instead of leaking skipEnd.
+		ready2 := make(chan struct{}, 2)
+		srv2, cli2 := newServer(ready2)
+		defer srv2.Close()
+		defer cli2.Close()
+
+		endCh2 := make(chan string, 2)
+		sm2 := NewSessionManager(SessionManagerConfig{
+			Opener:              cli2.ExecuteRemoteTools,
+			DeviceID:            func() string { return "dev-reconn" },
+			AuthState:           func() (string, uint64, bool) { return "acct-1", 1, true },
+			RemoveGrace:         20 * time.Millisecond,
+			DetachedIdleTimeout: 5 * time.Second,
+			OnSessionEnd:        func(chatID string) { endCh2 <- chatID },
+			Logger:              log.New(&bytes.Buffer{}, "", 0),
+		})
+		ctx2, cancel2 := context.WithCancel(context.Background())
+		defer cancel2()
+		sm2.SetDesired(ctx2, []string{"chat-detached"})
+		<-ready2
+		sm2.SetDesired(ctx2, nil)
+		time.Sleep(40 * time.Millisecond)
+		sm2.ReconnectAll("clock_skew")
+		select {
+		case id := <-endCh2:
+			if id != "chat-detached" {
+				t.Fatalf("ReconnectAll ended %q, want chat-detached", id)
+			}
+		case <-time.After(500 * time.Millisecond):
+			t.Fatal("detached session did not end immediately on ReconnectAll")
+		}
+		sm2.Wait()
+	})
 }
