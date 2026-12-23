@@ -2004,6 +2004,163 @@ test('built-in auto-allow-actions.js avoids redundant full-DOM walks, style flus
   wc._window.__geminiUserscripts.cleanupAll();
 });
 
+test('built-in auto-allow-actions.js skips remote computer / cloud sandbox approval prompts while preserving local approvals', async t => {
+  const realBuiltinDir = path.join(__dirname, '..', 'userscripts');
+  const {env} = makeTempEnv(t);
+  const appEmitter = new EventEmitter();
+  appEmitter.getLocale = () => 'zh_CN';
+
+  const mgr = userscripts._createManagerForTests({
+    env,
+    builtinDir: realBuiltinDir,
+    electron: {app: appEmitter},
+    console: {log() {}, warn() {}, error() {}},
+  });
+  mgr.saveConfig({enabled: false, autoReload: false, enabledBuiltins: ['auto-allow-actions.js']});
+
+  const wc = makeVmWebContents('https://gemini.google.com/app/chat-remote-guard');
+  t.after(() => { try { wc._window.__geminiUserscripts?.cleanupAll?.(); } catch {} });
+  const {document, MiniElement, MiniText} = createMiniDomStub();
+  const h = (tag, attrs = {}, children = []) => {
+    const el = new MiniElement(tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      if (k === 'class') el.className = v;
+      else if (k === 'id') el.id = v;
+      else el.setAttribute(k, v);
+    }
+    for (const c of children) {
+      el.appendChild(typeof c === 'string' ? new MiniText(c) : c);
+    }
+    return el;
+  };
+
+  const clicks = [];
+  const trackBtn = (name, label) => {
+    const btn = h('button', {}, [label]);
+    btn.addEventListener('click', () => clicks.push(name));
+    return btn;
+  };
+
+  // 1. Real Gemini English remote computer inline prompt
+  const enRemoteTurn = h('model-response', {}, [
+    h('div', {}, [
+      h('p', {}, ['Let Gemini run this task on a remote computer with network access?']),
+      h('p', {}, ['ls -la /working_dir/c_2821c200a3010c70']),
+      h('p', {}, ['This chat includes information from your Mac.']),
+      h('div', {}, [
+        trackBtn('en-once', 'Allow once'),
+        trackBtn('en-chat', 'Allow for this chat'),
+      ]),
+    ]),
+  ]);
+
+  // 2. zh-CN and zh-TW remote computer inline prompts
+  const zhCnRemoteTurn = h('model-response', {}, [
+    h('div', {}, [
+      h('p', {}, ['允许 Gemini 在具有网络访问权限的远程计算机上运行此任务吗？']),
+      h('div', {}, [trackBtn('zh-cn-chat', '在此对话中允许')]),
+    ]),
+  ]);
+  const zhTwRemoteTurn = h('model-response', {}, [
+    h('div', {}, [
+      h('p', {}, ['允許 Gemini 在具有網路存取權限的遠端電腦上執行此任務嗎？']),
+      h('div', {}, [trackBtn('zh-tw-chat', '允許在此對話中使用')]),
+    ]),
+  ]);
+
+  // 3. Modal [role="dialog"] mentioning remote computer / cloud sandbox
+  const remoteDialog = h('div', {role: 'dialog'}, [
+    h('p', {}, ['Run this command in a cloud sandbox on a remote computer?']),
+    trackBtn('dialog-chat', 'Allow for this chat'),
+  ]);
+
+  // 4. Long model-response (> 1000 chars before nested remote-computer consent card with footer label > 12 chars)
+  const longRemoteTurn = h('model-response', {}, [
+    h('div', {}, ['Thinking step details. '.repeat(60)]),
+    h('div', {}, [
+      h('p', {}, ['Let Gemini run this task on a remote computer with network access?']),
+      h('div', {}, [
+        h('span', {}, ['Footer confirmation notice']),
+        h('div', {}, [trackBtn('long-chat', 'Allow for this chat')]),
+      ]),
+    ]),
+  ]);
+
+  // 5. False-positive guard: casual prose mentions 云端沙箱 / remote computer, separate local card
+  const casualProseTurn = h('model-response', {}, [
+    h('p', {}, ['刚刚排查了云端沙箱和 remote computer 的区别，下面直接操作本地目录。']),
+    h('div', {}, [
+      h('p', {}, ['Allow Gemini to run command on this computer?']),
+      h('div', {}, [trackBtn('local-card-chat', 'Allow for this chat')]),
+    ]),
+  ]);
+
+  // 6. Turn-isolation guard: later turn with normal local approval button
+  const laterLocalTurn = h('model-response', {}, [
+    h('div', {}, [trackBtn('later-always', '始终允许')]),
+  ]);
+
+  const chatWin = h('chat-window', {}, [
+    enRemoteTurn,
+    zhCnRemoteTurn,
+    zhTwRemoteTurn,
+    longRemoteTurn,
+    casualProseTurn,
+    laterLocalTurn,
+  ]);
+  document.body.appendChild(chatWin);
+  document.body.appendChild(remoteDialog);
+
+  class FakeCSSStyleSheet { replaceSync() {} }
+  class FakeMutationObserver {
+    constructor(cb) { this.cb = cb; }
+    observe() {}
+    disconnect() {}
+  }
+
+  const origConfirmCalls = [];
+  function origConfirm(msg) {
+    origConfirmCalls.push(msg);
+    return false;
+  }
+
+  const storageMap = new Map([
+    ['gemini-userscript:auto-allow-actions:config', JSON.stringify({clickDelayMs: 10})],
+  ]);
+
+  Object.assign(wc._ctx, {
+    document,
+    location: {href: 'https://gemini.google.com/app/chat-remote-guard', pathname: '/app/chat-remote-guard'},
+    innerWidth: 1280,
+    innerHeight: 800,
+    setInterval,
+    clearInterval,
+    CSSStyleSheet: FakeCSSStyleSheet,
+    MutationObserver: FakeMutationObserver,
+    getComputedStyle: () => ({display: 'inline-flex', visibility: 'visible', pointerEvents: 'auto', opacity: '1'}),
+    localStorage: {
+      getItem: k => (storageMap.has(k) ? storageMap.get(k) : null),
+      setItem: (k, v) => storageMap.set(k, String(v)),
+    },
+  });
+  wc._window.confirm = origConfirm;
+  wc._window.self = wc._window;
+  wc._window.top = wc._window;
+
+  await mgr.injectIntoWebContents(wc);
+  await new Promise(r => setTimeout(r, 200));
+
+  assert.deepEqual(clicks.sort(), ['later-always', 'local-card-chat']);
+
+  // 7. Native window.confirm guards
+  assert.equal(wc._window.confirm('Let Gemini run this task on a remote computer?'), false);
+  assert.equal(origConfirmCalls.length, 1);
+  assert.equal(wc._window.confirm('Allow local tool execution?'), true);
+  assert.equal(origConfirmCalls.length, 1);
+
+  wc._window.__geminiUserscripts.cleanupAll();
+});
+
 test('built-in export-chat.js skips streaming chat mutations and debounces menu injection', async t => {
   const realBuiltinDir = path.join(__dirname, '..', 'userscripts');
   const {env} = makeTempEnv(t);
