@@ -19,6 +19,10 @@ import (
 	"gemini-connector/internal/proto"
 )
 
+// exitCodePipeInUse matches upstream 1.28.7 main.js (pipe-in-use = 64).
+// Note: missing bubblewrap degrades gracefully (sandbox_available: false) rather than exiting 65.
+const exitCodePipeInUse = 64
+
 func main() {
 	opts, logFile, err := parseFlags(os.Args[1:], os.Stderr)
 	if logFile != nil {
@@ -34,6 +38,13 @@ func main() {
 
 	app, err := connector.NewApp(opts)
 	if err != nil {
+		if errors.Is(err, ipc.ErrPipeInUse) {
+			opts.Logger.Printf("[connector] init failed: %v", err)
+			if logFile != nil {
+				_ = logFile.Close()
+			}
+			os.Exit(exitCodePipeInUse)
+		}
 		opts.Logger.Fatalf("[connector] init failed: %v", err)
 	}
 

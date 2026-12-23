@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"os"
 	"os/exec"
@@ -551,6 +552,11 @@ func TestCloseDoesNotUnlinkReplacedSocket(t *testing.T) {
 	}
 	defer srv1.Close()
 
+	// Simulate an external replacement of the socket path while srv1 still holds its old sockInfo.
+	if err := os.Remove(sock); err != nil {
+		t.Fatalf("remove sock to simulate replacement: %v", err)
+	}
+
 	srv2, err := Listen(sock, Hooks{})
 	if err != nil {
 		t.Fatalf("Listen srv2: %v", err)
@@ -591,5 +597,334 @@ func TestCloseDoesNotUnlinkReplacedSocket(t *testing.T) {
 	_ = srv2.Close()
 	if _, err := os.Lstat(sock); !os.IsNotExist(err) {
 		t.Fatalf("expected srv2.Close to remove its own socket, stat err=%v", err)
+	}
+}
+
+func TestListenRejectsLiveSocketAndRecoversStaleSocket(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "live.sock")
+
+	srv1, err := Listen(sock, Hooks{Folders: newFakeFolders()})
+	if err != nil {
+		t.Fatalf("Listen srv1: %v", err)
+	}
+	defer srv1.Close()
+
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	defer cancel1()
+	go func() { _ = srv1.Serve(ctx1) }()
+
+	conn, err := net.Dial("unix", sock)
+	if err != nil {
+		t.Fatalf("Dial srv1: %v", err)
+	}
+	defer conn.Close()
+	r := bufio.NewReader(conn)
+	if _, err := conn.Write([]byte(`{"id":"1","cmd":"HELLO"}` + "\n")); err != nil {
+		t.Fatalf("write HELLO: %v", err)
+	}
+	if _, err := r.ReadBytes('\n'); err != nil {
+		t.Fatalf("read HELLO reply: %v", err)
+	}
+
+	// Second Listen against the live socket must fail with ErrPipeInUse without unlinking it.
+	srv2, err := Listen(sock, Hooks{})
+	if err == nil {
+		_ = srv2.Close()
+		t.Fatal("expected ErrPipeInUse when socket is actively listening")
+	}
+	if !errors.Is(err, ErrPipeInUse) {
+		t.Fatalf("expected errors.Is(err, ErrPipeInUse), got %v", err)
+	}
+
+	// The active shell connection must survive the zero-byte liveness probe.
+	if _, err := conn.Write([]byte(`{"id":"2","cmd":"LIST_FOLDERS","chat":""}` + "\n")); err != nil {
+		t.Fatalf("write LIST_FOLDERS after probe: %v", err)
+	}
+	line, err := r.ReadBytes('\n')
+	if err != nil {
+		t.Fatalf("active conn disconnected by ErrPipeInUse probe: %v", err)
+	}
+	var rep Reply
+	if err := json.Unmarshal(line, &rep); err != nil || !rep.OK {
+		t.Fatalf("unexpected LIST_FOLDERS reply after probe: %q err=%v", string(line), err)
+	}
+
+	// Shut down srv1 cleanly, then leave behind a stale Unix socket file (ECONNREFUSED).
+	cancel1()
+	_ = srv1.Close()
+	staleLn, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatalf("create stale socket: %v", err)
+	}
+	if ul, ok := staleLn.(*net.UnixListener); ok {
+		ul.SetUnlinkOnClose(false)
+	}
+	_ = staleLn.Close()
+	if info, err := os.Lstat(sock); err != nil || info.Mode()&os.ModeSocket == 0 {
+		t.Fatalf("expected stale unix socket file, info=%v err=%v", info, err)
+	}
+
+	// Listen must detect ECONNREFUSED, remove the stale socket, and succeed.
+	srv3, err := Listen(sock, Hooks{})
+	if err != nil {
+		t.Fatalf("Listen failed to recover stale unix socket: %v", err)
+	}
+	_ = srv3.Close()
+}
+
+func TestServer1287CuaAndFlagIPC(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "cua-flags.sock")
+	localFS := true
+	cuaFlag := false
+	cuaActive := false
+	cuaStopCalled := 0
+	var flagMu sync.Mutex
+
+	srv, err := Listen(sock, Hooks{
+		Folders: newFakeFolders(),
+		LocalFileSystemEnabled: func() bool {
+			flagMu.Lock()
+			defer flagMu.Unlock()
+			return localFS
+		},
+		OnSetLocalFileSystemFlag: func(enabled bool) {
+			flagMu.Lock()
+			localFS = enabled
+			flagMu.Unlock()
+		},
+		OnSetComputerUseFlag: func(enabled bool) {
+			flagMu.Lock()
+			cuaFlag = enabled
+			flagMu.Unlock()
+		},
+		ComputerUseEnabled: func() bool { return false },
+		OnSetComputerUseEnabled: func(accountKey string, enabled bool) (bool, string, error) {
+			if accountKey == "bad@example.com" {
+				return false, "FAILED_ACCESS_DENIED", os.ErrPermission
+			}
+			if enabled {
+				return false, "FAILED_UNSUPPORTED", os.ErrInvalid
+			}
+			return false, "UPDATED", nil
+		},
+		CuaStatus: func() (bool, bool) {
+			flagMu.Lock()
+			defer flagMu.Unlock()
+			return cuaActive, false
+		},
+		OnCuaStop: func() (string, error) {
+			flagMu.Lock()
+			cuaStopCalled++
+			cuaActive = false
+			flagMu.Unlock()
+			return "STOPPED", nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+	defer srv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = srv.Serve(ctx) }()
+
+	conn, err := net.Dial("unix", sock)
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	defer conn.Close()
+	r := bufio.NewReader(conn)
+
+	sendRaw := func(msg map[string]any) {
+		b, _ := json.Marshal(msg)
+		if _, err := conn.Write(append(b, '\n')); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+	}
+	readReplyMap := func() (Reply, map[string]any) {
+		line, err := r.ReadBytes('\n')
+		if err != nil {
+			t.Fatalf("read: %v", err)
+		}
+		var rep Reply
+		var raw map[string]any
+		if err := json.Unmarshal(line, &rep); err != nil {
+			t.Fatalf("unmarshal Reply: %v", err)
+		}
+		if err := json.Unmarshal(line, &raw); err != nil {
+			t.Fatalf("unmarshal raw: %v", err)
+		}
+		return rep, raw
+	}
+	sendAndRecv := func(msg map[string]any) (Reply, map[string]any) {
+		sendRaw(msg)
+		return readReplyMap()
+	}
+
+	// HELLO carries optional 1.28.7 local_file_system_flag and computer_use_flag.
+	if rep, _ := sendAndRecv(map[string]any{
+		"id":                     "1",
+		"cmd":                    "HELLO",
+		"device_id":              "dev-1287",
+		"local_file_system_flag": false,
+		"computer_use_flag":      true,
+	}); !rep.OK {
+		t.Fatalf("HELLO reply: %#v", rep)
+	}
+	flagMu.Lock()
+	if localFS || !cuaFlag {
+		flagMu.Unlock()
+		t.Fatalf("expected HELLO to update flags: localFS=%v cuaFlag=%v", localFS, cuaFlag)
+	}
+	flagMu.Unlock()
+
+	// LIST_FOLDERS must still succeed with computer_use_enabled explicitly serialized as false.
+	repList, rawList := sendAndRecv(map[string]any{"id": "2", "cmd": "LIST_FOLDERS", "chat": ""})
+	if !repList.OK || repList.ComputerUseEnabled == nil || *repList.ComputerUseEnabled {
+		t.Fatalf("unexpected LIST_FOLDERS reply: %#v", repList)
+	}
+	if v, ok := rawList["computer_use_enabled"]; !ok || v != false {
+		t.Fatalf("expected explicit computer_use_enabled:false in JSON, got %#v", rawList)
+	}
+
+	// MOUNT_FOLDER and ATTACH_FOLDER are refused when local_file_system_flag is false.
+	if rep, _ := sendAndRecv(map[string]any{"id": "3", "cmd": "MOUNT_FOLDER", "path": "/work"}); rep.OK || rep.Status != "FAILED_ACCESS_DENIED" || rep.Error != "local file system is disabled" {
+		t.Fatalf("expected MOUNT_FOLDER refused while LFS disabled, got %#v", rep)
+	}
+	if rep, _ := sendAndRecv(map[string]any{"id": "4", "cmd": "ATTACH_FOLDER", "chat": "c1", "path": "/work"}); rep.OK || rep.Status != "FAILED_ACCESS_DENIED" || rep.Error != "local file system is disabled" {
+		t.Fatalf("expected ATTACH_FOLDER refused while LFS disabled, got %#v", rep)
+	}
+
+	// Fire-and-forget SET_LOCAL_FILE_SYSTEM_FLAG / SET_COMPUTER_USE_FLAG (no id, no reply),
+	// followed by request-response variants to synchronize and verify state.
+	sendRaw(map[string]any{"cmd": "SET_LOCAL_FILE_SYSTEM_FLAG", "local_file_system_flag": true})
+	sendRaw(map[string]any{"cmd": "SET_COMPUTER_USE_FLAG", "computer_use_flag": false})
+	if rep, _ := sendAndRecv(map[string]any{"id": "5", "cmd": "MOUNT_FOLDER", "path": "/work"}); !rep.OK || rep.Status != "NEWLY_CONNECTED" {
+		t.Fatalf("expected MOUNT_FOLDER to succeed after LFS re-enabled, got %#v", rep)
+	}
+	flagMu.Lock()
+	if !localFS || cuaFlag {
+		flagMu.Unlock()
+		t.Fatalf("unexpected flags after fire-and-forget commands: localFS=%v cuaFlag=%v", localFS, cuaFlag)
+	}
+	flagMu.Unlock()
+
+	if rep, _ := sendAndRecv(map[string]any{"id": "5b", "cmd": "SET_LOCAL_FILE_SYSTEM_FLAG"}); rep.OK || rep.Error != "local_file_system_flag is required" {
+		t.Fatalf("expected missing local_file_system_flag error, got %#v", rep)
+	}
+	if rep, _ := sendAndRecv(map[string]any{"id": "5c", "cmd": "SET_LOCAL_FILE_SYSTEM_FLAG", "local_file_system_flag": true}); !rep.OK || rep.LocalFileSystemFlag == nil || !*rep.LocalFileSystemFlag {
+		t.Fatalf("unexpected SET_LOCAL_FILE_SYSTEM_FLAG reply: %#v", rep)
+	}
+	if rep, _ := sendAndRecv(map[string]any{"id": "5d", "cmd": "SET_COMPUTER_USE_FLAG"}); rep.OK || rep.Error != "computer_use_flag is required" {
+		t.Fatalf("expected missing computer_use_flag error, got %#v", rep)
+	}
+	if rep, _ := sendAndRecv(map[string]any{"id": "5e", "cmd": "SET_COMPUTER_USE_FLAG", "computer_use_flag": true}); !rep.OK || rep.ComputerUseFlag == nil || !*rep.ComputerUseFlag {
+		t.Fatalf("unexpected SET_COMPUTER_USE_FLAG reply: %#v", rep)
+	}
+
+	// SET_COMPUTER_USE_ENABLED contract.
+	if rep, _ := sendAndRecv(map[string]any{"id": "6", "cmd": "SET_COMPUTER_USE_ENABLED", "computer_use_enabled": true}); rep.OK || rep.Error != "computer_use_enabled and account_key are required" {
+		t.Fatalf("expected missing account_key error, got %#v", rep)
+	}
+	if rep, _ := sendAndRecv(map[string]any{"id": "7", "cmd": "SET_COMPUTER_USE_ENABLED", "account_key": "acct-1"}); rep.OK || rep.Error != "computer_use_enabled and account_key are required" {
+		t.Fatalf("expected missing computer_use_enabled error, got %#v", rep)
+	}
+	if rep, _ := sendAndRecv(map[string]any{"id": "8", "cmd": "SET_COMPUTER_USE_ENABLED", "account_key": "acct-1", "computer_use_enabled": false}); !rep.OK || rep.Status != "UPDATED" || rep.ComputerUseEnabled == nil || *rep.ComputerUseEnabled {
+		t.Fatalf("unexpected SET_COMPUTER_USE_ENABLED=false reply: %#v", rep)
+	}
+	if rep, _ := sendAndRecv(map[string]any{"id": "9", "cmd": "SET_COMPUTER_USE_ENABLED", "account_key": "acct-1", "computer_use_enabled": true}); rep.OK || rep.Status != "FAILED_UNSUPPORTED" || rep.ComputerUseEnabled == nil || *rep.ComputerUseEnabled {
+		t.Fatalf("unexpected SET_COMPUTER_USE_ENABLED=true reply: %#v", rep)
+	}
+
+	// CUA_STATUS and CUA_STOP explicitly serialize active:false and computer_use_enabled:false.
+	repStatus, rawStatus := sendAndRecv(map[string]any{"id": "10", "cmd": "CUA_STATUS"})
+	if !repStatus.OK || repStatus.Status != "DISABLED" || repStatus.Active == nil || *repStatus.Active || repStatus.ComputerUseEnabled == nil || *repStatus.ComputerUseEnabled {
+		t.Fatalf("unexpected CUA_STATUS reply: %#v", repStatus)
+	}
+	if v, ok := rawStatus["active"]; !ok || v != false {
+		t.Fatalf("expected explicit active:false in CUA_STATUS JSON, got %#v", rawStatus)
+	}
+	flagMu.Lock()
+	cuaActive = true
+	flagMu.Unlock()
+	if rep, _ := sendAndRecv(map[string]any{"id": "11", "cmd": "CUA_STATUS"}); !rep.OK || rep.Status != "ACTIVE" || rep.Active == nil || !*rep.Active {
+		t.Fatalf("expected ACTIVE CUA_STATUS reply, got %#v", rep)
+	}
+	repStop, rawStop := sendAndRecv(map[string]any{"id": "12", "cmd": "CUA_STOP"})
+	if !repStop.OK || repStop.Status != "STOPPED" || repStop.Active == nil || *repStop.Active {
+		t.Fatalf("unexpected CUA_STOP reply: %#v", repStop)
+	}
+	if v, ok := rawStop["active"]; !ok || v != false {
+		t.Fatalf("expected explicit active:false in CUA_STOP JSON, got %#v", rawStop)
+	}
+	flagMu.Lock()
+	if cuaStopCalled != 1 {
+		flagMu.Unlock()
+		t.Fatalf("expected OnCuaStop called once, got %d", cuaStopCalled)
+	}
+	flagMu.Unlock()
+
+	// Fire-and-forget CUA_STOP (no id) triggers OnCuaStop without sending a REPLY.
+	sendRaw(map[string]any{"cmd": "CUA_STOP"})
+	// Verify NotifyCuaStatus emits outbound CUA_STATUS push frame matching 1.28.7 GeminiConnector.exe.
+	srv.NotifyCuaStatus(false, "conv-1")
+	cuaLine, err := r.ReadBytes('\n')
+	if err != nil {
+		t.Fatalf("read CUA_STATUS event: %v", err)
+	}
+	var cuaEv map[string]any
+	if err := json.Unmarshal(cuaLine, &cuaEv); err != nil {
+		t.Fatalf("unmarshal CUA_STATUS event: %v", err)
+	}
+	if cuaEv["cmd"] != "CUA_STATUS" || cuaEv["active"] != false || cuaEv["conversation"] != "conv-1" {
+		t.Fatalf("unexpected CUA_STATUS push event: %#v", cuaEv)
+	}
+	flagMu.Lock()
+	if cuaStopCalled != 2 {
+		flagMu.Unlock()
+		t.Fatalf("expected OnCuaStop called twice (including fire-and-forget), got %d", cuaStopCalled)
+	}
+	flagMu.Unlock()
+
+	_, _ = sendAndRecv(map[string]any{"id": "13", "cmd": "BYE"})
+}
+
+func TestServerSetComputerUseEnabledWithoutHook(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "cua-nohook.sock")
+	srv, err := Listen(sock, Hooks{})
+	if err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+	defer srv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = srv.Serve(ctx) }()
+
+	conn, err := net.Dial("unix", sock)
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	defer conn.Close()
+	r := bufio.NewReader(conn)
+
+	b, _ := json.Marshal(map[string]any{
+		"id":                   "1",
+		"cmd":                  "SET_COMPUTER_USE_ENABLED",
+		"account_key":          "acct-1",
+		"computer_use_enabled": true,
+	})
+	_, _ = conn.Write(append(b, '\n'))
+	line, err := r.ReadBytes('\n')
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	var rep Reply
+	if err := json.Unmarshal(line, &rep); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if rep.OK || rep.Status != "FAILED_UNSUPPORTED" || rep.ComputerUseEnabled == nil || *rep.ComputerUseEnabled {
+		t.Fatalf("unexpected fallback SET_COMPUTER_USE_ENABLED reply: %#v", rep)
 	}
 }

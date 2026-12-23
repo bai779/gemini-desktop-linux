@@ -31,23 +31,27 @@ const (
 	RemoteToolDeviceUnreachable     RemoteToolErrorCode = 5
 )
 
-// ClientCapability IDs reported in DesktopDeviceInfo.supported_client_capabilities (1.25.1).
+// ClientCapability IDs reported in DesktopDeviceInfo.supported_client_capabilities (1.28.7).
 const (
-	CapabilityCoreA              int32 = 379
-	CapabilityCoreB              int32 = 451
-	CapabilityCoreC              int32 = 467
-	CapabilityCoreD              int32 = 453
-	CapabilityCoreE              int32 = 491
-	CapabilityCoreF              int32 = 506
-	CapabilityCoreG              int32 = 524
-	CapabilityPythonTool         int32 = 471 // CAPABILITY_CLIENT_PYTHON_TOOL
-	CapabilityFullFSAccess       int32 = 497 // CAPABILITY_JANUS_FULL_FS_ACCESS
-	CapabilityNetworkNever       int32 = 503 // when --network_access=never
-	CapabilityVMCoexistence      int32 = 559 // when --enable_vm_coexistence
-	CapabilityNetworkPerChat     int32 = 567 // when --enable_network_access_allow_for_chat
-	CapabilityBrowserTools       int32 = 569 // CAPABILITY_CLIENT_CUA_BROWSER_TOOLS
-	CapabilityBrowserScriptTools int32 = 570 // CAPABILITY_CLIENT_CUA_BROWSER_SCRIPT_TOOLS
-	CapabilityNetworkAlwaysAllow int32 = 618 // CAPABILITY_JANUS_NETWORK_ACCESS_ALWAYS_ALLOW (1.25.1 proto enum; not yet emitted by connector)
+	CapabilityCoreA                                     int32 = 379
+	CapabilityCoreB                                     int32 = 451
+	CapabilityCoreC                                     int32 = 467
+	CapabilityCoreD                                     int32 = 453
+	CapabilityCoreE                                     int32 = 491
+	CapabilityCoreF                                     int32 = 506
+	CapabilityCoreG                                     int32 = 524
+	CapabilityPythonTool                                int32 = 471 // CAPABILITY_CLIENT_PYTHON_TOOL
+	CapabilityFullFSAccess                              int32 = 497 // CAPABILITY_JANUS_FULL_FS_ACCESS
+	CapabilityNetworkNever                              int32 = 503 // when --network_access=never
+	CapabilityVMCoexistence                             int32 = 559 // when --enable_vm_coexistence
+	CapabilityNetworkPerChat                            int32 = 567 // when --enable_network_access_allow_for_chat
+	CapabilityBrowserTools                              int32 = 569 // CAPABILITY_CLIENT_CUA_BROWSER_TOOLS
+	CapabilityBrowserScriptTools                        int32 = 570 // CAPABILITY_CLIENT_CUA_BROWSER_SCRIPT_TOOLS
+	CapabilityNetworkAlwaysAllow                        int32 = 618 // CAPABILITY_JANUS_NETWORK_ACCESS_ALWAYS_ALLOW (1.25.1 proto enum; not yet emitted by connector)
+	CapabilityBrowserActuationChangePassword            int32 = 633 // CAPABILITY_BROWSER_ACTUATION_CHANGE_PASSWORD (1.28.7 proto enum; not emitted by connector)
+	CapabilityJanusExplicitPersonalDataStoreConnections int32 = 634 // CAPABILITY_JANUS_EXPLICIT_PERSONAL_DATA_STORE_CONNECTIONS (1.28.7 proto enum; not emitted by connector)
+	CapabilityJanusInAppBrowserConfirmation             int32 = 635 // CAPABILITY_JANUS_IN_APP_BROWSER_CONFIRMATION (1.28.7 proto enum; not emitted by connector)
+	CapabilityMutatingOpUploadLocalFile                 int32 = 636 // CAPABILITY_MUTATING_OP_UPLOAD_LOCAL_FILE (1.28.7 proto enum; not emitted by connector)
 )
 
 // Locale represents assistant.mobile.robin.Locale.

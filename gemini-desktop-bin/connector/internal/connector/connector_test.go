@@ -954,3 +954,278 @@ func TestSessionManagerAbortAccountAndWait(t *testing.T) {
 	// Clean up synthetic acct-2 entry.
 	acct2Cancel()
 }
+
+func TestBuildCapabilitiesOmitsCUACapabilities(t *testing.T) {
+	forbidden := map[int32]bool{
+		490: true, // CAPABILITY_CLIENT_CUA_APPLESCRIPT_TOOL
+		492: true, // CAPABILITY_CLIENT_CUA_VISUAL_TOOLS
+		521: true, // CAPABILITY_CLIENT_CUA_FIND_APP_TOOL
+		548: true, // CAPABILITY_CLIENT_CUA_POINTER_PRIMITIVES
+		557: true, // CAPABILITY_CLIENT_CUA_SCRIPT_TOOL
+		562: true, // CAPABILITY_CLIENT_CUA_BATCH_EXECUTION
+		631: true, // CAPABILITY_CLIENT_CUA_PROACTIVE_TAKE_CONTROL
+		633: true, // CAPABILITY_BROWSER_ACTUATION_CHANGE_PASSWORD
+		634: true, // CAPABILITY_JANUS_EXPLICIT_PERSONAL_DATA_STORE_CONNECTIONS
+		635: true, // CAPABILITY_JANUS_IN_APP_BROWSER_CONFIRMATION
+		636: true, // CAPABILITY_MUTATING_OP_UPLOAD_LOCAL_FILE
+	}
+	caps := BuildCapabilities(proto.NetworkAccessNever, true, true, true, true, true, true)
+	for _, c := range caps {
+		if forbidden[c] {
+			t.Fatalf("BuildCapabilities unexpectedly advertised capability %d", c)
+		}
+	}
+}
+
+func TestApp1287CuaAndLocalFSFlagCompatibility(t *testing.T) {
+	stateDir := t.TempDir()
+	workDir := t.TempDir()
+	sockPath := filepath.Join(t.TempDir(), "conn-1287.sock")
+
+	regCh := make(chan *proto.RegisterDeviceRequest, 4)
+	p := new(http.Protocols)
+	p.SetUnencryptedHTTP2(true)
+	h2cSrv := &http.Server{
+		Protocols: p,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != rpc.MethodRegister {
+				http.NotFound(w, r)
+				return
+			}
+			frame, err := rpc.ReadFrame(r.Body)
+			if err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			var req proto.RegisterDeviceRequest
+			_ = proto.Unmarshal(frame, &req)
+			regCh <- &req
+			rb, _ := proto.Marshal(&proto.RegisterDeviceResponse{FCMToken: req.FCMToken})
+			w.Header().Set("Content-Type", "application/grpc")
+			w.Header().Set("Trailer", "Grpc-Status")
+			w.WriteHeader(http.StatusOK)
+			_ = rpc.WriteFrame(w, rb)
+			w.Header().Set("Grpc-Status", "0")
+		}),
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = h2cSrv.Serve(ln) }()
+	defer h2cSrv.Close()
+
+	app, err := NewApp(Options{
+		SessionPipe:    sockPath,
+		ServerOverride: ln.Addr().String(),
+		Insecure:       true,
+		StateDir:       stateDir,
+		NetworkPolicy:  proto.NetworkAccessAsk,
+	})
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	app.registrar.debounce = 25 * time.Millisecond
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	appDone := make(chan error, 1)
+	go func() { appDone <- app.Run(ctx) }()
+
+	conn, err := net.Dial("unix", sockPath)
+	if err != nil {
+		t.Fatalf("dial unix: %v", err)
+	}
+	defer conn.Close()
+	r := bufio.NewReader(conn)
+	send := func(m any) ipc.Reply {
+		b, _ := json.Marshal(m)
+		_, _ = conn.Write(append(b, '\n'))
+		for {
+			line, err := r.ReadBytes('\n')
+			if err != nil {
+				t.Fatalf("read line: %v", err)
+			}
+			var probe map[string]any
+			_ = json.Unmarshal(line, &probe)
+			if probe["cmd"] == "REPLY" {
+				var rep ipc.Reply
+				_ = json.Unmarshal(line, &rep)
+				return rep
+			}
+		}
+	}
+
+	if rep := send(map[string]any{"id": "1", "cmd": "HELLO", "device_id": "dev-1287", "local_file_system_flag": false, "computer_use_flag": true}); !rep.OK {
+		t.Fatalf("HELLO failed: %#v", rep)
+	}
+	if rep := send(map[string]any{"id": "2", "cmd": "TOKEN", "access_token": "tok-1287", "expires_at_ms": time.Now().Add(time.Hour).UnixMilli(), "account_key": "acct-1287"}); !rep.OK {
+		t.Fatalf("TOKEN failed: %#v", rep)
+	}
+
+	// Verify RegisterDevice never advertises desktop CUA capabilities even when computer_use_flag=true,
+	// and omits local-FS capabilities (379, 451, 491, 524) while local_file_system_flag=false.
+	select {
+	case req := <-regCh:
+		for _, c := range req.DesktopDeviceInfo.SupportedClientCapabilities {
+			switch c {
+			case 490, 492, 521, 548, 557, 562, 631:
+				t.Fatalf("RegisterDevice advertised CUA capability %d on Linux", c)
+			case proto.CapabilityCoreA, proto.CapabilityCoreB, proto.CapabilityCoreE, proto.CapabilityCoreG:
+				t.Fatalf("RegisterDevice advertised local-FS capability %d while local_file_system_flag=false", c)
+			}
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for RegisterDevice")
+	}
+
+	// LIST_FOLDERS returns computer_use_enabled=false while LFS flag is false.
+	if rep := send(map[string]any{"id": "3", "cmd": "LIST_FOLDERS", "chat": ""}); !rep.OK || rep.ComputerUseEnabled == nil || *rep.ComputerUseEnabled {
+		t.Fatalf("LIST_FOLDERS expected computer_use_enabled=false, got %#v", rep)
+	}
+	if rep := send(map[string]any{"id": "4", "cmd": "MOUNT_FOLDER", "path": workDir}); rep.OK || rep.Status != tools.StatusFailedAccessDenied {
+		t.Fatalf("MOUNT_FOLDER should be refused while local_file_system_flag=false, got %#v", rep)
+	}
+	if rep := send(map[string]any{"id": "5", "cmd": "SET_LOCAL_FILE_SYSTEM_FLAG", "local_file_system_flag": true}); !rep.OK {
+		t.Fatalf("SET_LOCAL_FILE_SYSTEM_FLAG failed: %#v", rep)
+	}
+	// Re-enabling local_file_system_flag immediately re-registers local-FS capabilities.
+	select {
+	case req := <-regCh:
+		seen := map[int32]bool{}
+		for _, c := range req.DesktopDeviceInfo.SupportedClientCapabilities {
+			seen[c] = true
+		}
+		for _, want := range []int32{proto.CapabilityCoreA, proto.CapabilityCoreB, proto.CapabilityCoreE, proto.CapabilityCoreG} {
+			if !seen[want] {
+				t.Fatalf("expected capability %d after local_file_system_flag=true, got %v", want, req.DesktopDeviceInfo.SupportedClientCapabilities)
+			}
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for re-registration after local_file_system_flag=true")
+	}
+	if rep := send(map[string]any{"id": "6", "cmd": "MOUNT_FOLDER", "path": workDir}); !rep.OK || rep.Status != tools.StatusNewlyConnected {
+		t.Fatalf("MOUNT_FOLDER should succeed after local_file_system_flag=true, got %#v", rep)
+	}
+
+	// SET_COMPUTER_USE_ENABLED rejects PII account keys and enable=true, allows enable=false.
+	if rep := send(map[string]any{"id": "7", "cmd": "SET_COMPUTER_USE_ENABLED", "account_key": "user@example.com", "computer_use_enabled": false}); rep.OK || rep.Status != tools.StatusFailedAccessDenied {
+		t.Fatalf("expected FAILED_ACCESS_DENIED for invalid account_key, got %#v", rep)
+	}
+	if rep := send(map[string]any{"id": "8", "cmd": "SET_COMPUTER_USE_ENABLED", "account_key": "acct-1287", "computer_use_enabled": false}); !rep.OK || rep.Status != tools.StatusUpdated || rep.ComputerUseEnabled == nil || *rep.ComputerUseEnabled {
+		t.Fatalf("unexpected disable reply: %#v", rep)
+	}
+	if rep := send(map[string]any{"id": "9", "cmd": "SET_COMPUTER_USE_ENABLED", "account_key": "acct-1287", "computer_use_enabled": true}); rep.OK || rep.Status != "FAILED_UNSUPPORTED" || rep.ComputerUseEnabled == nil || *rep.ComputerUseEnabled {
+		t.Fatalf("unexpected enable reply: %#v", rep)
+	}
+	if rep := send(map[string]any{"id": "10", "cmd": "CUA_STATUS"}); !rep.OK || rep.Status != "DISABLED" || rep.Active == nil || *rep.Active || rep.ComputerUseEnabled == nil || *rep.ComputerUseEnabled {
+		t.Fatalf("unexpected CUA_STATUS reply: %#v", rep)
+	}
+	if rep := send(map[string]any{"id": "11", "cmd": "CUA_STOP"}); !rep.OK || rep.Status != "STOPPED" || rep.Active == nil || *rep.Active || rep.ComputerUseEnabled == nil || *rep.ComputerUseEnabled {
+		t.Fatalf("unexpected CUA_STOP reply: %#v", rep)
+	}
+
+	if rep := send(map[string]any{"id": "12", "cmd": "BYE"}); !rep.OK {
+		t.Fatalf("BYE failed: %#v", rep)
+	}
+	select {
+	case err := <-appDone:
+		if err != nil {
+			t.Fatalf("App.Run error: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("App.Run did not exit on BYE")
+	}
+}
+
+func TestPunctualWakeupSetSessionsReopensCompletedSession(t *testing.T) {
+	var opened atomic.Int32
+	openedCh := make(chan int32, 4)
+
+	p := new(http.Protocols)
+	p.SetUnencryptedHTTP2(true)
+	h2cSrv := &http.Server{
+		Protocols: p,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != rpc.MethodExecuteRemote {
+				http.NotFound(w, r)
+				return
+			}
+			_, err := rpc.ReadFrame(r.Body)
+			if err != nil {
+				return
+			}
+			n := opened.Add(1)
+			openedCh <- n
+
+			w.Header().Set("Content-Type", "application/grpc")
+			w.Header().Set("Trailer", "Grpc-Status")
+			w.WriteHeader(http.StatusOK)
+			ack, _ := proto.Marshal(&proto.ExecuteRemoteToolsResponse{
+				ConnectAck: &proto.RemoteToolConnectResponse{Connected: true, SessionID: fmt.Sprintf("s-%d", n)},
+			})
+			_ = rpc.WriteFrame(w, ack)
+			done, _ := proto.Marshal(&proto.ExecuteRemoteToolsResponse{
+				SessionComplete: &proto.RemoteToolSessionComplete{},
+			})
+			_ = rpc.WriteFrame(w, done)
+			w.Header().Set("Grpc-Status", "0")
+		}),
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = h2cSrv.Serve(ln) }()
+	defer h2cSrv.Close()
+
+	client, err := rpc.NewClient(rpc.ClientConfig{Endpoint: ln.Addr().String(), Insecure: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	sm := NewSessionManager(SessionManagerConfig{
+		Opener:      client.ExecuteRemoteTools,
+		DeviceID:    func() string { return "dev-wakeup" },
+		AuthState:   func() (string, uint64, bool) { return "acct-wakeup", 1, true },
+		RemoveGrace: -1,
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// Initial wakeup via SET_SESSIONS opens stream #1 and completes.
+	sm.SetDesired(ctx, []string{"wake-key-1"})
+	select {
+	case n := <-openedCh:
+		if n != 1 {
+			t.Fatalf("first stream n=%d, want 1", n)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for initial wakeup stream")
+	}
+	sm.Wait()
+
+	// Re-publishing the same wakeup key (sameSet) clears failure latch and opens stream #2.
+	sm.SetDesired(ctx, []string{"wake-key-1"})
+	select {
+	case n := <-openedCh:
+		if n != 2 {
+			t.Fatalf("second stream n=%d, want 2", n)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for re-published wakeup stream")
+	}
+	sm.Wait()
+
+	// Clearing desired keys leaves no active sessions.
+	sm.SetDesired(ctx, nil)
+	sm.Wait()
+	sm.mu.Lock()
+	activeCount := len(sm.active)
+	sm.mu.Unlock()
+	if activeCount != 0 {
+		t.Fatalf("expected 0 active sessions after clearing desired set, got %d", activeCount)
+	}
+}

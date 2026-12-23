@@ -4,12 +4,14 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"gemini-connector/internal/ipc"
@@ -60,6 +62,8 @@ type App struct {
 	policyMu         sync.Mutex
 	lastPolicy       tools.SandboxPolicy
 	lastSandboxAvail bool
+	localFSEnabled   atomic.Bool
+	computerUseFlag  atomic.Bool
 
 	folders       *tools.FolderStore
 	sandbox       *tools.Sandbox
@@ -128,6 +132,7 @@ func NewApp(opts Options) (*App, error) {
 	app.sandbox.SetPolicy(policyStore)
 	app.lastPolicy = policyStore.Policy()
 	app.lastSandboxAvail = app.sandbox.EffectiveAvailable()
+	app.localFSEnabled.Store(true)
 
 	var ipcSrv *ipc.Server
 	var reg *DeviceRegistrar
@@ -379,6 +384,44 @@ func NewApp(opts Options) (*App, error) {
 				app.policyMu.Unlock()
 				return next.FileBackups, nil
 			},
+			LocalFileSystemEnabled: app.localFSEnabled.Load,
+			OnSetLocalFileSystemFlag: func(enabled bool) {
+				prev := app.localFSEnabled.Swap(enabled)
+				if prev != enabled {
+					app.log.Printf("[connector] Session pipe: local_file_system_flag updated: %v -> %v", prev, enabled)
+					if reg != nil {
+						reg.TriggerImmediate("capabilities_changed")
+					}
+				}
+			},
+			OnSetComputerUseFlag: func(enabled bool) {
+				prev := app.computerUseFlag.Swap(enabled)
+				if prev != enabled {
+					if enabled {
+						app.log.Printf("[connector] Computer use flag enabled by shell, but no Linux CUA backend is implemented; keeping CUA disabled.")
+					} else {
+						app.log.Printf("[connector] Session pipe: computer_use_flag updated: %v -> %v", prev, enabled)
+					}
+				}
+			},
+			ComputerUseEnabled: func() bool {
+				return false
+			},
+			OnSetComputerUseEnabled: func(accountKey string, enabled bool) (bool, string, error) {
+				if !tools.IsValidAccountKey(accountKey) {
+					return false, tools.StatusFailedAccessDenied, errors.New("missing or invalid account_key")
+				}
+				if enabled {
+					return false, "FAILED_UNSUPPORTED", errors.New("computer use is not supported on Linux")
+				}
+				return false, tools.StatusUpdated, nil
+			},
+			CuaStatus: func() (bool, bool) {
+				return false, false
+			},
+			OnCuaStop: func() (string, error) {
+				return "STOPPED", nil
+			},
 			Logger:       logger,
 			OnHello: func(deviceID string) {
 				if strings.TrimSpace(deviceID) != "" {
@@ -571,24 +614,41 @@ func (a *App) registerDeviceOnce(ctx context.Context) error {
 	if devID == "" {
 		return fmt.Errorf("cannot register device: device_id is empty")
 	}
-	fullFS := a.sandboxPolicy != nil && !a.sandboxPolicy.RestrictFileTools()
-	pythonTool := a.opts.EnableRemoteCommand && a.opts.EnablePythonTool && tools.PythonAvailable()
+	localFS := a.localFSEnabled.Load()
+	fullFS := localFS && a.sandboxPolicy != nil && !a.sandboxPolicy.RestrictFileTools()
+	pythonTool := localFS && a.opts.EnableRemoteCommand && a.opts.EnablePythonTool && tools.PythonAvailable()
 	browserEnabled := a.browser != nil && a.browser.ToolsEnabled()
 	browserTools := browserEnabled && a.browser.Available()
 	browserScripts := browserTools && a.browser.ScriptsEnabled()
 	caps := BuildCapabilities(a.opts.NetworkPolicy, a.opts.EnableNetworkAccessAllowChat, a.opts.EnableVMCoexistence, fullFS, pythonTool, browserTools, browserScripts)
+	if !localFS {
+		caps = withoutLocalFSCapabilities(caps)
+	}
 	req := BuildRegisterDeviceRequest(
 		devID,
 		a.deviceName,
 		a.folders.MountedPaths(),
-		a.folders.AllowFolderSearch(),
-		a.opts.EnableRemoteCommand,
+		localFS && a.folders.AllowFolderSearch(),
+		localFS && a.opts.EnableRemoteCommand,
 		a.opts.NetworkPolicy,
 		caps,
 		time.Now(),
 	)
 	_, err := a.rpcClient.RegisterDevice(ctx, req)
 	return err
+}
+
+func withoutLocalFSCapabilities(caps []int32) []int32 {
+	out := make([]int32, 0, len(caps))
+	for _, c := range caps {
+		switch c {
+		case proto.CapabilityCoreA, proto.CapabilityCoreB, proto.CapabilityCoreE, proto.CapabilityCoreG:
+			continue
+		default:
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 func resolveMcpConfigPath(opts Options, stateDir string, useAntigravity bool) string {

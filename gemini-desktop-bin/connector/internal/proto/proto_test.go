@@ -304,6 +304,44 @@ func TestRobinStructSanitizesInvalidUTF8Strings(t *testing.T) {
 	}
 }
 
+func TestCapabilityEnums1287WireNumbers(t *testing.T) {
+	if CapabilityBrowserActuationChangePassword != 633 {
+		t.Fatalf("CapabilityBrowserActuationChangePassword = %d, want 633", CapabilityBrowserActuationChangePassword)
+	}
+	if CapabilityJanusExplicitPersonalDataStoreConnections != 634 {
+		t.Fatalf("CapabilityJanusExplicitPersonalDataStoreConnections = %d, want 634", CapabilityJanusExplicitPersonalDataStoreConnections)
+	}
+	if CapabilityJanusInAppBrowserConfirmation != 635 {
+		t.Fatalf("CapabilityJanusInAppBrowserConfirmation = %d, want 635", CapabilityJanusInAppBrowserConfirmation)
+	}
+	if CapabilityMutatingOpUploadLocalFile != 636 {
+		t.Fatalf("CapabilityMutatingOpUploadLocalFile = %d, want 636", CapabilityMutatingOpUploadLocalFile)
+	}
+
+	req := &RegisterDeviceRequest{
+		DesktopDeviceInfo: &DesktopDeviceInfo{
+			SupportedClientCapabilities: []int32{
+				CapabilityBrowserActuationChangePassword,
+				CapabilityJanusExplicitPersonalDataStoreConnections,
+				CapabilityJanusInAppBrowserConfirmation,
+				CapabilityMutatingOpUploadLocalFile,
+			},
+		},
+	}
+	b, err := Marshal(req)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	var dec RegisterDeviceRequest
+	if err := Unmarshal(b, &dec); err != nil {
+		t.Fatalf("Unmarshal: %v", err)
+	}
+	want := []int32{633, 634, 635, 636}
+	if !reflect.DeepEqual(dec.DesktopDeviceInfo.SupportedClientCapabilities, want) {
+		t.Fatalf("roundtrip caps = %v, want %v", dec.DesktopDeviceInfo.SupportedClientCapabilities, want)
+	}
+}
+
 func isValidUTF8(s string) bool {
 	for _, r := range s {
 		if r == '\uFFFD' {
