@@ -943,6 +943,7 @@ test('bundled built-in scripts have valid metadata, i18n, and syntax', () => {
     assert.ok(filenames.includes('auto-allow-actions.js'));
     assert.ok(filenames.includes('default-tasks-mode.js'));
     assert.ok(filenames.includes('task-thinking-level.js'));
+    assert.ok(filenames.includes('continue-in-new-task.js'));
 
     const messages = mgr.getState().messages;
     assert.ok(messages.btn_wrap_on && messages.btn_wrap_on.length > 0, `${locale} should define btn_wrap_on`);
@@ -967,6 +968,10 @@ test('bundled built-in scripts have valid metadata, i18n, and syntax', () => {
       if (s.filename === 'task-thinking-level.js') {
         assert.equal(s.target, 'all');
         assert.equal(s.runAt, 'document-start');
+      }
+      if (s.filename === 'continue-in-new-task.js') {
+        assert.equal(s.target, 'main');
+        assert.equal(s.runAt, 'document-idle');
       }
       const source = fs.readFileSync(path.join(realBuiltinDir, s.filename), 'utf8');
       const wrapped = userscripts.buildScriptCode({...s, source}, 'main', locale);
@@ -2807,4 +2812,459 @@ test('built-in task-thinking-level.js unlocks Task policies in rt=c and JSON res
   // 4. Cleanup restores original window.fetch
   wc._window.__geminiUserscripts.cleanupAll();
   assert.equal(wc._window.fetch, origFetch);
+});
+
+test('built-in export-chat.js auto-loads full paginated infinite-scroller history, restores scroll, and cancels on close', async t => {
+  const realBuiltinDir = path.join(__dirname, '..', 'userscripts');
+  const {env} = makeTempEnv(t);
+  const appEmitter = new EventEmitter();
+  appEmitter.getLocale = () => 'zh_CN';
+  const mgr = userscripts._createManagerForTests({
+    env,
+    builtinDir: realBuiltinDir,
+    electron: {app: appEmitter},
+    console: {log() {}, warn() {}, error() {}},
+  });
+  mgr.saveConfig({enabled: false, autoReload: false, enabledBuiltins: ['export-chat.js']});
+
+  const wc = makeVmWebContents('https://gemini.google.com/app/long-chat');
+  t.after(() => { try { wc._window.__geminiUserscripts?.cleanupAll?.(); } catch {} });
+
+  const {document, MiniElement, MiniText} = createMiniDomStub();
+  const h = (tag, attrs = {}, children = []) => {
+    const el = new MiniElement(tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      if (k === 'class') el.className = v;
+      else if (k === 'id') el.id = v;
+      else el.setAttribute(k, v);
+    }
+    for (const c of children) {
+      el.appendChild(typeof c === 'string' ? new MiniText(c) : c);
+    }
+    return el;
+  };
+  const deleteItem = h('gem-menu-item', {'data-test-id': 'delete-button'}, ['删除']);
+  const gemMenu = h('gem-menu', {class: 'conversation-actions-gem-menu', role: 'menu'}, [deleteItem]);
+  const convActions = h('conversation-actions-icon', {}, [gemMenu]);
+  document.body.appendChild(convActions);
+
+  const makeTurn = (idx, q, a) => h('div', {class: 'conversation-container', id: `turn-${idx}`}, [
+    h('user-query', {}, [h('div', {class: 'query-text'}, [h('p', {class: 'query-text-line'}, [q])])]),
+    h('model-response', {}, [h('message-content', {}, [h('div', {class: 'markdown'}, [h('p', {}, [a])])])]),
+  ]);
+
+  const scroller = h('infinite-scroller', {}, [makeTurn(3, '问题3', '回答3')]);
+  scroller.scrollHeight = 1200;
+  scroller.clientHeight = 600;
+  scroller.scrollTop = 400;
+
+  let pageStep = 0;
+  let cancelMode = false;
+  let scrollEvents = 0;
+  scroller.addEventListener('scroll', () => {
+    scrollEvents++;
+    if (scroller.scrollTop !== 0) return;
+    if (cancelMode) {
+      return;
+    }
+    if (pageStep === 0) {
+      pageStep = 1;
+      setTimeout(() => {
+        scroller.insertBefore(makeTurn(2, '问题2', '回答2'), scroller.childNodes[0]);
+        scroller.scrollHeight += 600;
+      }, 40);
+    } else if (pageStep === 1) {
+      pageStep = 2;
+      setTimeout(() => {
+        scroller.insertBefore(makeTurn(1, '问题1', '回答1'), scroller.childNodes[0]);
+        scroller.scrollHeight += 600;
+      }, 40);
+    }
+  });
+  document.body.appendChild(scroller);
+
+  const downloads = [];
+  const blobs = new Map();
+  let blobSeq = 0;
+  const origCreate = document.createElement.bind(document);
+  document.createElement = tag => {
+    const el = origCreate(tag);
+    if (String(tag).toLowerCase() === 'a') {
+      el.onClickHook = a => downloads.push({download: a.download, content: blobs.get(a.href)});
+    }
+    return el;
+  };
+
+  Object.assign(wc._ctx, {
+    document,
+    location: {href: 'https://gemini.google.com/app/long-chat'},
+    Event: class FakeEvent { constructor(type) { this.type = type; } },
+    Blob: class FakeBlob { constructor(parts) { this._text = parts.join(''); } },
+    URL: {
+      createObjectURL(blob) { const u = `blob:exp/${++blobSeq}`; blobs.set(u, blob._text); return u; },
+      revokeObjectURL(u) { blobs.delete(u); },
+    },
+    localStorage: {
+      _m: new Map(),
+      getItem(k) { return this._m.has(k) ? this._m.get(k) : null; },
+      setItem(k, v) { this._m.set(k, String(v)); },
+    },
+  });
+
+  await mgr.injectIntoWebContents(wc);
+  const menuItem = gemMenu.querySelector('#gdu-export-menu-item');
+  assert.ok(menuItem);
+
+  // Open modal -> begins loading older pages, temporarily disables export/copy
+  menuItem.click();
+  const modal = document.querySelector('#gdu-export-modal');
+  assert.ok(modal);
+  assert.equal(modal.querySelector('.gdu-export-btn-primary').disabled, true);
+  assert.equal(modal.querySelector('.gdu-export-btn-secondary').disabled, true);
+  assert.match(modal.querySelector('.gdu-export-hint').textContent, /正在加载完整对话历史/);
+
+  // Wait for 2 prepends + idle retries to finish
+  const deadline = Date.now() + 6000;
+  while (Date.now() < deadline && modal.querySelector('.gdu-export-btn-primary').disabled) {
+    await new Promise(r => setTimeout(r, 50));
+  }
+  assert.ok(scrollEvents >= 3);
+  assert.equal(modal.querySelector('.gdu-export-btn-primary').disabled, false);
+  const badgesText = modal.querySelectorAll('.gdu-export-badge').map(b => b.textContent).join(' | ');
+  assert.match(badgesText, /3 轮对话/);
+  assert.match(badgesText, /6 条消息/);
+  assert.match(modal.querySelector('.gdu-export-hint').textContent, /已自动加载全部 3 轮对话/);
+  // scrollTop restored with scrollHeight delta (+1200)
+  assert.equal(scroller.scrollTop, 1600);
+
+  modal.querySelector('.gdu-export-btn-primary').click();
+  assert.equal(downloads.length, 1);
+  const md = downloads[0].content;
+  const i1 = md.indexOf('问题1');
+  const i2 = md.indexOf('问题2');
+  const i3 = md.indexOf('问题3');
+  assert.ok(i1 !== -1 && i2 !== -1 && i3 !== -1 && i1 < i2 && i2 < i3);
+
+  // Closing mid-load cancels cleanly without errors
+  cancelMode = true;
+  menuItem.click();
+  const modal2 = document.querySelector('#gdu-export-modal');
+  assert.equal(modal2.querySelector('.gdu-export-btn-primary').disabled, true);
+  modal2.querySelector('.gdu-export-close-btn').click();
+  assert.equal(document.querySelector('#gdu-export-modal'), null);
+  await new Promise(r => setTimeout(r, 120));
+});
+
+test('built-in continue-in-new-task.js orders above export-chat, loads full history without thoughts, attaches .md, restores folders, fills prompt, and falls back to clipboard', async t => {
+  const realBuiltinDir = path.join(__dirname, '..', 'userscripts');
+
+  const makeDom = () => {
+    const {document, MiniElement, MiniText} = createMiniDomStub();
+    const h = (tag, attrs = {}, children = []) => {
+      const el = new MiniElement(tag);
+      for (const [k, v] of Object.entries(attrs)) {
+        if (k === 'class') el.className = v;
+        else if (k === 'id') el.id = v;
+        else el.setAttribute(k, v);
+      }
+      for (const c of children) {
+        el.appendChild(typeof c === 'string' ? new MiniText(c) : c);
+      }
+      return el;
+    };
+    return {document, h};
+  };
+
+  // 1. Menu placement order: both export-first and continue-first put continue immediately above export.
+  for (const order of [['export-chat.js', 'continue-in-new-task.js'], ['continue-in-new-task.js', 'export-chat.js']]) {
+    const {env} = makeTempEnv(t);
+    const appEmitter = new EventEmitter();
+    appEmitter.getLocale = () => 'zh_CN';
+    const mgr = userscripts._createManagerForTests({
+      env,
+      builtinDir: realBuiltinDir,
+      electron: {app: appEmitter},
+      console: {log() {}, warn() {}, error() {}},
+    });
+    mgr.saveConfig({enabled: false, autoReload: false, enabledBuiltins: order});
+    const wc = makeVmWebContents('https://gemini.google.com/app/abc');
+    t.after(() => { try { wc._window.__geminiUserscripts?.cleanupAll?.(); } catch {} });
+    const {document, h} = makeDom();
+    const deleteItem = h('gem-menu-item', {'data-test-id': 'delete-button'}, ['删除']);
+    const gemMenu = h('gem-menu', {class: 'conversation-actions-gem-menu', role: 'menu'}, [deleteItem]);
+    document.body.appendChild(h('conversation-actions-icon', {}, [gemMenu]));
+    Object.assign(wc._ctx, {
+      document,
+      location: {href: 'https://gemini.google.com/app/abc', pathname: '/app/abc', origin: 'https://gemini.google.com'},
+      sessionStorage: {getItem: () => null, setItem() {}, removeItem() {}},
+      localStorage: {getItem: () => null, setItem() {}},
+    });
+    await mgr.injectIntoWebContents(wc);
+    const children = gemMenu.children;
+    const cIdx = children.indexOf(gemMenu.querySelector('#gdu-continue-task-menu-item'));
+    const eIdx = children.indexOf(gemMenu.querySelector('#gdu-export-menu-item'));
+    const dIdx = children.indexOf(deleteItem);
+    assert.ok(cIdx >= 0 && eIdx >= 0 && dIdx >= 0);
+    assert.equal(cIdx, eIdx - 1, `order ${order.join(',')} should place continue right above export`);
+    assert.equal(eIdx, dIdx - 1);
+  }
+
+  // 2. Full 1-click flow
+  {
+    const {env} = makeTempEnv(t);
+    const appEmitter = new EventEmitter();
+    appEmitter.getLocale = () => 'zh_CN';
+    const mgr = userscripts._createManagerForTests({
+      env,
+      builtinDir: realBuiltinDir,
+      electron: {app: appEmitter},
+      console: {log() {}, warn() {}, error() {}},
+    });
+    mgr.saveConfig({enabled: false, autoReload: false, enabledBuiltins: ['continue-in-new-task.js']});
+    const wc = makeVmWebContents('https://gemini.google.com/app/2821c200a3010c70');
+    t.after(() => { try { wc._window.__geminiUserscripts?.cleanupAll?.(); } catch {} });
+
+    const {document, h} = makeDom();
+    const loc = {
+      href: 'https://gemini.google.com/app/2821c200a3010c70',
+      pathname: '/app/2821c200a3010c70',
+      origin: 'https://gemini.google.com',
+      assign(url) { throw new Error('unexpected full reload: ' + url); },
+    };
+
+    const deleteItem = h('gem-menu-item', {'data-test-id': 'delete-button'}, ['删除']);
+    const gemMenu = h('gem-menu', {class: 'conversation-actions-gem-menu', role: 'menu'}, [deleteItem]);
+    const convActions = h('conversation-actions-icon', {}, [gemMenu]);
+    const titleBar = h('div', {class: 'conversation-title-container'}, [
+      h('span', {class: 'conversation-title'}, ['长任务测试']),
+    ]);
+
+    const makeTurn = (q, thought, a) => h('div', {class: 'conversation-container'}, [
+      h('user-query', {}, [h('div', {class: 'query-text'}, [h('p', {class: 'query-text-line'}, [q])])]),
+      h('model-response', {}, [
+        h('spark-thinking-steps', {}, [h('div', {class: 'step-text'}, [thought])]),
+        h('message-content', {}, [h('div', {class: 'markdown'}, [h('p', {}, [a])])]),
+      ]),
+    ]);
+    const scroller = h('infinite-scroller', {}, [makeTurn('最新问题', '内部思考B', '最新回答')]);
+    scroller.scrollHeight = 1200;
+    scroller.scrollTop = 200;
+    let prepended = false;
+    scroller.addEventListener('scroll', () => {
+      if (scroller.scrollTop === 0 && !prepended) {
+        prepended = true;
+        setTimeout(() => {
+          scroller.insertBefore(makeTurn('早期问题', '内部思考A', '早期回答'), scroller.childNodes[0]);
+          scroller.scrollHeight += 600;
+        }, 30);
+      }
+    });
+
+    // Zero-state target DOM elements created on SPA navigation to /app
+    let imgInputChanges = 0;
+    let docInputChanges = 0;
+    let docAttachedFiles = null;
+    let tasksSelected = false;
+    let tasksClicks = 0;
+    let projAClicks = 0;
+    let projBClicks = 0;
+    let editorInputs = 0;
+
+    const newChatLink = h('a', {href: '/app'}, ['发起新对话']);
+    const sidenav = h('bard-sidenav', {}, [newChatLink]);
+    newChatLink.addEventListener('click', () => {
+      // Simulate SPA transition to /app
+      loc.href = 'https://gemini.google.com/app';
+      loc.pathname = '/app';
+      scroller.remove();
+      titleBar.remove();
+      convActions.remove();
+
+      const tasksBtn = h('button', {'aria-pressed': 'false'}, ['任务']);
+      const tasksSeg = h('gem-segmented-button', {'data-value': '40'}, [tasksBtn]);
+      tasksBtn.addEventListener('click', () => {
+        tasksClicks++;
+        tasksSelected = true;
+        tasksBtn.setAttribute('aria-pressed', 'true');
+        tasksSeg.classList.add('gem-segmented-button-selected');
+      });
+      const toggle = h('chat-spark-toggle', {}, [tasksSeg]);
+
+      const imgInput = h('input', {type: 'file', class: 'hidden-file-input', accept: 'image/*,video/*'});
+      imgInput.addEventListener('change', () => { imgInputChanges++; });
+      const docInput = h('input', {type: 'file', class: 'hidden-file-input', accept: '.txt,.md,.pdf'});
+      docInput.addEventListener('change', () => {
+        docInputChanges++;
+        docAttachedFiles = docInput.files;
+      });
+
+      let card = null;
+      const chip = h('button', {class: 'folder-chip'}, ['文件夹']);
+      chip.addEventListener('click', () => {
+        if (card) {
+          card.remove();
+          card = null;
+          return;
+        }
+        const itemA = h('button', {class: 'folder-menu-item'}, [
+          h('span', {class: 'folder-item-title'}, ['proj-a']),
+          h('span', {class: 'folder-item-path'}, ['~/proj-a']),
+        ]);
+        itemA.addEventListener('click', () => {
+          projAClicks++;
+          itemA.appendChild(h('span', {class: 'folder-attached-check'}));
+        });
+        const itemB = h('button', {class: 'folder-menu-item'}, [
+          h('span', {class: 'folder-item-title'}, ['proj-b']),
+          h('span', {class: 'folder-item-path'}, ['/home/u/proj-b']),
+          h('span', {class: 'folder-attached-check'}),
+        ]);
+        itemB.addEventListener('click', () => { projBClicks++; });
+        card = h('div', {class: 'connect-folder-card'}, [itemA, itemB]);
+        document.body.appendChild(card);
+      });
+      const folderHost = h('connect-folder-button', {}, [chip]);
+
+      const editor = h('div', {class: 'ql-editor ql-blank', contenteditable: 'true'});
+      editor.focus = () => {};
+      editor.addEventListener('input', () => { editorInputs++; });
+      const rich = h('rich-textarea', {}, [editor]);
+
+      document.body.appendChild(toggle);
+      document.body.appendChild(imgInput);
+      document.body.appendChild(docInput);
+      document.body.appendChild(folderHost);
+      document.body.appendChild(rich);
+    });
+
+    document.body.appendChild(sidenav);
+    document.body.appendChild(convActions);
+    document.body.appendChild(titleBar);
+    document.body.appendChild(scroller);
+
+    const askedCids = [];
+    const sessMap = new Map();
+    class FakeFile {
+      constructor(parts, name, opts) {
+        this.content = parts.join('');
+        this.name = name;
+        this.type = opts?.type || '';
+      }
+    }
+    class FakeDataTransfer {
+      constructor() {
+        this.files = [];
+        this.items = { add: f => this.files.push(f) };
+      }
+    }
+
+    Object.assign(wc._ctx, {
+      document,
+      location: loc,
+      URL,
+      File: FakeFile,
+      DataTransfer: FakeDataTransfer,
+      Event: class FakeEvent { constructor(type, opts) { this.type = type; this.bubbles = Boolean(opts?.bubbles); } },
+      InputEvent: class FakeInputEvent { constructor(type, opts) { this.type = type; this.bubbles = Boolean(opts?.bubbles); this.data = opts?.data || ''; } },
+      geminiNative: {
+        async listConnectedFolders(cid) {
+          askedCids.push(cid);
+          return {attached: ['/home/u/proj-a', '/home/u/proj-b']};
+        },
+      },
+      sessionStorage: {
+        getItem(k) { return sessMap.has(k) ? sessMap.get(k) : null; },
+        setItem(k, v) { sessMap.set(k, String(v)); },
+        removeItem(k) { sessMap.delete(k); },
+      },
+    });
+
+    await mgr.injectIntoWebContents(wc);
+    const menuItem = gemMenu.querySelector('#gdu-continue-task-menu-item');
+    assert.ok(menuItem);
+    menuItem.click();
+
+    const deadline = Date.now() + 8000;
+    while (Date.now() < deadline && editorInputs === 0) {
+      await new Promise(r => setTimeout(r, 50));
+    }
+    assert.deepEqual(askedCids, ['c_2821c200a3010c70']);
+    assert.equal(tasksSelected, true);
+    assert.equal(tasksClicks, 1);
+    assert.equal(imgInputChanges, 0);
+    assert.equal(docInputChanges, 1);
+    assert.ok(docAttachedFiles && docAttachedFiles.length === 1);
+    const mdFile = docAttachedFiles[0];
+    assert.match(mdFile.name, /^task-handoff-长任务测试-\d{8}-\d{4}\.md$/);
+    assert.match(mdFile.content, /早期问题/);
+    assert.match(mdFile.content, /最新问题/);
+    assert.doesNotMatch(mdFile.content, /内部思考A/);
+    assert.doesNotMatch(mdFile.content, /内部思考B/);
+    assert.match(mdFile.content, /\/home\/u\/proj-a/);
+    assert.equal(projAClicks, 1);
+    assert.equal(projBClicks, 0, 'already-checked folder must not be toggled off');
+    assert.equal(document.querySelector('.connect-folder-card'), null, 'folder popover should close after restore');
+    assert.equal(editorInputs, 1);
+    assert.match(document.querySelector('.ql-editor').textContent, /阅读附件中的历史对话记录/);
+    assert.equal(sessMap.size, 0, 'pending handoff should be cleared once consumed');
+    assert.match(document.querySelector('#gdu-continue-task-toast')?.textContent || '', /已恢复 1 个文件夹/);
+
+    wc._window.__geminiUserscripts.cleanupAll();
+    assert.equal(document.querySelector('#gdu-continue-task-menu-item'), null);
+    assert.equal(document.querySelector('#gdu-continue-task-toast'), null);
+  }
+
+  // 3. Clipboard fallback when no file input / drop target exists
+  {
+    const {env} = makeTempEnv(t);
+    const appEmitter = new EventEmitter();
+    appEmitter.getLocale = () => 'en';
+    const mgr = userscripts._createManagerForTests({
+      env,
+      builtinDir: realBuiltinDir,
+      electron: {app: appEmitter},
+      console: {log() {}, warn() {}, error() {}},
+    });
+    mgr.saveConfig({enabled: false, autoReload: false, enabledBuiltins: ['continue-in-new-task.js']});
+    const wc = makeVmWebContents('https://gemini.google.com/app/fallback1');
+    t.after(() => { try { wc._window.__geminiUserscripts?.cleanupAll?.(); } catch {} });
+
+    const {document, h} = makeDom();
+    const loc = {href: 'https://gemini.google.com/app/fallback1', pathname: '/app/fallback1', origin: 'https://gemini.google.com'};
+    const deleteItem = h('gem-menu-item', {'data-test-id': 'delete-button'}, ['Delete']);
+    const gemMenu = h('gem-menu', {class: 'conversation-actions-gem-menu', role: 'menu'}, [deleteItem]);
+    const conv = h('div', {class: 'conversation-container'}, [
+      h('user-query', {}, [h('div', {class: 'query-text'}, [h('p', {class: 'query-text-line'}, ['Hello task'])])]),
+    ]);
+    let clipboardText = '';
+    let editorInputs = 0;
+    const newChatLink = h('a', {href: '/app'}, ['New chat']);
+    newChatLink.addEventListener('click', () => {
+      loc.href = 'https://gemini.google.com/app';
+      loc.pathname = '/app';
+      const editor = h('div', {class: 'ql-editor ql-blank', contenteditable: 'true'});
+      editor.focus = () => {};
+      editor.addEventListener('input', () => { editorInputs++; });
+      document.body.appendChild(h('rich-textarea', {}, [editor]));
+    });
+    document.body.appendChild(h('bard-sidenav', {}, [newChatLink]));
+    document.body.appendChild(h('conversation-actions-icon', {}, [gemMenu]));
+    document.body.appendChild(conv);
+
+    Object.assign(wc._ctx, {
+      document,
+      location: loc,
+      URL,
+      navigator: {clipboard: {async writeText(text) { clipboardText = text; }}},
+      sessionStorage: {getItem: () => null, setItem() {}, removeItem() {}},
+    });
+    await mgr.injectIntoWebContents(wc);
+    gemMenu.querySelector('#gdu-continue-task-menu-item').click();
+    const deadline = Date.now() + 4000;
+    while (Date.now() < deadline && editorInputs === 0) {
+      await new Promise(r => setTimeout(r, 40));
+    }
+    assert.match(clipboardText, /Hello task/);
+    assert.match(document.querySelector('#gdu-continue-task-toast')?.textContent || '', /copied 1 turns to clipboard/);
+  }
 });
