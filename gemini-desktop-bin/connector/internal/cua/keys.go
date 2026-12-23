@@ -11,6 +11,7 @@ type KeySpec struct {
 	XKBKeysym  uint32
 	EvdevCode  uint16
 	IsModifier bool
+	NeedsShift bool
 	MappedCmd  bool
 }
 
@@ -166,6 +167,17 @@ func init() {
 	add(KeySpec{Canonical: "grave", XKBKeysym: '`', EvdevCode: evdevKeyGrave}, "`")
 	add(KeySpec{Canonical: "bracketleft", XKBKeysym: '[', EvdevCode: evdevKeyLeftBrace}, "[")
 	add(KeySpec{Canonical: "bracketright", XKBKeysym: ']', EvdevCode: evdevKeyRightBrace}, "]")
+	add(KeySpec{Canonical: "plus", XKBKeysym: '+', EvdevCode: evdevKeyEqual, NeedsShift: true}, "add", "+")
+	add(KeySpec{Canonical: "underscore", XKBKeysym: '_', EvdevCode: evdevKeyMinus, NeedsShift: true}, "_")
+	add(KeySpec{Canonical: "colon", XKBKeysym: ':', EvdevCode: evdevKeySemicolon, NeedsShift: true}, ":")
+	add(KeySpec{Canonical: "question", XKBKeysym: '?', EvdevCode: evdevKeySlash, NeedsShift: true}, "?")
+	add(KeySpec{Canonical: "tilde", XKBKeysym: '~', EvdevCode: evdevKeyGrave, NeedsShift: true}, "~")
+	add(KeySpec{Canonical: "exclam", XKBKeysym: '!', EvdevCode: evdevKey1, NeedsShift: true}, "!")
+	add(KeySpec{Canonical: "at", XKBKeysym: '@', EvdevCode: evdevKey2, NeedsShift: true}, "@")
+	add(KeySpec{Canonical: "kp_add", XKBKeysym: 0xffab, EvdevCode: 78}, "numpad_add")
+	add(KeySpec{Canonical: "kp_subtract", XKBKeysym: 0xffad, EvdevCode: 74}, "numpad_subtract")
+	add(KeySpec{Canonical: "kp_multiply", XKBKeysym: 0xffaa, EvdevCode: 55}, "numpad_multiply")
+	add(KeySpec{Canonical: "kp_divide", XKBKeysym: 0xffaf, EvdevCode: 98}, "numpad_divide")
 
 	letters := map[rune]uint16{
 		'a': evdevKeyA, 'b': evdevKeyB, 'c': evdevKeyC, 'd': evdevKeyD, 'e': evdevKeyE,
@@ -229,9 +241,12 @@ func LookupKey(raw string) (KeySpec, bool, error) {
 				return spec, false, nil
 			}
 		}
+		evdevCode, needsShift, _ := usASCIIEvdev(r)
 		return KeySpec{
-			Canonical: strings.ToLower(string(r)),
-			XKBKeysym: sym,
+			Canonical:  strings.ToLower(string(r)),
+			XKBKeysym:  sym,
+			EvdevCode:  evdevCode,
+			NeedsShift: needsShift,
 		}, false, nil
 	}
 	return KeySpec{}, false, &PolicyError{Code: ErrCodeInvalidParams, Message: fmt.Sprintf("unsupported key name %q", raw)}

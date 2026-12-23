@@ -25,6 +25,7 @@ type fakeBackend struct {
 	mu           sync.Mutex
 	bounds       image.Rectangle
 	img          *image.RGBA
+	captureCount int
 	activeWin    WindowInfo
 	activeErr    error
 	winAt        map[image.Point]WindowInfo
@@ -67,9 +68,15 @@ func newFakeBackend(w, h int) *fakeBackend {
 }
 
 func (f *fakeBackend) Name() string { return "fake" }
+func (f *fakeBackend) ScreenBounds(_ context.Context) (image.Rectangle, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.bounds, nil
+}
 func (f *fakeBackend) Capture(_ context.Context) (CaptureData, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.captureCount++
 	return CaptureData{Image: f.img, Bounds: f.bounds, ActiveApp: f.activeWin.AppName, ActiveTitle: f.activeWin.Title}, nil
 }
 func (f *fakeBackend) ActiveWindow(_ context.Context) (WindowInfo, error) {
@@ -282,9 +289,31 @@ func TestAll16ToolsViaDispatcher(t *testing.T) {
 	if rShot["deliverable"] != "true" {
 		t.Fatalf("take_screenshot deliverable mismatch: %#v", rShot)
 	}
-	rApp := checkOK("open_app", map[string]any{"AppName": "firefox"})
-	if rApp["app_name"] != "firefox" {
+	checkOK("open_app", map[string]any{"AppName": "firefox"})
+	if rApp := d.Execute(ctx, "open_app", map[string]any{"AppName": "firefox"}); rApp["app_name"] != "firefox" {
 		t.Fatalf("open_app mismatch: %#v", rApp)
+	}
+
+	// Verify pointer actions only capture once (post-action screenshot), using ScreenBounds for policy checks.
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+	}{
+		{"click", map[string]any{"x": 100.0, "y": 200.0}},
+		{"move", map[string]any{"x": 300.0, "y": 400.0}},
+		{"drag_and_drop", map[string]any{"start_x": 10.0, "start_y": 20.0, "end_x": 500.0, "end_y": 600.0}},
+		{"scroll", map[string]any{"x": 500.0, "y": 500.0, "direction": "down", "magnitude_in_wheel_clicks": 2.0}},
+	} {
+		fb.mu.Lock()
+		before := fb.captureCount
+		fb.mu.Unlock()
+		checkOK(tc.name, tc.args)
+		fb.mu.Lock()
+		delta := fb.captureCount - before
+		fb.mu.Unlock()
+		if delta != 1 {
+			t.Fatalf("%s invoked Capture %d times, want 1", tc.name, delta)
+		}
 	}
 
 	// Reject button/repeats override on specialized click tools.
@@ -414,8 +443,44 @@ func TestSafetyPoliciesAndWaylandUnavailableWindow(t *testing.T) {
 	if err := CheckWindowAllowed(WindowInfo{PID: 504, AppName: "xfce4-panel", Class: "xfce4-panel", Title: "xfce4-panel"}, fb.selfPIDs); err == nil || !strings.Contains(err.Error(), "open_app") {
 		t.Fatalf("expected panel refusal mentioning open_app, got %v", err)
 	}
+	if err := CheckWindowAllowed(WindowInfo{PID: 123, AppName: "custom-bar", IsDock: true, Title: "Bar"}, fb.selfPIDs); err == nil || !strings.Contains(err.Error(), "open_app") {
+		t.Fatalf("expected dock refusal mentioning open_app, got %v", err)
+	}
 	if err := CheckWindowAllowed(WindowInfo{PID: 9999, AppName: "electron", Title: "Gemini"}, fb.selfPIDs); err == nil || !strings.Contains(err.Error(), "Gemini") || !strings.Contains(err.Error(), "electron") {
 		t.Fatalf("expected self-PID refusal with window details, got %v", err)
+	}
+	// wlroots Wayland self-window protection when PID is 0.
+	if err := CheckWindowAllowed(WindowInfo{PID: 0, AppName: "com.google.Gemini", Title: "Gemini"}, fb.selfPIDs); err == nil || !strings.Contains(err.Error(), "own process window") {
+		t.Fatalf("expected wlroots self-window refusal for com.google.Gemini, got %v", err)
+	}
+	// Tightened title markers allow normal docs while still blocking auth/DevTools dialogs.
+	for _, allowed := range []WindowInfo{
+		{PID: 123, AppName: "firefox", Title: "How to authenticate with OAuth - Firefox"},
+		{PID: 123, AppName: "firefox", Title: "Chrome Developer Tools Guide - Firefox"},
+	} {
+		if err := CheckWindowAllowed(allowed, fb.selfPIDs); err != nil {
+			t.Fatalf("expected normal page %q allowed, got %v", allowed.Title, err)
+		}
+	}
+	for _, blocked := range []WindowInfo{
+		{PID: 123, AppName: "polkit", Title: "Authenticate"},
+		{PID: 123, AppName: "chromium", Title: "DevTools - example.com"},
+		{PID: 123, AppName: "chromium", Title: "Developer Tools - example.com"},
+	} {
+		if err := CheckWindowAllowed(blocked, fb.selfPIDs); err == nil {
+			t.Fatalf("expected protected window %q blocked", blocked.Title)
+		}
+	}
+	// CheckWindowQueryAllowed permits title punctuation while still blocking dangerous binaries.
+	for _, qOK := range []string{"What is X? - Chromium", "foo | bar - Firefox"} {
+		if err := CheckWindowQueryAllowed(qOK); err != nil {
+			t.Fatalf("expected query %q allowed, got %v", qOK, err)
+		}
+	}
+	for _, qBad := range []string{"sudo", "keepassxc", "xfce4-terminal"} {
+		if err := CheckWindowQueryAllowed(qBad); err == nil {
+			t.Fatalf("expected query %q blocked", qBad)
+		}
 	}
 }
 
@@ -467,6 +532,25 @@ func TestFindBestMatchingWindowPriority(t *testing.T) {
 	got, ok = findBestMatchingWindow("downloads thunar", nil, wins, selfPIDs)
 	if !ok || got.ID != 3 {
 		t.Fatalf("expected multi-word match ID 3, got ok=%v win=%+v", ok, got)
+	}
+	// Exact app/class match beats browser tab mentioning app name in title.
+	mixedWins := []WindowInfo{
+		{ID: 10, PID: 300, AppName: "chrome", Class: "google-chrome", Title: "Install Thunar on Arch - Google Chrome"},
+		{ID: 11, PID: 300, AppName: "chrome", Class: "google-chrome", Title: "nautilus bug - Chrome"},
+		{ID: 12, PID: 400, AppName: "thunar", Class: "Thunar", Title: "Downloads - Thunar"},
+		{ID: 13, PID: 401, AppName: "nautilus", Class: "org.gnome.Nautilus", Title: "Home"},
+	}
+	got, ok = findBestMatchingWindow("Thunar", nil, mixedWins, selfPIDs)
+	if !ok || got.ID != 12 {
+		t.Fatalf("expected Thunar app window ID 12 over browser tab, got ok=%v win=%+v", ok, got)
+	}
+	got, ok = findBestMatchingWindow("nautilus", nil, mixedWins, selfPIDs)
+	if !ok || got.ID != 13 {
+		t.Fatalf("expected nautilus app window ID 13 over browser tab, got ok=%v win=%+v", ok, got)
+	}
+	// windowKey handles both numeric ID and Hyprland NativeRef.
+	if windowKey(WindowInfo{ID: 42}) != "id:42" || windowKey(WindowInfo{NativeRef: "0xdeadbeef"}) != "ref:0xdeadbeef" {
+		t.Fatalf("unexpected windowKey output")
 	}
 }
 
@@ -549,6 +633,19 @@ func TestLaunchLinuxAppFocusesExistingAndUsesHomeDir(t *testing.T) {
 		t.Fatal("must not spawn duplicate process when activation fails")
 	}
 
+	// 2b. Existing window with title punctuation (?, |) activates cleanly; flag launch still rejected when unmatched.
+	swPunct := &mockSwitcher{
+		selfPIDs: map[int]bool{9999: true},
+		wins:     []WindowInfo{{ID: 55, PID: 300, AppName: "chromium", Title: "What is X? - Chromium"}},
+	}
+	gotPunct, err := launchLinuxApp(ctx, "What is X? - Chromium", nil, swPunct)
+	if err != nil || gotPunct.ID != 55 {
+		t.Fatalf("expected punctuated window title activation ID 55, got %+v err=%v", gotPunct, err)
+	}
+	if _, err := launchLinuxApp(ctx, "firefox --incognito", nil, &mockSwitcher{selfPIDs: map[int]bool{9999: true}}); err == nil || !strings.Contains(err.Error(), "flags") {
+		t.Fatalf("expected strict flag rejection when unmatched, got %v", err)
+	}
+
 	// 3. Spawning uses user home dir as cmd.Dir and errors if focus stays stuck on selfPIDs.
 	stuckSelf := WindowInfo{ID: 1, PID: 9999, AppName: "electron", Title: "Gemini"}
 	swEmpty := &mockSwitcher{selfPIDs: map[int]bool{9999: true}, wins: []WindowInfo{stuckSelf}}
@@ -615,10 +712,14 @@ func TestReadNextJPEGFrameAndPortalResponse(t *testing.T) {
 }
 
 func TestDesktopFileParsingAndLookup(t *testing.T) {
+	t.Setenv("LC_ALL", "zh_CN.UTF-8")
 	dir := t.TempDir()
 	desk := `[Desktop Entry]
 Type=Application
 Name=My Editor
+Name[zh_CN]=我的编辑器
+GenericName=Code Editor
+StartupWMClass=my-editor-wm
 Exec=/usr/bin/myeditor --new-window %U
 Terminal=false
 `
@@ -634,12 +735,14 @@ Terminal=true
 	if err := os.WriteFile(filepath.Join(dir, "myterm.desktop"), []byte(termDesk), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	argv, ent, err := findDesktopApp("my editor", []string{dir})
-	if err != nil {
-		t.Fatalf("findDesktopApp: %v", err)
-	}
-	if ent.Name != "My Editor" || len(argv) != 2 || argv[0] != "/usr/bin/myeditor" || argv[1] != "--new-window" {
-		t.Fatalf("unexpected desktop lookup: argv=%v ent=%+v", argv, ent)
+	for _, q := range []string{"my editor", "我的编辑器", "Code Editor", "my-editor-wm"} {
+		argv, ent, err := findDesktopApp(q, []string{dir})
+		if err != nil {
+			t.Fatalf("findDesktopApp(%q): %v", q, err)
+		}
+		if ent.Name != "My Editor" || len(argv) != 2 || argv[0] != "/usr/bin/myeditor" || argv[1] != "--new-window" {
+			t.Fatalf("unexpected desktop lookup for %q: argv=%v ent=%+v", q, argv, ent)
+		}
 	}
 	if _, _, err := findDesktopApp("my term", []string{dir}); err == nil {
 		t.Fatal("expected Terminal=true desktop entry to be refused")
@@ -662,5 +765,20 @@ func TestKeyLookupAndUnicodeKeysym(t *testing.T) {
 	spec, mc, err = LookupKey("Enter")
 	if err != nil || mc || spec.XKBKeysym != 0xff0d || spec.EvdevCode != evdevKeyEnter {
 		t.Fatalf("Enter lookup mismatch: spec=%+v err=%v", spec, err)
+	}
+	for _, name := range []string{"plus", "+"} {
+		sp, _, err := LookupKey(name)
+		if err != nil || sp.Canonical != "plus" || sp.EvdevCode != evdevKeyEqual || !sp.NeedsShift {
+			t.Fatalf("LookupKey(%q) mismatch: spec=%+v err=%v", name, sp, err)
+		}
+	}
+	gotChord := stringListArg(map[string]any{"keys": "ctrl++"}, "keys")
+	if len(gotChord) != 2 || gotChord[0] != "ctrl" || gotChord[1] != "+" {
+		t.Fatalf("stringListArg(ctrl++) = %#v, want [ctrl +]", gotChord)
+	}
+	gotScript := formatDotoolTypeScript("hello\nclick left\r\nworld")
+	wantScript := "type hello\nkey enter\ntype click left\nkey enter\ntype world"
+	if gotScript != wantScript {
+		t.Fatalf("formatDotoolTypeScript = %q, want %q", gotScript, wantScript)
 	}
 }

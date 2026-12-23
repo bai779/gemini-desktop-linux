@@ -6,12 +6,15 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"io"
 	"math/bits"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/jezek/xgb"
@@ -43,6 +46,7 @@ const (
 // X11Backend implements Backend using pure-Go X11/XTEST via github.com/jezek/xgb.
 type X11Backend struct {
 	mu      sync.Mutex
+	cfg     BackendConfig
 	conn    *xgb.Conn
 	screen  *xproto.ScreenInfo
 	root    xproto.Window
@@ -53,8 +57,7 @@ type X11Backend struct {
 	hasSS   bool
 }
 
-// NewX11Backend connects to the X11 display (defaults to $DISPLAY) and verifies XTEST.
-func NewX11Backend(cfg BackendConfig) (*X11Backend, error) {
+func dialX11(cfg BackendConfig) (*xgb.Conn, *xproto.ScreenInfo, xproto.VisualInfo, bool, error) {
 	var (
 		conn *xgb.Conn
 		err  error
@@ -65,15 +68,15 @@ func NewX11Backend(cfg BackendConfig) (*X11Backend, error) {
 		conn, err = xgb.NewConn()
 	}
 	if err != nil {
-		return nil, fmt.Errorf("x11 connect: %w", err)
+		return nil, nil, xproto.VisualInfo{}, false, fmt.Errorf("x11 connect: %w", err)
 	}
 	if err := xtest.Init(conn); err != nil {
 		conn.Close()
-		return nil, fmt.Errorf("x11 xtest init: %w", err)
+		return nil, nil, xproto.VisualInfo{}, false, fmt.Errorf("x11 xtest init: %w", err)
 	}
 	if _, err := xtest.GetVersion(conn, 2, 2).Reply(); err != nil {
 		conn.Close()
-		return nil, fmt.Errorf("x11 xtest unavailable: %w", err)
+		return nil, nil, xproto.VisualInfo{}, false, fmt.Errorf("x11 xtest unavailable: %w", err)
 	}
 	hasSS := false
 	if err := screensaver.Init(conn); err == nil {
@@ -81,17 +84,25 @@ func NewX11Backend(cfg BackendConfig) (*X11Backend, error) {
 			hasSS = true
 		}
 	}
-
 	setup := xproto.Setup(conn)
 	screen := setup.DefaultScreen(conn)
 	if screen == nil {
 		conn.Close()
-		return nil, errors.New("x11: no default screen")
+		return nil, nil, xproto.VisualInfo{}, false, errors.New("x11: no default screen")
 	}
 	vis := findVisualInfo(screen, screen.RootVisual)
+	return conn, screen, vis, hasSS, nil
+}
 
+// NewX11Backend connects to the X11 display (defaults to $DISPLAY) and verifies XTEST.
+func NewX11Backend(cfg BackendConfig) (*X11Backend, error) {
+	conn, screen, vis, hasSS, err := dialX11(cfg)
+	if err != nil {
+		return nil, err
+	}
 	self := collectSelfPIDs(cfg.ParentPID)
 	return &X11Backend{
+		cfg:     cfg,
 		conn:    conn,
 		screen:  screen,
 		root:    screen.Root,
@@ -100,6 +111,34 @@ func NewX11Backend(cfg BackendConfig) (*X11Backend, error) {
 		selfPID: self,
 		hasSS:   hasSS,
 	}, nil
+}
+
+func isBrokenX11Conn(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, net.ErrClosed) || errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNRESET) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "connection is closed") || strings.Contains(msg, "broken pipe") || strings.Contains(msg, "eof")
+}
+
+func (b *X11Backend) reconnectLocked() error {
+	if b.conn != nil {
+		b.conn.Close()
+	}
+	conn, screen, vis, hasSS, err := dialX11(b.cfg)
+	if err != nil {
+		return err
+	}
+	b.conn = conn
+	b.screen = screen
+	b.root = screen.Root
+	b.visual = vis
+	b.hasSS = hasSS
+	b.atoms = make(map[string]xproto.Atom)
+	return nil
 }
 
 func findVisualInfo(screen *xproto.ScreenInfo, vid xproto.Visualid) xproto.VisualInfo {
@@ -227,21 +266,49 @@ func (b *X11Backend) rootBoundsLocked() (image.Rectangle, error) {
 	return image.Rectangle{}, errors.New("x11: cannot determine root geometry")
 }
 
+func (b *X11Backend) ScreenBounds(_ context.Context) (image.Rectangle, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return image.Rectangle{}, errors.New("x11 backend closed")
+	}
+	bounds, err := b.rootBoundsLocked()
+	if err != nil && isBrokenX11Conn(err) {
+		if rerr := b.reconnectLocked(); rerr == nil {
+			bounds, err = b.rootBoundsLocked()
+		}
+	}
+	return bounds, err
+}
+
 func (b *X11Backend) Capture(_ context.Context) (CaptureData, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.closed {
 		return CaptureData{}, errors.New("x11 backend closed")
 	}
-	bounds, err := b.rootBoundsLocked()
-	if err != nil {
-		return CaptureData{}, err
+	captureOnce := func() (image.Rectangle, *xproto.GetImageReply, error) {
+		bounds, err := b.rootBoundsLocked()
+		if err != nil {
+			return image.Rectangle{}, nil, err
+		}
+		w, h := uint16(bounds.Dx()), uint16(bounds.Dy())
+		rep, err := xproto.GetImage(b.conn, xproto.ImageFormatZPixmap, xproto.Drawable(b.root), 0, 0, w, h, 0xffffffff).Reply()
+		if err != nil {
+			return image.Rectangle{}, nil, err
+		}
+		return bounds, rep, nil
 	}
-	w, h := uint16(bounds.Dx()), uint16(bounds.Dy())
-	rep, err := xproto.GetImage(b.conn, xproto.ImageFormatZPixmap, xproto.Drawable(b.root), 0, 0, w, h, 0xffffffff).Reply()
+	bounds, rep, err := captureOnce()
+	if err != nil && isBrokenX11Conn(err) {
+		if rerr := b.reconnectLocked(); rerr == nil {
+			bounds, rep, err = captureOnce()
+		}
+	}
 	if err != nil {
 		return CaptureData{}, fmt.Errorf("x11 GetImage: %w", err)
 	}
+	w, h := uint16(bounds.Dx()), uint16(bounds.Dy())
 	img := x11ZPixmapToRGBA(rep.Data, int(w), int(h), int(rep.Depth), b.visual.RedMask, b.visual.GreenMask, b.visual.BlueMask, xproto.Setup(b.conn).ImageByteOrder)
 	var activeTitle, activeApp string
 	if win, werr := b.activeWindowLocked(); werr == nil {
@@ -342,6 +409,59 @@ func (b *X11Backend) ActiveWindow(_ context.Context) (WindowInfo, error) {
 	return b.activeWindowLocked()
 }
 
+func (b *X11Backend) hasIdentityPropsLocked(w xproto.Window) bool {
+	for _, name := range []string{"WM_CLASS", "_NET_WM_PID", "_NET_WM_NAME", "WM_NAME"} {
+		if prop, err := b.propLocked(w, name); err == nil && len(prop.Value) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func (b *X11Backend) resolveClientWindowLocked(w xproto.Window) xproto.Window {
+	cur := w
+	lastValid := w
+	for range 16 {
+		if cur <= 1 || cur == b.root {
+			break
+		}
+		if b.hasIdentityPropsLocked(cur) {
+			return cur
+		}
+		lastValid = cur
+		tree, err := xproto.QueryTree(b.conn, cur).Reply()
+		if err != nil || tree.Parent <= 1 || tree.Parent == b.root {
+			break
+		}
+		cur = tree.Parent
+	}
+	return lastValid
+}
+
+func (b *X11Backend) findChildClientWindowLocked(w xproto.Window, depth int) xproto.Window {
+	if depth <= 0 {
+		return w
+	}
+	tree, err := xproto.QueryTree(b.conn, w).Reply()
+	if err != nil {
+		return w
+	}
+	for _, ch := range tree.Children {
+		if b.hasIdentityPropsLocked(ch) {
+			return ch
+		}
+	}
+	if depth > 1 {
+		for _, ch := range tree.Children {
+			found := b.findChildClientWindowLocked(ch, depth-1)
+			if found != ch && b.hasIdentityPropsLocked(found) {
+				return found
+			}
+		}
+	}
+	return w
+}
+
 func (b *X11Backend) activeWindowLocked() (WindowInfo, error) {
 	var win xproto.Window
 	if prop, err := b.propLocked(b.root, "_NET_ACTIVE_WINDOW"); err == nil && len(prop.Value) >= 4 {
@@ -353,7 +473,7 @@ func (b *X11Backend) activeWindowLocked() (WindowInfo, error) {
 	if win == 0 {
 		if rep, err := xproto.GetInputFocus(b.conn).Reply(); err == nil {
 			if rep.Focus > 1 && rep.Focus != b.root {
-				win = rep.Focus
+				win = b.resolveClientWindowLocked(rep.Focus)
 			}
 		}
 	}
@@ -373,6 +493,13 @@ func (b *X11Backend) WindowAt(_ context.Context, px, py int) (WindowInfo, error)
 	// Prefer EWMH stacking order (reverse = top-most first).
 	if prop, err := b.propLocked(b.root, "_NET_CLIENT_LIST_STACKING"); err == nil && len(prop.Value) >= 4 {
 		hiddenAtom, _ := b.atomLocked("_NET_WM_STATE_HIDDEN")
+		shadedAtom, _ := b.atomLocked("_NET_WM_STATE_SHADED")
+		hasCurDesk := false
+		var curDesk uint32
+		if dprop, derr := b.propLocked(b.root, "_NET_CURRENT_DESKTOP"); derr == nil && len(dprop.Value) >= 4 {
+			curDesk = xgb.Get32(dprop.Value[0:4])
+			hasCurDesk = true
+		}
 		for i := len(prop.Value) - 4; i >= 0; i -= 4 {
 			w := xproto.Window(xgb.Get32(prop.Value[i : i+4]))
 			if w <= 1 || w == b.root {
@@ -384,9 +511,24 @@ func (b *X11Backend) WindowAt(_ context.Context, px, py int) (WindowInfo, error)
 			if hiddenAtom != 0 && b.hasWMStateLocked(w, hiddenAtom) {
 				continue
 			}
+			if hasCurDesk {
+				if wdeskProp, werr := b.propLocked(w, "_NET_WM_DESKTOP"); werr == nil && len(wdeskProp.Value) >= 4 {
+					winDesk := xgb.Get32(wdeskProp.Value[0:4])
+					if winDesk != 0xffffffff && winDesk != curDesk {
+						continue
+					}
+				}
+			}
 			rect, rerr := b.windowRectLocked(w)
 			if rerr != nil {
 				continue
+			}
+			if shadedAtom != 0 && b.hasWMStateLocked(w, shadedAtom) {
+				_, _, top, _ := b.frameExtentsLocked(w)
+				if top <= 0 {
+					continue
+				}
+				rect.Max.Y = rect.Min.Y + top
 			}
 			if image.Pt(px, py).In(rect) {
 				return b.windowInfoLocked(w)
@@ -409,7 +551,11 @@ func (b *X11Backend) WindowAt(_ context.Context, px, py int) (WindowInfo, error)
 			continue
 		}
 		if image.Pt(px, py).In(rect) {
-			return b.windowInfoLocked(w)
+			target := w
+			if !b.hasIdentityPropsLocked(target) {
+				target = b.findChildClientWindowLocked(target, 2)
+			}
+			return b.windowInfoLocked(target)
 		}
 	}
 	return WindowInfo{}, ErrWindowInfoUnavailable
@@ -436,6 +582,38 @@ func (b *X11Backend) hasWMStateLocked(w xproto.Window, target xproto.Atom) bool 
 	return false
 }
 
+func (b *X11Backend) hasWindowTypeLocked(w xproto.Window, typeName string) bool {
+	target, err := b.atomLocked(typeName)
+	if err != nil || target == 0 {
+		return false
+	}
+	prop, err := b.propLocked(w, "_NET_WM_WINDOW_TYPE")
+	if err != nil || len(prop.Value) < 4 {
+		return false
+	}
+	for i := 0; i+4 <= len(prop.Value); i += 4 {
+		if xproto.Atom(xgb.Get32(prop.Value[i:i+4])) == target {
+			return true
+		}
+	}
+	return false
+}
+
+func (b *X11Backend) frameExtentsLocked(w xproto.Window) (left, right, top, bottom int) {
+	prop, err := b.propLocked(w, "_NET_FRAME_EXTENTS")
+	if err != nil || len(prop.Value) < 16 {
+		return 0, 0, 0, 0
+	}
+	l := xgb.Get32(prop.Value[0:4])
+	r := xgb.Get32(prop.Value[4:8])
+	t := xgb.Get32(prop.Value[8:12])
+	bt := xgb.Get32(prop.Value[12:16])
+	if l <= 256 && r <= 256 && t <= 256 && bt <= 256 {
+		return int(l), int(r), int(t), int(bt)
+	}
+	return 0, 0, 0, 0
+}
+
 func (b *X11Backend) windowRectLocked(w xproto.Window) (image.Rectangle, error) {
 	geom, err := xproto.GetGeometry(b.conn, xproto.Drawable(w)).Reply()
 	if err != nil {
@@ -447,11 +625,17 @@ func (b *X11Backend) windowRectLocked(w xproto.Window) (image.Rectangle, error) 
 	}
 	x0 := int(trans.DstX)
 	y0 := int(trans.DstY)
-	return image.Rect(x0, y0, x0+int(geom.Width), y0+int(geom.Height)), nil
+	x1 := x0 + int(geom.Width)
+	y1 := y0 + int(geom.Height)
+	l, r, t, bt := b.frameExtentsLocked(w)
+	return image.Rect(x0-l, y0-t, x1+r, y1+bt), nil
 }
 
 func (b *X11Backend) windowInfoLocked(w xproto.Window) (WindowInfo, error) {
-	info := WindowInfo{ID: uint64(w)}
+	info := WindowInfo{
+		ID:     uint64(w),
+		IsDock: b.hasWindowTypeLocked(w, "_NET_WM_WINDOW_TYPE_DOCK"),
+	}
 	if prop, err := b.propLocked(w, "_NET_WM_NAME"); err == nil && len(prop.Value) > 0 {
 		info.Title = string(prop.Value)
 	} else if prop, err := b.propLocked(w, "WM_NAME"); err == nil && len(prop.Value) > 0 {
@@ -727,11 +911,13 @@ func (b *X11Backend) typeRuneWithTempKeymapLocked(kc xproto.Keycode, perCode int
 	if err := xproto.ChangeKeyboardMappingChecked(b.conn, 1, kc, byte(perCode), row).Check(); err != nil {
 		return fmt.Errorf("x11 ChangeKeyboardMapping: %w", err)
 	}
-	// Round-trip sync so Xorg finishes applying the mapping before FakeInput runs.
+	// Round-trip sync + short delay so clients process MappingNotify before FakeInput.
 	_, _ = xproto.GetInputFocus(b.conn).Reply()
+	time.Sleep(15 * time.Millisecond)
 	errPress := b.fakeKeyLocked(kc, true)
 	errRel := b.fakeKeyLocked(kc, false)
 	_, _ = xproto.GetInputFocus(b.conn).Reply()
+	time.Sleep(20 * time.Millisecond)
 	_ = xproto.ChangeKeyboardMappingChecked(b.conn, 1, kc, byte(perCode), origRow).Check()
 	_, _ = xproto.GetInputFocus(b.conn).Reply()
 	if errPress != nil {
@@ -749,6 +935,16 @@ func (b *X11Backend) TypeText(ctx context.Context, text string) error {
 	}
 	shiftKC, _, hasShift := lookupKeycodeInMap(first, perCode, syms, 0xffe1)
 	tempKC, origTempRow, hasTemp := findFreeKeycode(first, perCode, syms)
+	usedTemp := false
+	var lastTempSym xproto.Keysym
+	defer func() {
+		if usedTemp {
+			_, _ = xproto.GetInputFocus(b.conn).Reply()
+			time.Sleep(25 * time.Millisecond)
+			_ = xproto.ChangeKeyboardMappingChecked(b.conn, 1, tempKC, byte(perCode), origTempRow).Check()
+			_, _ = xproto.GetInputFocus(b.conn).Reply()
+		}
+	}()
 
 	for _, r := range text {
 		if err := ctxError(ctx); err != nil {
@@ -781,7 +977,26 @@ func (b *X11Backend) TypeText(ctx context.Context, text string) error {
 		if !hasTemp {
 			return fmt.Errorf("x11: no free keycode to type rune %q", r)
 		}
-		if err := b.typeRuneWithTempKeymapLocked(tempKC, perCode, origTempRow, sym); err != nil {
+		if !usedTemp || lastTempSym != sym {
+			row := make([]xproto.Keysym, perCode)
+			row[0] = sym
+			if perCode > 1 {
+				row[1] = sym
+			}
+			if err := xproto.ChangeKeyboardMappingChecked(b.conn, 1, tempKC, byte(perCode), row).Check(); err != nil {
+				return fmt.Errorf("x11 ChangeKeyboardMapping: %w", err)
+			}
+			usedTemp = true
+			lastTempSym = sym
+			_, _ = xproto.GetInputFocus(b.conn).Reply()
+			if err := sleepContext(ctx, 15*time.Millisecond); err != nil {
+				return err
+			}
+		}
+		if err := b.fakeKeyLocked(tempKC, true); err != nil {
+			return err
+		}
+		if err := b.fakeKeyLocked(tempKC, false); err != nil {
 			return err
 		}
 		if err := sleepContext(ctx, 5*time.Millisecond); err != nil {
@@ -798,7 +1013,8 @@ func (b *X11Backend) KeyEvent(_ context.Context, key KeySpec, down bool, up bool
 	if err != nil {
 		return err
 	}
-	kc, _, found := lookupKeycodeInMap(first, perCode, syms, xproto.Keysym(key.XKBKeysym))
+	shiftKC, _, hasShift := lookupKeycodeInMap(first, perCode, syms, 0xffe1)
+	kc, needShift, found := lookupKeycodeInMap(first, perCode, syms, xproto.Keysym(key.XKBKeysym))
 	if !found {
 		tempKC, origRow, hasTemp := findFreeKeycode(first, perCode, syms)
 		if !hasTemp || key.XKBKeysym == 0 {
@@ -808,6 +1024,13 @@ func (b *X11Backend) KeyEvent(_ context.Context, key KeySpec, down bool, up bool
 			return b.typeRuneWithTempKeymapLocked(tempKC, perCode, origRow, xproto.Keysym(key.XKBKeysym))
 		}
 		return fmt.Errorf("x11: unmapped key %q cannot be held separately", key.Canonical)
+	}
+	wrapShift := (needShift || key.NeedsShift) && !key.IsModifier && down && up && hasShift
+	if wrapShift {
+		if err := b.fakeKeyLocked(shiftKC, true); err != nil {
+			return err
+		}
+		defer func() { _ = b.fakeKeyLocked(shiftKC, false) }()
 	}
 	if down {
 		if err := b.fakeKeyLocked(kc, true); err != nil {
@@ -829,13 +1052,25 @@ func (b *X11Backend) Hotkey(ctx context.Context, keys []KeySpec) error {
 	if err != nil {
 		return err
 	}
-	codes := make([]xproto.Keycode, 0, len(keys))
+	shiftKC, _, hasShift := lookupKeycodeInMap(first, perCode, syms, 0xffe1)
+	hasShiftKey := false
+	needAutoShift := false
+	codes := make([]xproto.Keycode, 0, len(keys)+1)
 	for _, k := range keys {
-		kc, _, found := lookupKeycodeInMap(first, perCode, syms, xproto.Keysym(k.XKBKeysym))
+		if k.Canonical == "shift" || k.Canonical == "shift_r" {
+			hasShiftKey = true
+		}
+		kc, needShift, found := lookupKeycodeInMap(first, perCode, syms, xproto.Keysym(k.XKBKeysym))
 		if !found {
 			return fmt.Errorf("x11: key %q not present in keymap", k.Canonical)
 		}
+		if !k.IsModifier && (needShift || k.NeedsShift) {
+			needAutoShift = true
+		}
 		codes = append(codes, kc)
+	}
+	if needAutoShift && !hasShiftKey && hasShift {
+		codes = append([]xproto.Keycode{shiftKC}, codes...)
 	}
 	pressed := make([]xproto.Keycode, 0, len(codes))
 	defer func() {

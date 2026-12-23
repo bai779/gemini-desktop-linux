@@ -20,12 +20,15 @@ type windowSwitcher interface {
 }
 
 type desktopEntry struct {
-	ID       string
-	Name     string
-	Exec     string
-	Hidden   bool
-	Terminal bool
-	Path     string
+	ID             string
+	Name           string
+	GenericName    string
+	StartupWMClass string
+	LocalizedNames []string
+	Exec           string
+	Hidden         bool
+	Terminal       bool
+	Path           string
 }
 
 var friendlyAppAliases = map[string][]string{
@@ -72,6 +75,37 @@ func desktopSearchDirs() []string {
 	return dirs
 }
 
+func localePrefixes() []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(s string) {
+		s = strings.TrimSpace(s)
+		if s == "" || seen[s] {
+			return
+		}
+		seen[s] = true
+		out = append(out, s)
+	}
+	for _, env := range []string{"LC_ALL", "LC_MESSAGES", "LANG"} {
+		val := strings.TrimSpace(os.Getenv(env))
+		if val == "" || strings.EqualFold(val, "C") || strings.EqualFold(val, "POSIX") {
+			continue
+		}
+		if base, _, ok := strings.Cut(val, "."); ok {
+			val = base
+		}
+		if base, _, ok := strings.Cut(val, "@"); ok {
+			val = base
+		}
+		add(val)
+		if lang, _, ok := strings.Cut(val, "_"); ok {
+			add(lang)
+		}
+		break
+	}
+	return out
+}
+
 func parseDesktopFile(path string) (desktopEntry, bool) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -84,6 +118,7 @@ func parseDesktopFile(path string) (desktopEntry, bool) {
 		ID:   strings.ToLower(base),
 		Path: path,
 	}
+	locs := localePrefixes()
 	inMain := false
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
@@ -113,6 +148,14 @@ func parseDesktopFile(path string) (desktopEntry, bool) {
 			if entry.Name == "" {
 				entry.Name = v
 			}
+		case "GenericName":
+			if entry.GenericName == "" {
+				entry.GenericName = v
+			}
+		case "StartupWMClass":
+			if entry.StartupWMClass == "" {
+				entry.StartupWMClass = v
+			}
 		case "Exec":
 			entry.Exec = v
 		case "Hidden", "NoDisplay":
@@ -122,6 +165,16 @@ func parseDesktopFile(path string) (desktopEntry, bool) {
 		case "Terminal":
 			if strings.EqualFold(v, "true") {
 				entry.Terminal = true
+			}
+		default:
+			if strings.HasPrefix(k, "Name[") && strings.HasSuffix(k, "]") && v != "" {
+				tag := k[len("Name[") : len(k)-1]
+				for _, lp := range locs {
+					if strings.EqualFold(tag, lp) {
+						entry.LocalizedNames = append(entry.LocalizedNames, v)
+						break
+					}
+				}
 			}
 		}
 	}
@@ -223,10 +276,45 @@ func findDesktopApp(query string, dirs []string) ([]string, desktopEntry, error)
 		}
 	}
 
-	// Exact ID / Name match first, then substring match.
+	desktopMatchesExact := func(ent desktopEntry, cand string) bool {
+		if ent.ID == cand || strings.EqualFold(ent.Name, cand) || strings.HasSuffix(ent.ID, "."+cand) {
+			return true
+		}
+		if ent.StartupWMClass != "" && strings.EqualFold(ent.StartupWMClass, cand) {
+			return true
+		}
+		if ent.GenericName != "" && strings.EqualFold(ent.GenericName, cand) {
+			return true
+		}
+		for _, ln := range ent.LocalizedNames {
+			if strings.EqualFold(ln, cand) {
+				return true
+			}
+		}
+		return false
+	}
+	desktopMatchesSub := func(ent desktopEntry, cand string) bool {
+		if strings.Contains(ent.ID, cand) || strings.Contains(strings.ToLower(ent.Name), cand) {
+			return true
+		}
+		if ent.StartupWMClass != "" && strings.Contains(strings.ToLower(ent.StartupWMClass), cand) {
+			return true
+		}
+		if ent.GenericName != "" && strings.Contains(strings.ToLower(ent.GenericName), cand) {
+			return true
+		}
+		for _, ln := range ent.LocalizedNames {
+			if strings.Contains(strings.ToLower(ln), cand) {
+				return true
+			}
+		}
+		return false
+	}
+
+	// Exact ID / Name / StartupWMClass / localized Name / GenericName match first, then substring match.
 	for _, cand := range candidates {
 		for _, ent := range entries {
-			if ent.ID == cand || strings.EqualFold(ent.Name, cand) || strings.HasSuffix(ent.ID, "."+cand) {
+			if desktopMatchesExact(ent, cand) {
 				if ent.Terminal && !allowTerminals() {
 					return nil, ent, &PolicyError{Code: ErrCodeSecurityBlocked, Message: fmt.Sprintf("refusing to launch terminal application %q", ent.Name)}
 				}
@@ -239,7 +327,7 @@ func findDesktopApp(query string, dirs []string) ([]string, desktopEntry, error)
 	}
 	for _, cand := range candidates {
 		for _, ent := range entries {
-			if strings.Contains(ent.ID, cand) || strings.Contains(strings.ToLower(ent.Name), cand) {
+			if desktopMatchesSub(ent, cand) {
 				if ent.Terminal && !allowTerminals() {
 					return nil, ent, &PolicyError{Code: ErrCodeSecurityBlocked, Message: fmt.Sprintf("refusing to launch terminal application %q", ent.Name)}
 				}
@@ -307,6 +395,16 @@ func splitQueryWords(q string) []string {
 	return words
 }
 
+func windowKey(w WindowInfo) string {
+	if w.ID != 0 {
+		return fmt.Sprintf("id:%d", w.ID)
+	}
+	if w.NativeRef != "" {
+		return "ref:" + w.NativeRef
+	}
+	return ""
+}
+
 func matchWindowScore(query string, extraCandidates []string, win WindowInfo) int {
 	q := strings.ToLower(strings.TrimSpace(query))
 	if q == "" {
@@ -324,17 +422,26 @@ func matchWindowScore(query string, extraCandidates []string, win WindowInfo) in
 	if titleTrim != "" && strings.EqualFold(titleTrim, strings.TrimSpace(query)) {
 		return 1000
 	}
-	if len(q) >= 2 && titleLower != "" && strings.Contains(titleLower, q) {
-		return 800
-	}
 
 	cands := expandAppCandidates(query, extraCandidates)
+	exactApp := false
 	for _, cand := range cands {
 		if (appLower != "" && appLower == cand) ||
 			(classLower != "" && classLower == cand) ||
 			(exeBase != "" && exeBase == cand) {
-			return 700
+			exactApp = true
+			break
 		}
+	}
+	titleContains := len(q) >= 2 && titleLower != "" && strings.Contains(titleLower, q)
+	if exactApp && titleContains {
+		return 900
+	}
+	if exactApp {
+		return 850
+	}
+	if titleContains {
+		return 800
 	}
 
 	words := splitQueryWords(q)
@@ -348,7 +455,7 @@ func matchWindowScore(query string, extraCandidates []string, win WindowInfo) in
 			}
 		}
 		if allMatch {
-			return 600
+			return 750
 		}
 	}
 
@@ -382,7 +489,7 @@ func findBestMatchingWindow(query string, extraCandidates []string, wins []Windo
 }
 
 func launchLinuxApp(ctx context.Context, appName string, activeWinFn func(context.Context) (WindowInfo, error), switcher windowSwitcher) (WindowInfo, error) {
-	if err := CheckAppNameAllowed(appName); err != nil {
+	if err := CheckWindowQueryAllowed(appName); err != nil {
 		return WindowInfo{}, err
 	}
 	argv, ent, lookupErr := findDesktopApp(appName, desktopSearchDirs())
@@ -400,6 +507,13 @@ func launchLinuxApp(ctx context.Context, appName string, activeWinFn func(contex
 		if ent.Name != "" {
 			extraCandidates = append(extraCandidates, ent.Name)
 		}
+		if ent.StartupWMClass != "" {
+			extraCandidates = append(extraCandidates, ent.StartupWMClass)
+		}
+		if ent.GenericName != "" {
+			extraCandidates = append(extraCandidates, ent.GenericName)
+		}
+		extraCandidates = append(extraCandidates, ent.LocalizedNames...)
 		if len(argv) > 0 && argv[0] != "" {
 			extraCandidates = append(extraCandidates, filepath.Base(argv[0]))
 		}
@@ -414,18 +528,37 @@ func launchLinuxApp(ctx context.Context, appName string, activeWinFn func(contex
 		if listErr == nil {
 			if best, found := findBestMatchingWindow(appName, extraCandidates, initialWins, selfPIDs); found {
 				if err := switcher.ActivateWindow(ctx, best); err != nil {
-					return WindowInfo{}, err
-				}
-				if activeWinFn != nil {
-					if cur, werr := activeWinFn(ctx); werr == nil && CheckWindowAllowed(cur, selfPIDs) == nil {
-						return cur, nil
+					// If the window closed concurrently, fall through to launching a new instance.
+					stillPresent := true
+					if bkey := windowKey(best); bkey != "" {
+						if curWins, rerr := switcher.ListWindows(ctx); rerr == nil {
+							stillPresent = false
+							for _, w := range curWins {
+								if windowKey(w) == bkey {
+									stillPresent = true
+									break
+								}
+							}
+						}
 					}
+					if stillPresent {
+						return WindowInfo{}, err
+					}
+				} else {
+					if activeWinFn != nil {
+						if cur, werr := activeWinFn(ctx); werr == nil && CheckWindowAllowed(cur, selfPIDs) == nil {
+							return cur, nil
+						}
+					}
+					return best, nil
 				}
-				return best, nil
 			}
 		}
 	}
 
+	if err := CheckAppNameAllowed(appName); err != nil {
+		return WindowInfo{}, err
+	}
 	if lookupErr != nil {
 		return WindowInfo{}, lookupErr
 	}
@@ -436,11 +569,11 @@ func launchLinuxApp(ctx context.Context, appName string, activeWinFn func(contex
 		return WindowInfo{}, err
 	}
 
-	beforeIDs := make(map[uint64]bool, len(initialWins))
+	beforeKeys := make(map[string]bool, len(initialWins))
 	if listErr == nil {
 		for _, w := range initialWins {
-			if w.ID != 0 {
-				beforeIDs[w.ID] = true
+			if k := windowKey(w); k != "" {
+				beforeKeys[k] = true
 			}
 		}
 	}
@@ -483,7 +616,7 @@ func launchLinuxApp(ctx context.Context, appName string, activeWinFn func(contex
 				var cand WindowInfo
 				found := false
 				for _, w := range curWins {
-					if w.ID != 0 && !beforeIDs[w.ID] && CheckWindowAllowed(w, selfPIDs) == nil {
+					if k := windowKey(w); k != "" && !beforeKeys[k] && CheckWindowAllowed(w, selfPIDs) == nil {
 						cand = w
 						found = true
 						break

@@ -344,6 +344,15 @@ func (d *Dispatcher) checkKeyboardTarget(ctx context.Context) error {
 }
 
 func (d *Dispatcher) desktopBounds(ctx context.Context) (image.Rectangle, error) {
+	if bp, ok := d.backend.(boundsProvider); ok {
+		bounds, err := bp.ScreenBounds(ctx)
+		if err == nil && bounds.Dx() > 0 && bounds.Dy() > 0 {
+			return bounds, nil
+		}
+		if err != nil {
+			return image.Rectangle{}, err
+		}
+	}
 	capData, err := d.backend.Capture(ctx)
 	if err != nil {
 		return image.Rectangle{}, err
@@ -595,7 +604,7 @@ func (d *Dispatcher) runOpLocked(ctx context.Context, action string, args map[st
 		if !ok || strings.TrimSpace(appName) == "" {
 			return false, &PolicyError{Code: ErrCodeInvalidParams, Message: "missing required argument AppName"}
 		}
-		if err := CheckAppNameAllowed(appName); err != nil {
+		if err := CheckWindowQueryAllowed(appName); err != nil {
 			return false, err
 		}
 		win, err := d.backend.LaunchApp(ctx, strings.TrimSpace(appName))
@@ -799,11 +808,25 @@ func stringListArg(args map[string]any, key string) []string {
 		}
 		return out
 	case string:
-		parts := strings.Split(x, "+")
+		s := strings.TrimSpace(x)
+		if s == "" {
+			return nil
+		}
+		if s == "+" {
+			return []string{"+"}
+		}
+		parts := strings.Split(s, "+")
 		out := make([]string, 0, len(parts))
-		for _, p := range parts {
-			if t := strings.TrimSpace(p); t != "" {
+		for i := 0; i < len(parts); i++ {
+			t := strings.TrimSpace(parts[i])
+			if t != "" {
 				out = append(out, t)
+				continue
+			}
+			// Preserve literal "+" keys when written as "++" (e.g. "ctrl++", "ctrl+shift++").
+			if i+1 < len(parts) && strings.TrimSpace(parts[i+1]) == "" {
+				out = append(out, "+")
+				i++
 			}
 		}
 		return out

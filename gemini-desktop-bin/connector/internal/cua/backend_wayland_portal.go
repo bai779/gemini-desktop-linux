@@ -777,7 +777,43 @@ func (b *WaylandPortalBackend) logicalBoundsLocked() image.Rectangle {
 	return image.Rect(0, 0, 1920, 1080)
 }
 
+func (b *WaylandPortalBackend) ScreenBounds(ctx context.Context) (image.Rectangle, error) {
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return image.Rectangle{}, errors.New("wayland portal backend closed")
+	}
+	if b.streamW > 0 && b.streamH > 0 {
+		w, h := b.streamW, b.streamH
+		b.mu.Unlock()
+		return image.Rect(0, 0, w, h), nil
+	}
+	b.capMu.Lock()
+	var frameBounds image.Rectangle
+	if b.lastFrame != nil {
+		frameBounds = b.lastFrame.Bounds()
+	}
+	b.capMu.Unlock()
+	if frameBounds.Dx() > 0 && frameBounds.Dy() > 0 {
+		b.mu.Unlock()
+		return frameBounds, nil
+	}
+	if err := b.ensureSessionLocked(ctx); err != nil {
+		b.mu.Unlock()
+		return image.Rectangle{}, err
+	}
+	bounds := b.logicalBoundsLocked()
+	b.mu.Unlock()
+	return bounds, nil
+}
+
 func (b *WaylandPortalBackend) moveLocked(normX, normY int) error {
+	if b.streamNode == 0 {
+		return &PolicyError{
+			Code:    ErrCodeExecutionFailed,
+			Message: "Wayland portal ScreenCast stream is unavailable; absolute pointer control requires an active monitor ScreenCast stream",
+		}
+	}
 	bounds := b.logicalBoundsLocked()
 	px, py := Denormalize(normX, normY, bounds)
 	return b.conn.Object(portalBusName, portalObjPath).Call(
@@ -964,6 +1000,14 @@ func (b *WaylandPortalBackend) KeyEvent(ctx context.Context, key KeySpec, down b
 	if err := b.ensureSessionLocked(ctx); err != nil {
 		return err
 	}
+	wrapShift := key.NeedsShift && !key.IsModifier && down && up
+	if wrapShift {
+		shiftSpec := keyTable["shift"]
+		if err := b.emitKeyLocked(shiftSpec, 1); err != nil {
+			return err
+		}
+		defer func() { _ = b.emitKeyLocked(shiftSpec, 0) }()
+	}
 	if down {
 		if err := b.emitKeyLocked(key, 1); err != nil {
 			return err
@@ -983,12 +1027,29 @@ func (b *WaylandPortalBackend) Hotkey(ctx context.Context, keys []KeySpec) error
 	if err := b.ensureSessionLocked(ctx); err != nil {
 		return err
 	}
-	pressed := make([]KeySpec, 0, len(keys))
+	hasShiftKey := false
+	needAutoShift := false
+	for _, k := range keys {
+		if k.Canonical == "shift" || k.Canonical == "shift_r" {
+			hasShiftKey = true
+		}
+		if !k.IsModifier && k.NeedsShift {
+			needAutoShift = true
+		}
+	}
+	pressed := make([]KeySpec, 0, len(keys)+1)
 	defer func() {
 		for i := len(pressed) - 1; i >= 0; i-- {
 			_ = b.emitKeyLocked(pressed[i], 0)
 		}
 	}()
+	if needAutoShift && !hasShiftKey {
+		shiftSpec := keyTable["shift"]
+		if err := b.emitKeyLocked(shiftSpec, 1); err != nil {
+			return err
+		}
+		pressed = append(pressed, shiftSpec)
+	}
 	for _, k := range keys {
 		if err := ctxError(ctx); err != nil {
 			return err

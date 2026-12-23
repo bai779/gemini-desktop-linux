@@ -67,6 +67,11 @@ type WindowInfo struct {
 	Title     string
 	PID       int
 	Rect      image.Rectangle
+	IsDock    bool
+}
+
+type boundsProvider interface {
+	ScreenBounds(ctx context.Context) (image.Rectangle, error)
 }
 
 // CaptureData holds a raw RGBA desktop screenshot and its logical coordinate bounds.

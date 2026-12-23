@@ -29,6 +29,9 @@ var (
 
 	blockedPanels = []string{
 		"xfce4-panel", "polybar", "waybar", "tint2", "plank",
+		"plasmashell", "mate-panel", "lxpanel", "lxqt-panel",
+		"cairo-dock", "latte-dock", "xfce4-appfinder",
+		"rofi", "wofi", "dmenu", "ulauncher", "albert",
 		"gnome-shell", // shell overlay/lock screen check is only matched by class/exe below when exact
 	}
 
@@ -42,7 +45,8 @@ var (
 
 	blockedTitleMarkers = []string{
 		"devtools -",
-		"developer tools",
+		"developer tools -",
+		"developer tools —",
 		"1password",
 		"bitwarden",
 		"keepass",
@@ -53,7 +57,9 @@ var (
 		"enpass",
 		"roboform",
 		"authentication required",
-		"authenticate",
+		"unlock keyring",
+		"unlock login keyring",
+		"sudo password",
 		"enter password",
 		"pinentry",
 	}
@@ -174,9 +180,25 @@ func describeWindow(win WindowInfo) string {
 	return strings.Join(parts, ", ")
 }
 
+func isOwnDesktopWindow(win WindowInfo, selfPIDs map[int]bool) bool {
+	if win.PID > 0 && selfPIDs[win.PID] {
+		return true
+	}
+	if win.PID == 0 {
+		appLower := strings.ToLower(strings.TrimSpace(win.AppName))
+		classLower := strings.ToLower(strings.TrimSpace(win.Class))
+		for _, field := range []string{appLower, classLower} {
+			if field == "com.google.gemini" || field == "gemini-desktop" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // CheckWindowAllowed validates whether win may receive pointer or keyboard input.
 func CheckWindowAllowed(win WindowInfo, selfPIDs map[int]bool) error {
-	if win.PID > 0 && selfPIDs[win.PID] {
+	if isOwnDesktopWindow(win, selfPIDs) {
 		return &PolicyError{
 			Code:    ErrCodeSecurityBlocked,
 			Message: fmt.Sprintf("refusing to actuate own process window (%s); focus a target window first using open_app or click", describeWindow(win)),
@@ -224,6 +246,19 @@ func CheckWindowAllowed(win WindowInfo, selfPIDs map[int]bool) error {
 	if err := checkList(blockedLockers, "lock screen surface", false, ""); err != nil {
 		return err
 	}
+	if win.IsDock {
+		label := strings.TrimSpace(win.AppName)
+		if label == "" {
+			label = strings.TrimSpace(win.Class)
+		}
+		if label == "" {
+			label = "dock"
+		}
+		return &PolicyError{
+			Code:    ErrCodeSecurityBlocked,
+			Message: fmt.Sprintf("blocked desktop panel %q; use open_app with the app name or window title to switch or focus existing windows", label),
+		}
+	}
 	if err := checkList(blockedPanels, "desktop panel", false, "; use open_app with the app name or window title to switch or focus existing windows"); err != nil {
 		return err
 	}
@@ -238,6 +273,12 @@ func CheckWindowAllowed(win WindowInfo, selfPIDs map[int]bool) error {
 		return &PolicyError{
 			Code:    ErrCodeSecurityBlocked,
 			Message: fmt.Sprintf("blocked window class %q (devtools)", win.Class),
+		}
+	}
+	if strings.TrimSpace(titleLower) == "authenticate" {
+		return &PolicyError{
+			Code:    ErrCodeSecurityBlocked,
+			Message: "blocked protected window matching \"authenticate\"",
 		}
 	}
 	for _, marker := range blockedTitleMarkers {
@@ -393,64 +434,8 @@ func matchPrefixSkippingIgnorable(haystack, needle []rune) bool {
 	return false
 }
 
-// CheckAppNameAllowed validates an application name or resolved executable path before launch.
-func CheckAppNameAllowed(raw string) error {
-	if strings.ContainsRune(raw, 0) {
-		return &PolicyError{
-			Code:    ErrCodeInvalidParams,
-			Message: "AppName must not contain NUL or control characters",
-		}
-	}
-	for _, r := range raw {
-		if r < 0x20 || r == 0x7f {
-			return &PolicyError{
-				Code:    ErrCodeInvalidParams,
-				Message: "AppName must not contain NUL or control characters",
-			}
-		}
-	}
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return &PolicyError{
-			Code:    ErrCodeInvalidParams,
-			Message: "missing required argument AppName",
-		}
-	}
-	if strings.ContainsAny(trimmed, `"<>|?*`) {
-		return &PolicyError{
-			Code:    ErrCodeInvalidParams,
-			Message: "AppName must not contain quotes or invalid filename characters",
-		}
-	}
-	if strings.Contains(trimmed, "://") {
-		return &PolicyError{
-			Code:    ErrCodeInvalidParams,
-			Message: "AppName must be an application name, not a URI",
-		}
-	}
+func checkBlockedAppCandidates(trimmed string) error {
 	normSlash := strings.ReplaceAll(trimmed, `\`, "/")
-	for seg := range strings.SplitSeq(normSlash, "/") {
-		if seg == ".." {
-			return &PolicyError{
-				Code:    ErrCodeSecurityBlocked,
-				Message: fmt.Sprintf("AppName %q must not contain path traversal segments", trimmed),
-			}
-		}
-	}
-	fields := strings.Fields(trimmed)
-	for i, tok := range fields {
-		// Allow standalone infix "-" (e.g. window titles like "next - Thunar").
-		if tok == "-" && i > 0 && i < len(fields)-1 {
-			continue
-		}
-		if strings.HasPrefix(tok, "-") {
-			return &PolicyError{
-				Code:    ErrCodeSecurityBlocked,
-				Message: fmt.Sprintf("AppName %q must not contain command-line flags", trimmed),
-			}
-		}
-	}
-
 	lower := strings.ToLower(trimmed)
 	base := strings.ToLower(filepath.Base(normSlash))
 	for _, candidate := range []string{lower, base} {
@@ -488,4 +473,69 @@ func CheckAppNameAllowed(raw string) error {
 		}
 	}
 	return nil
+}
+
+// CheckWindowQueryAllowed validates an open_app target used for existing-window title matching.
+// Normal window title punctuation (?, |, *, :, quotes, dashes) is permitted here; strict
+// CheckAppNameAllowed is still enforced before spawning any new process.
+func CheckWindowQueryAllowed(raw string) error {
+	for _, r := range raw {
+		if r < 0x20 || r == 0x7f {
+			return &PolicyError{
+				Code:    ErrCodeInvalidParams,
+				Message: "AppName must not contain NUL or control characters",
+			}
+		}
+	}
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return &PolicyError{
+			Code:    ErrCodeInvalidParams,
+			Message: "missing required argument AppName",
+		}
+	}
+	return checkBlockedAppCandidates(trimmed)
+}
+
+// CheckAppNameAllowed validates an application name or resolved executable path before launch.
+func CheckAppNameAllowed(raw string) error {
+	if err := CheckWindowQueryAllowed(raw); err != nil {
+		return err
+	}
+	trimmed := strings.TrimSpace(raw)
+	if strings.ContainsAny(trimmed, `"<>|?*`) {
+		return &PolicyError{
+			Code:    ErrCodeInvalidParams,
+			Message: "AppName must not contain quotes or invalid filename characters",
+		}
+	}
+	if strings.Contains(trimmed, "://") {
+		return &PolicyError{
+			Code:    ErrCodeInvalidParams,
+			Message: "AppName must be an application name, not a URI",
+		}
+	}
+	normSlash := strings.ReplaceAll(trimmed, `\`, "/")
+	for seg := range strings.SplitSeq(normSlash, "/") {
+		if seg == ".." {
+			return &PolicyError{
+				Code:    ErrCodeSecurityBlocked,
+				Message: fmt.Sprintf("AppName %q must not contain path traversal segments", trimmed),
+			}
+		}
+	}
+	fields := strings.Fields(trimmed)
+	for i, tok := range fields {
+		// Allow standalone infix "-" (e.g. window titles like "next - Thunar").
+		if tok == "-" && i > 0 && i < len(fields)-1 {
+			continue
+		}
+		if strings.HasPrefix(tok, "-") {
+			return &PolicyError{
+				Code:    ErrCodeSecurityBlocked,
+				Message: fmt.Sprintf("AppName %q must not contain command-line flags", trimmed),
+			}
+		}
+	}
+	return checkBlockedAppCandidates(trimmed)
 }

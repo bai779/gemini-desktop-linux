@@ -28,6 +28,10 @@ func TestX11BackendLive(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
+	bounds, err := b.ScreenBounds(ctx)
+	if err != nil || bounds.Dx() != 1280 || bounds.Dy() != 720 {
+		t.Fatalf("ScreenBounds = %v err=%v, want 1280x720", bounds, err)
+	}
 	shot, err := b.Capture(ctx)
 	if err != nil {
 		t.Fatalf("Capture: %v", err)
@@ -150,6 +154,30 @@ func TestX11BackendLive(t *testing.T) {
 		}
 		if active.ID != uint64(winThunar) || active.Title != "next - Thunar" {
 			t.Fatalf("expected active winThunar (%d, next - Thunar), got %+v", winThunar, active)
+		}
+
+		// Verify _NET_FRAME_EXTENTS titlebar hit-testing in WindowAt.
+		winFrame := createTestWin("Framed App", "framed", "Framed", 99993, 600, 50)
+		defer func() { _ = xproto.DestroyWindow(b.conn, winFrame) }()
+		b.mu.Lock()
+		stackAtom, _ := b.atomLocked("_NET_CLIENT_LIST_STACKING")
+		extAtom, _ := b.atomLocked("_NET_FRAME_EXTENTS")
+		b.mu.Unlock()
+		if stackAtom != 0 && extAtom != 0 {
+			var extBuf [16]byte
+			binary.LittleEndian.PutUint32(extBuf[0:4], 0)  // left
+			binary.LittleEndian.PutUint32(extBuf[4:8], 0)  // right
+			binary.LittleEndian.PutUint32(extBuf[8:12], 30) // top titlebar
+			binary.LittleEndian.PutUint32(extBuf[12:16], 0) // bottom
+			_ = xproto.ChangePropertyChecked(b.conn, xproto.PropModeReplace, winFrame, extAtom, xproto.AtomCardinal, 32, 4, extBuf[:]).Check()
+			var stackBuf [4]byte
+			binary.LittleEndian.PutUint32(stackBuf[:], uint32(winFrame))
+			_ = xproto.ChangePropertyChecked(b.conn, xproto.PropModeReplace, b.root, stackAtom, xproto.AtomWindow, 32, 1, stackBuf[:]).Check()
+			_, _ = xproto.GetInputFocus(b.conn).Reply()
+			hit, herr := b.WindowAt(ctx, 650, 30)
+			if herr != nil || hit.ID != uint64(winFrame) {
+				t.Fatalf("WindowAt(650, 30) titlebar hit = %+v err=%v, want winFrame=%d", hit, herr, winFrame)
+			}
 		}
 	})
 }

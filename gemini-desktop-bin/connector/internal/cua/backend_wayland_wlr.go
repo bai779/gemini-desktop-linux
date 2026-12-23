@@ -620,6 +620,15 @@ func (b *WaylandWlrBackend) virtualBoundsLocked() image.Rectangle {
 	return union
 }
 
+func (b *WaylandWlrBackend) ScreenBounds(_ context.Context) (image.Rectangle, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return image.Rectangle{}, errors.New("wayland wlr backend closed")
+	}
+	return b.virtualBoundsLocked(), nil
+}
+
 func (b *WaylandWlrBackend) Capture(ctx context.Context) (CaptureData, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -691,18 +700,83 @@ func (b *WaylandWlrBackend) captureOutputsLocked() (*image.RGBA, error) {
 	if len(shots) == 1 {
 		return shots[0].img, nil
 	}
-	canvas := image.NewRGBA(image.Rect(0, 0, union.Dx(), union.Dy()))
+	// Stitch outputs proportionally in logical coordinate space so mixed-DPI monitors align with motion_absolute.
+	logUnion := b.virtualBoundsLocked()
+	maxScale := 1.0
 	for _, s := range shots {
-		ox, oy := s.out.logX, s.out.logY
-		if s.out.logW <= 0 {
-			ox, oy = s.out.x, s.out.y
+		lw, lh := s.out.logW, s.out.logH
+		if lw <= 0 || lh <= 0 {
+			lw, lh = s.out.w, s.out.h
 		}
-		dst := image.Rect(ox-union.Min.X, oy-union.Min.Y, ox-union.Min.X+s.img.Bounds().Dx(), oy-union.Min.Y+s.img.Bounds().Dy())
-		for y := range dst.Dy() {
-			copy(canvas.Pix[(dst.Min.Y+y)*canvas.Stride+dst.Min.X*4:], s.img.Pix[y*s.img.Stride:(y+1)*s.img.Stride])
+		if lw > 0 {
+			if sx := float64(s.img.Bounds().Dx()) / float64(lw); sx > maxScale {
+				maxScale = sx
+			}
+		}
+		if lh > 0 {
+			if sy := float64(s.img.Bounds().Dy()) / float64(lh); sy > maxScale {
+				maxScale = sy
+			}
+		}
+	}
+	canvasW := int(float64(logUnion.Dx())*maxScale + 0.5)
+	canvasH := int(float64(logUnion.Dy())*maxScale + 0.5)
+	if canvasW <= 0 || canvasH <= 0 {
+		canvasW, canvasH = union.Dx(), union.Dy()
+	}
+	canvas := image.NewRGBA(image.Rect(0, 0, canvasW, canvasH))
+	for _, s := range shots {
+		ox, oy, lw, lh := s.out.logX, s.out.logY, s.out.logW, s.out.logH
+		if lw <= 0 || lh <= 0 {
+			ox, oy, lw, lh = s.out.x, s.out.y, s.img.Bounds().Dx(), s.img.Bounds().Dy()
+		}
+		dx0 := int(float64(ox-logUnion.Min.X)*maxScale + 0.5)
+		dy0 := int(float64(oy-logUnion.Min.Y)*maxScale + 0.5)
+		dw := int(float64(lw)*maxScale + 0.5)
+		dh := int(float64(lh)*maxScale + 0.5)
+		if dw <= 0 || dh <= 0 {
+			continue
+		}
+		src := s.img
+		if src.Bounds().Dx() != dw || src.Bounds().Dy() != dh {
+			src = resampleRGBA(src, dw, dh)
+		}
+		for y := range dh {
+			ty := dy0 + y
+			if ty < 0 || ty >= canvasH {
+				continue
+			}
+			for x := range dw {
+				tx := dx0 + x
+				if tx < 0 || tx >= canvasW {
+					continue
+				}
+				si := y*src.Stride + x*4
+				di := ty*canvas.Stride + tx*4
+				copy(canvas.Pix[di:di+4], src.Pix[si:si+4])
+			}
 		}
 	}
 	return canvas, nil
+}
+
+func resampleRGBA(src *image.RGBA, dstW, dstH int) *image.RGBA {
+	dst := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
+	sw := src.Bounds().Dx()
+	sh := src.Bounds().Dy()
+	if sw <= 0 || sh <= 0 || dstW <= 0 || dstH <= 0 {
+		return dst
+	}
+	for dy := range dstH {
+		sy := dy * sh / dstH
+		srcRow := src.Pix[sy*src.Stride:]
+		dstRow := dst.Pix[dy*dst.Stride:]
+		for dx := range dstW {
+			sx := dx * sw / dstW
+			copy(dstRow[dx*4:dx*4+4], srcRow[sx*4:sx*4+4])
+		}
+	}
+	return dst
 }
 
 func (b *WaylandWlrBackend) captureOneOutputLocked(out *wlOutputInfo) (*image.RGBA, error) {
@@ -877,7 +951,17 @@ func (b *WaylandWlrBackend) ActiveWindow(ctx context.Context) (WindowInfo, error
 func (b *WaylandWlrBackend) activeWindowLocked(ctx context.Context) (WindowInfo, error) {
 	for _, tl := range b.topLvls {
 		if tl.active {
-			return WindowInfo{ID: uint64(tl.id), AppName: tl.appID, Class: tl.appID, Title: tl.title}, nil
+			info := WindowInfo{ID: uint64(tl.id), AppName: tl.appID, Class: tl.appID, Title: tl.title}
+			if os.Getenv("HYPRLAND_INSTANCE_SIGNATURE") != "" || os.Getenv("SWAYSOCK") != "" {
+				if comp, err := queryCompositorActiveWindow(ctx); err == nil {
+					if comp.Title == tl.title || strings.EqualFold(comp.AppName, tl.appID) || strings.EqualFold(comp.Class, tl.appID) {
+						info.PID = comp.PID
+						info.ExePath = comp.ExePath
+						info.NativeRef = comp.NativeRef
+					}
+				}
+			}
+			return info, nil
 		}
 	}
 	return queryCompositorActiveWindow(ctx)
@@ -1201,10 +1285,20 @@ func (b *WaylandWlrBackend) KeyEvent(_ context.Context, key KeySpec, down bool, 
 		}
 	}
 	if key.EvdevCode == 0 {
-		if down && up && key.XKBKeysym != 0 {
+		if down && up && (key.XKBKeysym >= 0x01000000 || (key.XKBKeysym >= 0x20 && key.XKBKeysym <= 0xff)) {
 			return b.typeSingleUnicodeLocked(rune(key.XKBKeysym & 0x00ffffff))
 		}
 		return fmt.Errorf("wayland wlr: key %q has no evdev code", key.Canonical)
+	}
+	wrapShift := key.NeedsShift && !key.IsModifier && down && up
+	if wrapShift {
+		if err := b.vkKeyLocked(evdevKeyLeftShift, true); err != nil {
+			return err
+		}
+		defer func() {
+			_ = b.vkKeyLocked(evdevKeyLeftShift, false)
+			_ = b.roundtripLocked(nil)
+		}()
 	}
 	if down {
 		if err := b.vkKeyLocked(key.EvdevCode, true); err != nil {
@@ -1227,13 +1321,29 @@ func (b *WaylandWlrBackend) Hotkey(ctx context.Context, keys []KeySpec) error {
 			return err
 		}
 	}
-	pressed := make([]uint16, 0, len(keys))
+	hasShiftKey := false
+	needAutoShift := false
+	for _, k := range keys {
+		if k.Canonical == "shift" || k.Canonical == "shift_r" {
+			hasShiftKey = true
+		}
+		if !k.IsModifier && k.NeedsShift {
+			needAutoShift = true
+		}
+	}
+	pressed := make([]uint16, 0, len(keys)+1)
 	defer func() {
 		for i := len(pressed) - 1; i >= 0; i-- {
 			_ = b.vkKeyLocked(pressed[i], false)
 		}
 		_ = b.roundtripLocked(nil)
 	}()
+	if needAutoShift && !hasShiftKey {
+		if err := b.vkKeyLocked(evdevKeyLeftShift, true); err != nil {
+			return err
+		}
+		pressed = append(pressed, evdevKeyLeftShift)
+	}
 	for _, k := range keys {
 		if err := ctxError(ctx); err != nil {
 			return err

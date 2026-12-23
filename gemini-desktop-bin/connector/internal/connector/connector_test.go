@@ -1546,3 +1546,39 @@ func TestPunctualWakeupSetSessionsReopensCompletedSession(t *testing.T) {
 		t.Fatalf("expected 0 active sessions after clearing desired set, got %d", activeCount)
 	}
 }
+
+func TestAppCuaProbeRetryAndMultiCancelStop(t *testing.T) {
+	app := &App{
+		cuaCancels: make(map[uint64]context.CancelFunc),
+	}
+	attempts := 0
+	app.cuaProbe = func(_ cua.BackendConfig) (bool, string) {
+		attempts++
+		if attempts == 1 {
+			return false, ""
+		}
+		return true, "mock-late"
+	}
+	if avail, _ := app.probeCUABackend(); avail {
+		t.Fatal("expected first probe to fail")
+	}
+	if avail, name := app.probeCUABackend(); !avail || name != "mock-late" || attempts != 2 {
+		t.Fatalf("expected second probe to retry and succeed, got avail=%v name=%q attempts=%d", avail, name, attempts)
+	}
+	if avail, _ := app.probeCUABackend(); !avail || attempts != 2 {
+		t.Fatalf("expected successful probe to stay cached, got avail=%v attempts=%d", avail, attempts)
+	}
+
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	app.cuaCancels[1] = cancel1
+	app.cuaCancels[2] = cancel2
+	app.cuaActiveCount = 2
+	app.stopCUA()
+	if ctx1.Err() == nil || ctx2.Err() == nil {
+		t.Fatalf("expected stopCUA to cancel all concurrent calls, got ctx1=%v ctx2=%v", ctx1.Err(), ctx2.Err())
+	}
+	if len(app.cuaCancels) != 0 {
+		t.Fatalf("expected cuaCancels cleared, got %d", len(app.cuaCancels))
+	}
+}

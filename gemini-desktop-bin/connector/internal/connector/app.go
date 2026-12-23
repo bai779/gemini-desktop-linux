@@ -75,7 +75,8 @@ type App struct {
 	cuaBackendName   string
 	cuaActiveCount   int
 	cuaActiveChat    string
-	cuaCancel        context.CancelFunc
+	cuaNextSeq       uint64
+	cuaCancels       map[uint64]context.CancelFunc
 	lastCuaEffective bool
 	cuaFactory       func(cua.BackendConfig) (cua.Backend, error)
 	cuaProbe         func(cua.BackendConfig) (bool, string)
@@ -785,7 +786,10 @@ func (a *App) probeCUABackend() (bool, string) {
 	}
 	avail, name := probeFn(a.cuaBackendConfig())
 	a.cuaMu.Lock()
-	a.cuaBackendProbed = true
+	// Never permanently cache a failed probe so late-starting portals or displays recover when toggled again.
+	if avail {
+		a.cuaBackendProbed = true
+	}
 	a.cuaBackendAvail = avail
 	a.cuaBackendName = name
 	a.cuaMu.Unlock()
@@ -861,11 +865,17 @@ func (a *App) ensureCUADispatcher() (*cua.Dispatcher, error) {
 
 func (a *App) stopCUA() {
 	a.cuaMu.Lock()
-	cancel := a.cuaCancel
+	cancels := make([]context.CancelFunc, 0, len(a.cuaCancels))
+	for seq, fn := range a.cuaCancels {
+		if fn != nil {
+			cancels = append(cancels, fn)
+		}
+		delete(a.cuaCancels, seq)
+	}
 	disp := a.cuaDispatcher
 	wasActive := a.cuaActiveCount > 0
 	a.cuaMu.Unlock()
-	if cancel != nil {
+	for _, cancel := range cancels {
 		cancel()
 	}
 	if disp != nil {
@@ -913,14 +923,15 @@ func (a *App) handleHostCUAToolCall(ctx context.Context, execCtx tools.ExecConte
 
 	callCtx, cancel := context.WithCancel(ctx)
 	a.cuaMu.Lock()
-	prevCancel := a.cuaCancel
-	a.cuaCancel = cancel
+	a.cuaNextSeq++
+	seq := a.cuaNextSeq
+	if a.cuaCancels == nil {
+		a.cuaCancels = make(map[uint64]context.CancelFunc)
+	}
+	a.cuaCancels[seq] = cancel
 	a.cuaActiveCount++
 	a.cuaActiveChat = execCtx.ChatID
 	a.cuaMu.Unlock()
-	if prevCancel != nil {
-		// Each CUA call runs under the newest cancellation handle; keep both reachable via ctx cancellation.
-	}
 	if a.ipcServer != nil {
 		a.ipcServer.NotifyCuaStatus(true, execCtx.ChatID)
 	}
@@ -929,14 +940,12 @@ func (a *App) handleHostCUAToolCall(ctx context.Context, execCtx tools.ExecConte
 		cancel()
 		var notifyIdle bool
 		a.cuaMu.Lock()
+		delete(a.cuaCancels, seq)
 		a.cuaActiveCount--
 		if a.cuaActiveCount <= 0 {
 			a.cuaActiveCount = 0
 			a.cuaActiveChat = ""
-			a.cuaCancel = nil
 			notifyIdle = true
-		} else {
-			a.cuaCancel = prevCancel
 		}
 		a.cuaMu.Unlock()
 		if notifyIdle && a.ipcServer != nil {

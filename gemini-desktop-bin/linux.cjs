@@ -78,6 +78,31 @@ let shortcutState = {main: null, stc: null, minichat: null};
 let quitting = false;
 let cuaActive = false;
 let cuaControlHooks = null;
+let cuaStopShortcut = null;
+
+function resolveCuaStopAccelerator() {
+  const raw = String(process.env.GEMINI_CUA_STOP_SHORTCUT ?? 'Control+Shift+Escape').trim();
+  if (!raw || /^(none|off|0|false)$/i.test(raw)) return null;
+  return accelerator(raw);
+}
+
+function syncCuaStopShortcut(active) {
+  if (active) {
+    if (cuaStopShortcut) return;
+    const accel = resolveCuaStopAccelerator();
+    if (!accel) return;
+    try {
+      if (globalShortcut.register(accel, () => stopCuaFromTray())) {
+        cuaStopShortcut = accel;
+      }
+    } catch {}
+    return;
+  }
+  if (!cuaStopShortcut) return;
+  const accel = cuaStopShortcut;
+  cuaStopShortcut = null;
+  try { globalShortcut.unregister(accel); } catch {}
+}
 
 function initCuaControl(hooks) {
   cuaControlHooks = hooks || null;
@@ -87,6 +112,7 @@ function onCuaStatus(msg) {
   const next = Boolean(msg && msg.active === true);
   if (cuaActive !== next) {
     cuaActive = next;
+    syncCuaStopShortcut(cuaActive);
     refreshTrayMenu();
     for (const sync of renderThrottleSyncers) {
       try { sync(cuaActive); } catch {}
@@ -958,6 +984,7 @@ function stop() {
     clearTimeout(proactiveRefreshTimer);
     proactiveRefreshTimer = null;
   }
+  syncCuaStopShortcut(false);
   globalShortcut.unregisterAll();
   mainShortcut = null;
   stcShortcut = null;
