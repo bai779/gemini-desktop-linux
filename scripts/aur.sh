@@ -232,6 +232,12 @@ prepare() {
   install -Dm644 "\${_src}/linux-auth.cjs" "\${srcdir}/app/src/linux-auth.cjs"
   install -Dm644 "\${_src}/linux-userscripts.cjs" "\${srcdir}/app/src/linux-userscripts.cjs"
   install -Dm644 "\${_src}/linux-settings-userscripts.js" "\${srcdir}/app/src/settings/linux-settings-userscripts.js"
+  install -Dm644 "\${_src}/linux-whats-new.cjs" "\${srcdir}/app/src/linux-whats-new.cjs"
+  install -Dm644 "\${_src}/release-notes.json" "\${srcdir}/app/release-notes.json"
+  for _wn_file in "\${_src}/whats_new/"*; do
+    [[ -f "\$_wn_file" ]] || continue
+    install -Dm644 "\$_wn_file" "\${srcdir}/app/src/whats_new/\$(basename "\$_wn_file")"
+  done
   for _builtin in "\${srcdir}/\${_pkgname}/userscripts/"*.js; do
     [[ -f "\$_builtin" ]] || continue
     install -Dm644 "\$_builtin" "\${srcdir}/app/userscripts/\$(basename "\$_builtin")"
@@ -270,6 +276,10 @@ check() {
   node --check "\${srcdir}/app/src/linux-auth.cjs"
   node --check "\${srcdir}/app/src/linux-userscripts.cjs"
   node --check "\${srcdir}/app/src/settings/linux-settings-userscripts.js"
+  node --check "\${srcdir}/app/src/linux-whats-new.cjs"
+  node --check "\${srcdir}/app/src/whats_new/whats_new.js"
+  node --check "\${srcdir}/app/src/whats_new/whats_new_preload.js"
+  node -e 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"))' "\${srcdir}/app/release-notes.json"
   for _builtin in "\${srcdir}/app/userscripts/"*.js; do
     [[ -f "\$_builtin" ]] || continue
     node --check "\$_builtin"

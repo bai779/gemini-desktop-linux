@@ -1,0 +1,377 @@
+<!doctype html>
+<html lang="en" dir="auto">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>What's New</title>
+  <link rel="stylesheet" href="../../assets/fonts/fonts.css"/>
+  <link rel="stylesheet" href="../../assets/overlay_tokens.css"/>
+  <style>
+    :root {
+      color-scheme: light dark;
+    }
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: transparent;
+      font-family: var(--font-family);
+      color: var(--text-primary);
+    }
+    .backdrop {
+      width: 100%;
+      height: 100%;
+      background: var(--bg-backdrop);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+    .dialog-card {
+      width: min(680px, 100%);
+      max-height: min(640px, 100%);
+      background: var(--card-bg);
+      border: 1px solid var(--card-border);
+      border-radius: var(--card-radius);
+      box-shadow: var(--shadow-elevation-4);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .dialog-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 20px 24px 14px;
+    }
+    .header-left {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+    }
+    .app-icon {
+      width: 32px;
+      height: 32px;
+      border-radius: var(--shape-corner-sm);
+      flex-shrink: 0;
+    }
+    .title-group {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+    .title-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .dialog-title {
+      font-size: 18px;
+      font-weight: 500;
+      line-height: 1.3;
+      color: var(--text-primary);
+    }
+    .version-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: var(--shape-corner-full);
+      background: var(--md-sys-color-primary-container);
+      color: var(--md-sys-color-on-primary-container);
+      font-size: 11px;
+      font-weight: 500;
+      line-height: 1.4;
+      white-space: nowrap;
+    }
+    .dialog-subtitle {
+      font-size: 12.5px;
+      color: var(--text-secondary);
+      line-height: 1.4;
+    }
+    .icon-close {
+      width: 32px;
+      height: 32px;
+      border: none;
+      border-radius: var(--shape-corner-full);
+      background: transparent;
+      color: var(--text-secondary);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: background-color 150ms ease, color 150ms ease;
+    }
+    .icon-close:hover {
+      background: var(--hover-bg);
+      color: var(--text-primary);
+    }
+    .icon-close:focus-visible {
+      outline: 2px solid var(--focus-ring);
+      outline-offset: 2px;
+    }
+    .tab-bar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 0 24px 12px;
+      border-bottom: 1px solid var(--divider-color);
+    }
+    .tab-btn {
+      border: none;
+      border-radius: var(--shape-corner-full);
+      background: transparent;
+      color: var(--text-secondary);
+      padding: 6px 14px;
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background-color 150ms ease, color 150ms ease;
+    }
+    .tab-btn:hover {
+      background: var(--hover-bg);
+      color: var(--text-primary);
+    }
+    .tab-btn.active {
+      background: var(--pill-active-bg);
+      color: var(--pill-active-text);
+    }
+    .tab-btn:focus-visible {
+      outline: 2px solid var(--focus-ring);
+      outline-offset: 2px;
+    }
+    .dialog-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 16px 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .dialog-body::-webkit-scrollbar {
+      width: 6px;
+    }
+    .dialog-body::-webkit-scrollbar-thumb {
+      background: var(--scrollbar-thumb);
+      border-radius: 3px;
+    }
+    .dialog-body::-webkit-scrollbar-thumb:hover {
+      background: var(--scrollbar-thumb-hover);
+    }
+    .release-summary {
+      font-size: 13px;
+      line-height: 1.5;
+      color: var(--text-secondary);
+      margin-bottom: 2px;
+    }
+    .section-heading {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-secondary);
+      letter-spacing: 0.02em;
+      margin-top: 6px;
+    }
+    .item-card {
+      background: var(--setting-card-bg);
+      border: 1px solid var(--setting-card-border);
+      border-radius: var(--shape-corner-lg);
+      padding: 14px 16px;
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 14px;
+    }
+    .item-content {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      min-width: 0;
+      flex: 1;
+    }
+    .item-title {
+      font-size: 14px;
+      font-weight: 500;
+      line-height: 1.35;
+      color: var(--text-primary);
+    }
+    .item-desc {
+      font-size: 12.5px;
+      line-height: 1.5;
+      color: var(--text-secondary);
+    }
+    .item-meta {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      margin-top: 2px;
+    }
+    .meta-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: var(--shape-corner-sm);
+      background: var(--md-sys-color-surface-container-highest);
+      color: var(--text-secondary);
+      font-size: 11px;
+      line-height: 1.4;
+    }
+    .meta-pill-subtle {
+      background: transparent;
+      border: 1px solid var(--card-border);
+    }
+    .btn-jump {
+      border: 1px solid var(--card-border);
+      background: var(--surface-bg);
+      color: var(--primary-blue);
+      border-radius: var(--shape-corner-full);
+      padding: 6px 12px;
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 500;
+      white-space: nowrap;
+      cursor: pointer;
+      flex-shrink: 0;
+      align-self: center;
+      transition: background-color 150ms ease, border-color 150ms ease;
+    }
+    .btn-jump:hover {
+      background: var(--btn-primary-hover-bg);
+      border-color: var(--primary-blue);
+    }
+    .btn-jump:focus-visible {
+      outline: 2px solid var(--focus-ring);
+      outline-offset: 2px;
+    }
+    .notes-box {
+      background: color-mix(in srgb, var(--primary-blue) 6%, var(--setting-card-bg));
+      border: 1px solid color-mix(in srgb, var(--primary-blue) 22%, var(--setting-card-border));
+      border-radius: var(--shape-corner-md);
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .notes-title {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-primary);
+    }
+    .notes-list {
+      padding-inline-start: 18px;
+      font-size: 12px;
+      line-height: 1.5;
+      color: var(--text-secondary);
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .changelog-card {
+      background: var(--setting-card-bg);
+      border: 1px solid var(--setting-card-border);
+      border-radius: var(--shape-corner-lg);
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .changelog-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .changelog-date {
+      font-size: 11.5px;
+      color: var(--text-tertiary);
+    }
+    .dialog-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 24px 18px;
+      border-top: 1px solid var(--divider-color);
+    }
+    .btn-link {
+      border: none;
+      background: transparent;
+      color: var(--primary-blue);
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 500;
+      cursor: pointer;
+      padding: 6px 8px;
+      border-radius: var(--shape-corner-full);
+      transition: background-color 150ms ease;
+    }
+    .btn-link:hover {
+      background: var(--btn-primary-hover-bg);
+    }
+    .btn-primary {
+      border: none;
+      background: var(--primary-blue);
+      color: var(--on-primary);
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 500;
+      padding: 8px 20px;
+      border-radius: var(--shape-corner-full);
+      cursor: pointer;
+      transition: background-color 150ms ease;
+    }
+    .btn-primary:hover {
+      background: var(--primary-hover);
+    }
+    .btn-primary:focus-visible, .btn-link:focus-visible {
+      outline: 2px solid var(--focus-ring);
+      outline-offset: 2px;
+    }
+  </style>
+</head>
+<body>
+  <div class="backdrop" id="backdrop">
+    <div class="dialog-card" role="dialog" aria-modal="true" aria-labelledby="dialog-title">
+      <div class="dialog-header">
+        <div class="header-left">
+          <img src="../../assets/icon.png" alt="Gemini" class="app-icon"/>
+          <div class="title-group">
+            <div class="title-row">
+              <h1 class="dialog-title" id="dialog-title">Gemini Desktop</h1>
+              <span class="version-badge" id="version-badge"></span>
+            </div>
+            <div class="dialog-subtitle" id="dialog-subtitle"></div>
+          </div>
+        </div>
+        <button type="button" class="icon-close" id="btn-close" aria-label="Close">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true">
+            <path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/>
+          </svg>
+        </button>
+      </div>
+      <div class="tab-bar" role="tablist">
+        <button type="button" class="tab-btn" id="tab-whats-new" role="tab" aria-selected="true"></button>
+        <button type="button" class="tab-btn" id="tab-guide" role="tab" aria-selected="false"></button>
+        <button type="button" class="tab-btn" id="tab-changelog" role="tab" aria-selected="false"></button>
+      </div>
+      <div class="dialog-body" id="dialog-body"></div>
+      <div class="dialog-footer">
+        <button type="button" class="btn-link" id="btn-releases"></button>
+        <button type="button" class="btn-primary" id="btn-got-it"></button>
+      </div>
+    </div>
+  </div>
+  <script src="whats_new.js"></script>
+</body>
+</html>

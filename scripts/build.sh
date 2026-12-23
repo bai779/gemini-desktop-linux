@@ -181,6 +181,13 @@ stage_app() {
   install -Dm644 "${SRC_DIR}/linux-auth.cjs" "${app_dir}/src/linux-auth.cjs"
   install -Dm644 "${SRC_DIR}/linux-userscripts.cjs" "${app_dir}/src/linux-userscripts.cjs"
   install -Dm644 "${SRC_DIR}/linux-settings-userscripts.js" "${app_dir}/src/settings/linux-settings-userscripts.js"
+  install -Dm644 "${SRC_DIR}/linux-whats-new.cjs" "${app_dir}/src/linux-whats-new.cjs"
+  install -Dm644 "${SRC_DIR}/release-notes.json" "${app_dir}/release-notes.json"
+  local wn_file
+  for wn_file in "${SRC_DIR}/whats_new/"*; do
+    [[ -f "$wn_file" ]] || continue
+    install -Dm644 "$wn_file" "${app_dir}/src/whats_new/$(basename "$wn_file")"
+  done
   local builtin
   for builtin in "${REPO_ROOT}/userscripts/"*.js; do
     [[ -f "$builtin" ]] || continue
@@ -216,6 +223,10 @@ stage_app() {
   node --check "${app_dir}/src/linux-auth.cjs"
   node --check "${app_dir}/src/linux-userscripts.cjs"
   node --check "${app_dir}/src/settings/linux-settings-userscripts.js"
+  node --check "${app_dir}/src/linux-whats-new.cjs"
+  node --check "${app_dir}/src/whats_new/whats_new.js"
+  node --check "${app_dir}/src/whats_new/whats_new_preload.js"
+  node -e 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"))' "${app_dir}/release-notes.json"
   for builtin in "${app_dir}/userscripts/"*.js; do
     [[ -f "$builtin" ]] || continue
     node --check "$builtin"
@@ -443,6 +454,10 @@ cmd_test() {
   node --check "${SRC_DIR}/linux-auth.cjs"
   node --check "${SRC_DIR}/linux-userscripts.cjs"
   node --check "${SRC_DIR}/linux-settings-userscripts.js"
+  node --check "${SRC_DIR}/linux-whats-new.cjs"
+  node --check "${SRC_DIR}/whats_new/whats_new.js"
+  node --check "${SRC_DIR}/whats_new/whats_new_preload.js"
+  node -e 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"))' "${SRC_DIR}/release-notes.json"
   local builtin
   for builtin in "${REPO_ROOT}/userscripts/"*.js; do
     [[ -f "$builtin" ]] || continue
@@ -450,6 +465,12 @@ cmd_test() {
   done
   node --test "${SRC_DIR}/linux-userscripts.test.cjs"
   node --test "${SRC_DIR}/linux-render-throttle.test.cjs"
+  node --test "${SRC_DIR}/linux-whats-new.test.cjs"
+  if command -v uv >/dev/null 2>&1; then
+    uv run python -m unittest discover -s "${REPO_ROOT}/scripts" -p 'test_*.py'
+  else
+    python3 -m unittest discover -s "${REPO_ROOT}/scripts" -p 'test_*.py'
+  fi
   ensure_go_deps
   echo "Running Go connector tests..."
   (

@@ -188,12 +188,21 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
+          notes_args=(--generate-notes)
+          if python3 scripts/render_release_notes.py --tag "$RELEASE_TAG" --output release-notes.md; then
+            if [[ -s release-notes.md ]]; then
+              notes_args=(--notes-file release-notes.md)
+            fi
+          fi
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" release-assets/* --clobber
+            if [[ -s release-notes.md ]]; then
+              gh release edit "$RELEASE_TAG" --notes-file release-notes.md
+            fi
           else
             gh release create "$RELEASE_TAG" release-assets/* \
               --title "$RELEASE_TAG" \
-              --generate-notes
+              "${notes_args[@]}"
           fi
 
   publish-aur:

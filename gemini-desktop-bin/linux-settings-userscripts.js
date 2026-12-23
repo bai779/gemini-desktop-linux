@@ -183,6 +183,7 @@
 .userscripts-cdp-endpoint-row{margin-top:6px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .userscripts-cdp-endpoint{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px;padding:3px 8px;border-radius:var(--shape-corner-sm);background:var(--preview-bg);border:1px solid var(--card-border);color:var(--text-primary);user-select:text;-webkit-user-select:text}
 .userscripts-cdp-endpoint-row .btn-action{padding:3px 10px;font-size:11px}
+.linux-nav-highlight{outline:2px solid var(--primary-blue);outline-offset:3px;border-radius:var(--shape-corner-md);background:color-mix(in srgb,var(--primary-blue) 8%,transparent);transition:background-color 300ms ease,outline-color 300ms ease}
 @media (prefers-color-scheme:dark){
   .userscript-badge-active{background:color-mix(in srgb,#81c995 18%,transparent);color:#9be69a}
 }
@@ -1450,16 +1451,123 @@
     } catch {}
   }
 
+  let navSeq = 0;
+  let highlightTimer = null;
+
+  function highlightElement(el) {
+    if (!el) return;
+    if (highlightTimer) {
+      clearTimeout(highlightTimer);
+      highlightTimer = null;
+    }
+    document.querySelectorAll('.linux-nav-highlight').forEach(prev => prev.classList.remove('linux-nav-highlight'));
+    const row = el.closest?.('.setting-item, .connected-folder-row, .about-item') || el;
+    row.scrollIntoView?.({behavior: 'smooth', block: 'center'});
+    row.classList.add('linux-nav-highlight');
+    highlightTimer = setTimeout(() => {
+      highlightTimer = null;
+      row.classList.remove('linux-nav-highlight');
+    }, 1800);
+  }
+
+  function sleep(ms) {
+    return new Promise(resolve => setTimeout(resolve, ms));
+  }
+
+  async function ensureAboutWhatsNewCard() {
+    const api = window.settingsApi;
+    if (!api || typeof api.openWhatsNew !== 'function') return;
+    const list = document.querySelector('#pane-about .settings-list');
+    if (!list) return;
+    let item = document.getElementById('linux-about-whats-new-item');
+    if (!item) {
+      item = document.createElement('div');
+      item.className = 'setting-item';
+      item.id = 'linux-about-whats-new-item';
+
+      const textBox = document.createElement('div');
+      textBox.className = 'setting-text';
+      const lbl = document.createElement('div');
+      lbl.className = 'setting-label';
+      lbl.id = 'linux-about-whats-new-title';
+      const sub = document.createElement('div');
+      sub.className = 'setting-sublabel';
+      sub.id = 'linux-about-whats-new-desc';
+      textBox.appendChild(lbl);
+      textBox.appendChild(sub);
+
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn-action';
+      btn.id = 'linux-about-whats-new-btn';
+      btn.addEventListener('click', () => {
+        api.openWhatsNew();
+      });
+
+      item.appendChild(textBox);
+      item.appendChild(btn);
+      list.appendChild(item);
+    }
+
+    let meta = null;
+    if (typeof api.getWhatsNewMeta === 'function') {
+      try { meta = await api.getWhatsNewMeta(); } catch {}
+    }
+    const titleEl = document.getElementById('linux-about-whats-new-title');
+    const descEl = document.getElementById('linux-about-whats-new-desc');
+    const btnEl = document.getElementById('linux-about-whats-new-btn');
+    if (titleEl) titleEl.textContent = meta?.title || "What's New & Feature Guide";
+    if (descEl) descEl.textContent = meta?.desc || 'View recent changes and find where Linux features live in Settings.';
+    if (btnEl) btnEl.textContent = meta?.btn || 'Open';
+  }
+
+  async function applyPendingNavigation() {
+    const api = window.settingsApi;
+    if (!api || typeof api.consumePendingNavigation !== 'function') return;
+    const seq = ++navSeq;
+    let target = null;
+    try { target = await api.consumePendingNavigation(); } catch { return; }
+    if (seq !== navSeq || !target || typeof target.tab !== 'string') return;
+
+    if (target.tab === 'userscripts') {
+      activateTab();
+    } else {
+      const btnId = `btn-tab-${target.tab}`;
+      let tabBtn = document.getElementById(btnId);
+      if (!tabBtn && target.tab === 'tasks') {
+        for (let i = 0; i < 30 && !tabBtn && seq === navSeq; i++) {
+          await sleep(50);
+          tabBtn = document.getElementById(btnId);
+        }
+      }
+      if (seq !== navSeq) return;
+      tabBtn?.click?.();
+    }
+
+    if (target.elementId) {
+      let el = document.getElementById(target.elementId);
+      for (let i = 0; i < 20 && !el && seq === navSeq; i++) {
+        await sleep(50);
+        el = document.getElementById(target.elementId);
+      }
+      if (seq === navSeq && el) highlightElement(el);
+    }
+  }
+
   function init() {
     ensureDomStructure();
+    ensureAboutWhatsNewCard();
     if (window.settingsApi && typeof window.settingsApi.onOpened === 'function') {
       window.settingsApi.onOpened(() => {
         statusNotice = null;
         closeCodeViewer();
+        ensureAboutWhatsNewCard();
         refresh();
+        applyPendingNavigation();
       });
     }
     refresh();
+    applyPendingNavigation();
   }
 
   if (document.readyState === 'loading') {
