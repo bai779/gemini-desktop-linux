@@ -867,6 +867,18 @@ func TestServer1287CuaAndFlagIPC(t *testing.T) {
 
 	// Fire-and-forget CUA_STOP (no id) triggers OnCuaStop without sending a REPLY.
 	sendRaw(map[string]any{"cmd": "CUA_STOP"})
+	// Synchronize via a follow-up request so the server processes CUA_STOP first
+	// and we also verify no stray REPLY was emitted for the fire-and-forget frame.
+	repSync, rawSync := sendAndRecv(map[string]any{"id": "12b", "cmd": "CUA_STATUS"})
+	if rawSync["cmd"] != "REPLY" || rawSync["id"] != "12b" || !repSync.OK || repSync.Status != "DISABLED" || repSync.Active == nil || *repSync.Active {
+		t.Fatalf("unexpected CUA_STATUS barrier reply after fire-and-forget CUA_STOP: %#v (%#v)", repSync, rawSync)
+	}
+	flagMu.Lock()
+	if cuaStopCalled != 2 {
+		flagMu.Unlock()
+		t.Fatalf("expected OnCuaStop called twice (including fire-and-forget), got %d", cuaStopCalled)
+	}
+	flagMu.Unlock()
 	// Verify NotifyCuaStatus emits outbound CUA_STATUS push frame matching 1.28.7 GeminiConnector.exe.
 	srv.NotifyCuaStatus(false, "conv-1")
 	cuaLine, err := r.ReadBytes('\n')
@@ -880,12 +892,6 @@ func TestServer1287CuaAndFlagIPC(t *testing.T) {
 	if cuaEv["cmd"] != "CUA_STATUS" || cuaEv["active"] != false || cuaEv["conversation"] != "conv-1" {
 		t.Fatalf("unexpected CUA_STATUS push event: %#v", cuaEv)
 	}
-	flagMu.Lock()
-	if cuaStopCalled != 2 {
-		flagMu.Unlock()
-		t.Fatalf("expected OnCuaStop called twice (including fire-and-forget), got %d", cuaStopCalled)
-	}
-	flagMu.Unlock()
 
 	_, _ = sendAndRecv(map[string]any{"id": "13", "cmd": "BYE"})
 }
