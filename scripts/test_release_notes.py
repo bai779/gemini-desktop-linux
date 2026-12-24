@@ -64,6 +64,15 @@ class ReleaseNotesTest(unittest.TestCase):
                     if "elementId" in target:
                         self.assertRegex(target["elementId"], r"^[a-zA-Z0-9_-]{1,80}$")
 
+    def test_render_v1_28_7_3(self):
+        md = render_release_notes.render_release_notes(self.data, "v1.28.7-3")
+        self.assertIsNotNone(md)
+        self.assertIn("focus-input-after-voice.js", md)
+        self.assertIn("ScreenCast", md)
+        self.assertIn("electron.net.fetch", md)
+        self.assertIn("最小化到托盘", md)
+        self.assertIn("https://github.com/xxnuo/gemini-desktop-linux/compare/v1.28.7-2...v1.28.7-3", md)
+
     def test_render_v1_28_7_2(self):
         md = render_release_notes.render_release_notes(self.data, "v1.28.7-2")
         self.assertIsNotNone(md)

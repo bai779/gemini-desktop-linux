@@ -3,6 +3,155 @@
   "repoUrl": "https://github.com/xxnuo/gemini-desktop-linux",
   "releases": [
     {
+      "tag": "v1.28.7-3",
+      "version": "1.28.7",
+      "pkgrel": 3,
+      "previousTag": "v1.28.7-2",
+      "date": "2026-12-24",
+      "title": {
+        "zh_CN": "Wayland 持久屏幕共享、直接退出开关与社区 PR/Issue 修复汇总",
+        "zh_TW": "Wayland 持久螢幕分享、直接退出開關與社群 PR/Issue 修復彙總",
+        "en": "Persistent Wayland Screen Sharing, Quit-on-Close & Community Fixes"
+      },
+      "summary": {
+        "zh_CN": "适配并合入多项社区 PR 与 Issue 修复：Wayland 持久化 ScreenCast Portal 屏幕共享（支持缺依赖回退）、常规设置新增关闭窗口直接退出开关、内置 focus-input-after-voice.js、移除破坏 Angular NgZone 与动画的失焦限速、修复 Wayland 下载静默取消、加固长流重连与 Fedora/NixOS 沙箱及代理认证，并修复 KDE Wayland Speak-to-Window 多项问题。",
+        "zh_TW": "適配並合入多項社群 PR 與 Issue 修復：Wayland 持久化 ScreenCast Portal 螢幕分享（支援缺相依回退）、一般設定新增關閉視窗直接退出開關、內建 focus-input-after-voice.js、移除破壞 Angular NgZone 與動畫的失焦限速、修復 Wayland 下載靜默取消、強化長流重連與 Fedora/NixOS 沙盒及代理認證，並修復 KDE Wayland Speak-to-Window 多項問題。",
+        "en": "Lands community PRs and issue fixes: persistent Wayland ScreenCast Portal screen sharing with desktopCapturer fallback, a minimize-to-tray-on-close toggle, built-in focus-input-after-voice.js, removal of broken blur render throttling, synchronous download savePath on Wayland, immediate stream-reset reconnect, Fedora/NixOS bwrap sandbox and proxy auth fixes, and Speak-to-Window fixes on KDE Wayland."
+      },
+      "highlights": [
+        {
+          "title": {
+            "zh_CN": "Wayland 持久化 ScreenCast Portal 屏幕共享",
+            "zh_TW": "Wayland 持久化 ScreenCast Portal 螢幕分享",
+            "en": "Persistent Wayland ScreenCast Portal Screen Sharing"
+          },
+          "desc": {
+            "zh_CN": "复用单一 PipeWire 会话在每次发送时捕获最新画面，避免打开共享面板或轮询时反复弹出授权窗口；自动解析 Python 路径（支持 GEMINI_SCREEN_CAPTURE_PYTHON），缺少可选依赖时回退至 Electron desktopCapturer。",
+            "zh_TW": "重用單一 PipeWire 工作階段於每次傳送時擷取最新畫面，避免開啟分享面板或輪詢時反覆彈出授權視窗；自動解析 Python 路徑（支援 GEMINI_SCREEN_CAPTURE_PYTHON），缺少選用相依時回退至 Electron desktopCapturer。",
+            "en": "Reuses a single PipeWire session for fresh screenshots on each send without repeated portal prompts. Resolves Python cleanly (supporting GEMINI_SCREEN_CAPTURE_PYTHON) and falls back to Electron desktopCapturer when optional deps are missing."
+          },
+          "location": {
+            "zh_CN": "对话输入框 → 共享屏幕",
+            "zh_TW": "對話輸入框 → 分享螢幕",
+            "en": "Composer → Share screen"
+          },
+          "target": {
+            "tab": "privacy",
+            "elementId": "toggle-window-capture"
+          }
+        },
+        {
+          "title": {
+            "zh_CN": "新增「关闭窗口时最小化到托盘」开关",
+            "zh_TW": "新增「關閉視窗時最小化至系統列」開關",
+            "en": "Minimize to Tray on Close Setting"
+          },
+          "desc": {
+            "zh_CN": "默认保持开启以兼容原有行为；关闭后点击主窗口关闭按钮将直接完整退出应用（含隐藏 Mini Chat 与连接器）。",
+            "zh_TW": "預設保持開啟以相容原有行為；關閉後點擊主視窗關閉按鈕將直接完整退出應用（含隱藏 Mini Chat 與連接器）。",
+            "en": "Enabled by default to preserve existing behavior; turning it off makes closing the main window quit the app completely (including hidden Mini Chat and connector)."
+          },
+          "location": {
+            "zh_CN": "设置 → 常规 → 关闭窗口时最小化到托盘",
+            "zh_TW": "設定 → 一般 → 關閉視窗時最小化至系統列",
+            "en": "Settings → General → Minimize to tray on close"
+          },
+          "target": {
+            "tab": "general",
+            "elementId": "close-to-tray-setting-item"
+          }
+        },
+        {
+          "title": {
+            "zh_CN": "内置脚本：语音输入后自动聚焦（focus-input-after-voice.js）",
+            "zh_TW": "內建腳本：語音輸入後自動聚焦（focus-input-after-voice.js）",
+            "en": "Built-in Script: Focus Input After Voice (focus-input-after-voice.js)"
+          },
+          "desc": {
+            "zh_CN": "语音听写结束后自动聚焦输入框并将光标置于末尾，内置打字期零回流、SPA 切会话防误抢焦点、菜单/弹窗保护与完整清理（默认关闭）。",
+            "zh_TW": "語音聽寫結束後自動聚焦輸入框並將游標置於末尾，內建打字期零回流、SPA 切對話防誤搶焦點、選單/彈窗保護與完整清理（預設關閉）。",
+            "en": "Focuses the composer and places the caret at the end after voice dictation stops, with zero-reflow typing guards, SPA navigation protection, overlay exclusions, and full cleanup (disabled by default)."
+          },
+          "location": {
+            "zh_CN": "设置 → 脚本 → 内置脚本",
+            "zh_TW": "設定 → 腳本 → 內建腳本",
+            "en": "Settings → Scripts → Built-in scripts"
+          },
+          "target": {
+            "tab": "userscripts"
+          }
+        },
+        {
+          "title": {
+            "zh_CN": "修复思考动画静止、后台返回不显示回答与下载静默取消",
+            "zh_TW": "修復思考動畫靜止、背景返回不顯示回答與下載靜默取消",
+            "en": "Fix Frozen Thinking Dots, Hidden Replies & Cancelled Downloads"
+          },
+          "desc": {
+            "zh_CN": "移除破坏 Angular NgZone 与动画的失焦限速注入（保留 CUA 急停快捷键），交由 Chromium 原生 backgroundThrottling 处理；will-download 改为同步调用 setSavePath() 直接落盘 ~/Downloads 并在失败时通知。",
+            "zh_TW": "移除破壞 Angular NgZone 與動畫的失焦限速注入（保留 CUA 急停快捷鍵），交由 Chromium 原生 backgroundThrottling 處理；will-download 改為同步呼叫 setSavePath() 直接落盤 ~/Downloads 並在失敗時通知。",
+            "en": "Removes the blur render throttle injection that broke Angular NgZone and animations (keeping CUA emergency stop), and sets savePath synchronously in will-download so Wayland downloads save directly to ~/Downloads with failure notifications."
+          },
+          "location": {
+            "zh_CN": "主窗口 / 系统下载目录",
+            "zh_TW": "主視窗 / 系統下載目錄",
+            "en": "Main window / Downloads folder"
+          }
+        },
+        {
+          "title": {
+            "zh_CN": "连接器立即重连、Fedora/NixOS 沙箱与代理认证修复",
+            "zh_TW": "連接器立即重連、Fedora/NixOS 沙盒與代理認證修復",
+            "en": "Immediate Reconnect, Fedora/NixOS Sandbox & Proxy Auth"
+          },
+          "desc": {
+            "zh_CN": "已建连长流重置时跳过 2 秒退避立即重连；bwrap 兼容 Fedora/RHEL（/etc/pki、/etc/crypto-policies）与 NixOS（/nix/store 绑定、PATH 过滤与证书白名单）；OAuth 与 Cookie 刷新统一经 electron.net.fetch 遵循系统代理；开机自启支持 GEMINI_DESKTOP_EXEC 与非 FHS 回退。",
+            "zh_TW": "已建連長流重設時跳過 2 秒退避立即重連；bwrap 相容 Fedora/RHEL（/etc/pki、/etc/crypto-policies）與 NixOS（/nix/store 綁定、PATH 過濾與憑證白名單）；OAuth 與 Cookie 重新整理統一經 electron.net.fetch 遵循系統代理；開機自啟支援 GEMINI_DESKTOP_EXEC 與非 FHS 回退。",
+            "en": "Reconnects immediately on established stream resets; adds Fedora/RHEL (/etc/pki, /etc/crypto-policies) and NixOS (/nix/store, PATH filter, cert allowlist) bubblewrap support; routes OAuth/cookie refresh via electron.net.fetch to honor system proxies; adds GEMINI_DESKTOP_EXEC and non-FHS autostart fallback."
+          },
+          "location": {
+            "zh_CN": "设置 → Tasks",
+            "zh_TW": "設定 → Tasks",
+            "en": "Settings → Tasks"
+          },
+          "target": {
+            "tab": "tasks"
+          }
+        },
+        {
+          "title": {
+            "zh_CN": "KDE Wayland Speak-to-Window 多项修复",
+            "zh_TW": "KDE Wayland Speak-to-Window 多項修復",
+            "en": "Speak-to-Window Fixes on KDE Wayland"
+          },
+          "desc": {
+            "zh_CN": "快捷键遵循 speakToWindowEnabled 设置；AT-SPI 跳过非编辑焦点节点查找真实 EditableText（节点上限放宽至 2048）；Wayland 剪贴板回退优先使用 wayland-data-control。",
+            "zh_TW": "快捷鍵遵循 speakToWindowEnabled 設定；AT-SPI 跳過非編輯焦點節點尋找真實 EditableText（節點上限放寬至 2048）；Wayland 剪貼簿回退優先使用 wayland-data-control。",
+            "en": "Honors speakToWindowEnabled for shortcut registration, traverses past non-editable focused nodes to locate EditableText (2048-node BFS cap), and prefers wayland-data-control for unfocused Wayland clipboard fallback."
+          },
+          "location": {
+            "zh_CN": "设置 → 常规 / Speak to Window",
+            "zh_TW": "設定 → 一般 / Speak to Window",
+            "en": "Settings → General / Speak to Window"
+          },
+          "target": {
+            "tab": "general"
+          }
+        }
+      ],
+      "notes": {
+        "zh_CN": [
+          "Wayland 持久化屏幕共享可选依赖：python-gobject（Debian/Ubuntu 为 python3-gi）、gst-plugin-pipewire、gst-plugins-base、gst-plugins-good；未安装时自动回退至 Electron desktopCapturer。"
+        ],
+        "zh_TW": [
+          "Wayland 持久化螢幕分享選用相依：python-gobject（Debian/Ubuntu 為 python3-gi）、gst-plugin-pipewire、gst-plugins-base、gst-plugins-good；未安裝時自動回退至 Electron desktopCapturer。"
+        ],
+        "en": [
+          "Optional dependencies for persistent Wayland screen sharing: python-gobject (python3-gi on Debian/Ubuntu), gst-plugin-pipewire, gst-plugins-base, and gst-plugins-good. Falls back to Electron desktopCapturer when absent."
+        ]
+      }
+    },
+    {
       "tag": "v1.28.7-2",
       "version": "1.28.7",
       "pkgrel": 2,
