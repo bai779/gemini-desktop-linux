@@ -143,14 +143,28 @@ function autostartStatus() {
   }
 }
 
+function resolveAutostartExec(envExec = process.env.GEMINI_DESKTOP_EXEC, existsSync = fs.existsSync) {
+  const trimmed = String(envExec ?? '').trim();
+  if (trimmed && !/[\r\n]/.test(trimmed)) {
+    return trimmed;
+  }
+  try {
+    if (existsSync('/usr/bin/gemini-desktop')) {
+      return '/usr/bin/gemini-desktop';
+    }
+  } catch {}
+  return 'gemini-desktop';
+}
+
 function setAutostart(enabled) {
   const filename = autostartFile();
   try {
     if (enabled) {
       fs.mkdirSync(path.dirname(filename), {recursive: true});
       const temporary = `${filename}.${process.pid}.tmp`;
+      const execBin = resolveAutostartExec();
       fs.writeFileSync(temporary, '[Desktop Entry]\nType=Application\nName=Gemini\n' +
-        'Exec=/usr/bin/gemini-desktop --hide\nTryExec=/usr/bin/gemini-desktop\n' +
+        `Exec=${execBin} --hide\nTryExec=${execBin}\n` +
         'Icon=gemini-desktop\nTerminal=false\nX-GNOME-Autostart-enabled=true\n', {mode: 0o600});
       fs.renameSync(temporary, filename);
     } else {
@@ -2068,6 +2082,8 @@ module.exports = {
   connectorSocketPath,
   connectorPath,
   autostartStatus,
+  setAutostart,
+  resolveAutostartExec,
   updates,
   openSettings,
   offlinePurgeAccount,
