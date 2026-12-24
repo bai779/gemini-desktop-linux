@@ -174,24 +174,8 @@ func BuildBwrapArgs(cfg SandboxConfig, wd string) []string {
 		args = append(args, "--unshare-net")
 	}
 
-	roCandidates := []string{
-		"/usr", "/bin", "/sbin", "/lib", "/lib64",
-		"/etc/ssl", "/etc/ca-certificates", "/etc/alternatives",
-		"/etc/ld.so.cache", "/etc/ld.so.conf", "/etc/ld.so.conf.d",
-	}
-	if cfg.AllowNetwork {
-		roCandidates = append(roCandidates, "/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf")
-	}
 	roSeen := make(map[string]bool)
-	for _, p := range roCandidates {
-		if roSeen[p] {
-			continue
-		}
-		if _, err := os.Stat(p); err == nil {
-			roSeen[p] = true
-			args = append(args, "--ro-bind", p, p)
-		}
-	}
+	args = appendExistingROBinds(args, systemROBindCandidates(cfg.AllowNetwork), roSeen, pathExists)
 	var customRODirs []string
 	for _, p := range cfg.ReadOnlyDirs {
 		if p == "" {
@@ -310,6 +294,36 @@ func BuildBwrapArgs(cfg SandboxConfig, wd string) []string {
 		args = append(args, "--chdir", wd)
 	}
 	return args
+}
+
+func systemROBindCandidates(allowNetwork bool) []string {
+	roCandidates := []string{
+		"/usr", "/bin", "/sbin", "/lib", "/lib64",
+		"/etc/ssl", "/etc/ca-certificates", "/etc/pki", "/etc/crypto-policies", "/etc/alternatives",
+		"/etc/ld.so.cache", "/etc/ld.so.conf", "/etc/ld.so.conf.d",
+	}
+	if allowNetwork {
+		roCandidates = append(roCandidates, "/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf")
+	}
+	return roCandidates
+}
+
+func appendExistingROBinds(args []string, candidates []string, seen map[string]bool, exists func(string) bool) []string {
+	for _, p := range candidates {
+		if seen[p] {
+			continue
+		}
+		if exists(p) {
+			seen[p] = true
+			args = append(args, "--ro-bind", p, p)
+		}
+	}
+	return args
+}
+
+func pathExists(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
 }
 
 func resolveExistingMaskTarget(p string, expectDir bool) (string, bool) {

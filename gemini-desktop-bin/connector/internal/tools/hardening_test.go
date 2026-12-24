@@ -151,6 +151,60 @@ func TestBuildBwrapArgsMaskingAndWritableBypass(t *testing.T) {
 	}
 }
 
+func TestBuildBwrapArgsFedoraCABinds(t *testing.T) {
+	hasROBind := func(args []string, p string) bool {
+		for i := 0; i+2 < len(args); i++ {
+			if args[i] == "--ro-bind" && args[i+1] == p && args[i+2] == p {
+				return true
+			}
+		}
+		return false
+	}
+
+	candidates := systemROBindCandidates(false)
+	for _, want := range []string{"/etc/pki", "/etc/crypto-policies"} {
+		if !slices.Contains(candidates, want) {
+			t.Fatalf("expected %q in systemROBindCandidates, got %v", want, candidates)
+		}
+	}
+
+	// Simulate a Fedora/RHEL host where /etc/pki and /etc/crypto-policies exist.
+	present := map[string]bool{
+		"/etc/ssl":             true,
+		"/etc/pki":             true,
+		"/etc/crypto-policies": true,
+	}
+	simArgs := appendExistingROBinds(nil, candidates, make(map[string]bool), func(p string) bool {
+		return present[p]
+	})
+	for _, want := range []string{"/etc/pki", "/etc/crypto-policies"} {
+		if !hasROBind(simArgs, want) {
+			t.Fatalf("expected --ro-bind %s %s when present, got %v", want, want, simArgs)
+		}
+	}
+
+	// Simulate a host where /etc/pki and /etc/crypto-policies do not exist.
+	simMissing := appendExistingROBinds(nil, candidates, make(map[string]bool), func(p string) bool {
+		return p == "/etc/ssl"
+	})
+	for _, absent := range []string{"/etc/pki", "/etc/crypto-policies"} {
+		if hasROBind(simMissing, absent) {
+			t.Fatalf("did not expect --ro-bind %s %s when absent, got %v", absent, absent, simMissing)
+		}
+	}
+
+	// Verify real BuildBwrapArgs matches host existence for both paths.
+	workDir := t.TempDir()
+	realArgs := BuildBwrapArgs(SandboxConfig{WorkingDir: workDir}, workDir)
+	for _, p := range []string{"/etc/pki", "/etc/crypto-policies"} {
+		_, err := os.Stat(p)
+		wantBound := err == nil
+		if got := hasROBind(realArgs, p); got != wantBound {
+			t.Fatalf("BuildBwrapArgs --ro-bind %s = %v, want %v (stat err=%v)", p, got, wantBound, err)
+		}
+	}
+}
+
 func TestBwrapRealIsolation(t *testing.T) {
 	sb := NewSandbox()
 	if !sb.Available() {
