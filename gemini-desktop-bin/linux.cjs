@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 'use strict';
 
-const {app, BaseWindow, Menu, Notification, Tray, desktopCapturer, globalShortcut, nativeImage, screen, shell, dialog, webContents} = require('electron');
+const {app, BaseWindow, Menu, Notification, Tray, clipboard, desktopCapturer, globalShortcut, nativeImage, screen, shell, dialog, webContents} = require('electron');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -505,6 +505,29 @@ function handleWillDownload(_event, item, opts = {}) {
   return savePath;
 }
 
+async function writeStcFallbackClipboard(text, fallbackClipboard = clipboard) {
+  const value = String(text ?? '');
+  if (isWaylandSession()) {
+    try {
+      const nativeAddon = addon();
+      if (nativeAddon && typeof nativeAddon.writeClipboardTextExcluded === 'function') {
+        const res = nativeAddon.writeClipboardTextExcluded(value);
+        if (res && res.status === 'ok') {
+          return true;
+        }
+      }
+    } catch (err) {
+      console.warn('[linux] Wayland data-control clipboard write failed, falling back to Electron clipboard:', err?.message || err);
+    }
+  }
+  const targetClipboard = fallbackClipboard || clipboard;
+  if (!targetClipboard || typeof targetClipboard.writeText !== 'function') {
+    throw new Error('Clipboard API unavailable');
+  }
+  await targetClipboard.writeText(value);
+  return true;
+}
+
 function isWaylandSession() {
   return Boolean(process.env.WAYLAND_DISPLAY) || String(process.env.XDG_SESSION_TYPE || '').toLowerCase() === 'wayland';
 }
@@ -776,7 +799,9 @@ function registerMainShortcut() {
 }
 
 function registerStcShortcut() {
-  if (process.env.GEMINI_ENABLE_SPEAK_TO_WINDOW !== 'true') {
+  const env = process.env.GEMINI_ENABLE_SPEAK_TO_WINDOW;
+  const enabled = env === 'true' || (env !== 'false' && typeof setting === 'function' && !!setting('speakToWindowEnabled', false));
+  if (!enabled) {
     if (stcShortcut) globalShortcut.unregister(stcShortcut);
     stcShortcut = null;
     shortcutState.stc = null;
@@ -785,7 +810,7 @@ function registerStcShortcut() {
   const shortcut = setting('stcShortcut', 'Alt+Shift+D');
   const nextAccel = accelerator(shortcut);
   const prev = shortcutState.stc;
-  if (prev && prev.accel === nextAccel && prev.registered && (!nextAccel || globalShortcut.isRegistered(nextAccel))) {
+  if (prev && prev.enabled === enabled && prev.accel === nextAccel && prev.registered && (!nextAccel || globalShortcut.isRegistered(nextAccel))) {
     return;
   }
   if (stcShortcut) globalShortcut.unregister(stcShortcut);
@@ -801,7 +826,7 @@ function registerStcShortcut() {
       console.error('[linux] Cannot register Speak to Window shortcut:', error.message);
     }
   }
-  shortcutState.stc = {accel: stcShortcut, registered};
+  shortcutState.stc = {enabled, accel: stcShortcut, registered};
   emit({cmd: 'HOTKEY_STATUS', slot: 'stc', shortcut, registered, error: registered ? null : 'REGISTRATION_FAILED'});
 }
 
@@ -2034,6 +2059,7 @@ module.exports = {
   sanitizeDownloadFilename,
   resolveUniqueDownloadPath,
   handleWillDownload,
+  writeStcFallbackClipboard,
   updates,
   openSettings,
   offlinePurgeAccount,

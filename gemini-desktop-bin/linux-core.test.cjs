@@ -102,11 +102,17 @@ function loadLinuxWithMocks(t, {extraEnv = {}, electronOverrides = {}, nativeAdd
   let mod;
   try {
     mod = require(linuxPath);
-  } finally {
+  } catch (err) {
     Module._load = origLoad;
+    throw err;
+  } finally {
+    if (nativeAddon === null) {
+      Module._load = origLoad;
+    }
   }
 
   t.after(() => {
+    Module._load = origLoad;
     try { mod.stop?.(); } catch {}
     delete require.cache[linuxPath];
     for (const k of Object.keys(extraEnv)) {
@@ -606,4 +612,164 @@ test('settingsMessages exposes localized close-to-tray strings for all supported
     assert.ok(typeof msgs.linux_close_to_tray_label === 'string' && msgs.linux_close_to_tray_label.length > 0, locale);
     assert.ok(typeof msgs.linux_close_to_tray_desc === 'string' && msgs.linux_close_to_tray_desc.length > 0, locale);
   }
+});
+
+test('registerStcShortcut honors speakToWindowEnabled setting and GEMINI_ENABLE_SPEAK_TO_WINDOW overrides', t => {
+  const makeMockShortcut = () => {
+    const callbacks = new Map();
+    const registered = [];
+    const unregistered = [];
+    return {
+      callbacks,
+      registered,
+      unregistered,
+      api: {
+        register(accel, cb) {
+          registered.push(accel);
+          callbacks.set(accel, cb);
+          return true;
+        },
+        unregister(accel) {
+          unregistered.push(accel);
+          callbacks.delete(accel);
+        },
+        unregisterAll() { callbacks.clear(); },
+        isRegistered: accel => callbacks.has(accel),
+      },
+    };
+  };
+
+  // 1. Env unset + speakToWindowEnabled=true -> registers Alt+Shift+D and reacts to CONFIG_CHANGED toggle
+  {
+    const xdgConfig = makeTempDir(t, 'test-stc-setting-');
+    const sc = makeMockShortcut();
+    const {linux} = loadLinuxWithMocks(t, {
+      extraEnv: {
+        XDG_CONFIG_HOME: xdgConfig,
+        GEMINI_ENABLE_SPEAK_TO_WINDOW: undefined,
+        WAYLAND_DISPLAY: 'wayland-0',
+      },
+      electronOverrides: {globalShortcut: sc.api},
+    });
+    const events = [];
+    const settings = {openAtLogin: false, speakToWindowEnabled: true, stcShortcut: 'Alt+Shift+D'};
+    const getSetting = (k, d) => (Object.prototype.hasOwnProperty.call(settings, k) ? settings[k] : d);
+
+    linux.start(msg => events.push(msg), getSetting, k => k);
+    assert.ok(sc.registered.includes('Alt+Shift+D'));
+    assert.ok(events.some(e => e.cmd === 'HOTKEY_STATUS' && e.slot === 'stc' && e.registered === true));
+
+    events.length = 0;
+    sc.callbacks.get('Alt+Shift+D')?.();
+    assert.deepEqual(events, [{cmd: 'STC_TRIGGER'}]);
+
+    // Turning off via CONFIG_CHANGED unregisters
+    settings.speakToWindowEnabled = false;
+    linux.send({cmd: 'CONFIG_CHANGED', key: 'speakToWindowEnabled', value: false});
+    assert.ok(sc.unregistered.includes('Alt+Shift+D'));
+    assert.equal(sc.callbacks.has('Alt+Shift+D'), false);
+  }
+
+  // 2. GEMINI_ENABLE_SPEAK_TO_WINDOW=true overrides speakToWindowEnabled=false
+  {
+    const xdgConfig = makeTempDir(t, 'test-stc-env-true-');
+    const sc = makeMockShortcut();
+    const {linux} = loadLinuxWithMocks(t, {
+      extraEnv: {
+        XDG_CONFIG_HOME: xdgConfig,
+        GEMINI_ENABLE_SPEAK_TO_WINDOW: 'true',
+      },
+      electronOverrides: {globalShortcut: sc.api},
+    });
+    const settings = {openAtLogin: false, speakToWindowEnabled: false, stcShortcut: 'Ctrl+Shift+D'};
+    linux.start(() => {}, (k, d) => (Object.prototype.hasOwnProperty.call(settings, k) ? settings[k] : d), k => k);
+    assert.ok(sc.registered.includes('Control+Shift+D'));
+  }
+
+  // 3. GEMINI_ENABLE_SPEAK_TO_WINDOW=false overrides speakToWindowEnabled=true
+  {
+    const xdgConfig = makeTempDir(t, 'test-stc-env-false-');
+    const sc = makeMockShortcut();
+    const {linux} = loadLinuxWithMocks(t, {
+      extraEnv: {
+        XDG_CONFIG_HOME: xdgConfig,
+        GEMINI_ENABLE_SPEAK_TO_WINDOW: 'false',
+      },
+      electronOverrides: {globalShortcut: sc.api},
+    });
+    const settings = {openAtLogin: false, speakToWindowEnabled: true, stcShortcut: 'Alt+Shift+D'};
+    linux.start(() => {}, (k, d) => (Object.prototype.hasOwnProperty.call(settings, k) ? settings[k] : d), k => k);
+    assert.equal(sc.registered.includes('Alt+Shift+D'), false);
+  }
+});
+
+test('writeStcFallbackClipboard prefers Wayland data-control native addon and falls back to electron.clipboard', async t => {
+  await t.test('Wayland + native addon succeeds without calling Electron clipboard', async st => {
+    const nativeWrites = [];
+    const electronWrites = [];
+    const {linux} = loadLinuxWithMocks(st, {
+      extraEnv: {WAYLAND_DISPLAY: 'wayland-0', XDG_SESSION_TYPE: 'wayland'},
+      electronOverrides: {clipboard: {writeText: txt => electronWrites.push(txt)}},
+      nativeAddon: {
+        writeClipboardTextExcluded(txt) {
+          nativeWrites.push(txt);
+          return {status: 'ok', sequence: 1};
+        },
+      },
+    });
+    const ok = await linux.writeStcFallbackClipboard('hello wayland');
+    assert.equal(ok, true);
+    assert.deepEqual(nativeWrites, ['hello wayland']);
+    assert.deepEqual(electronWrites, []);
+  });
+
+  await t.test('Wayland + native addon returns failed -> falls back to Electron clipboard', async st => {
+    const nativeWrites = [];
+    const electronWrites = [];
+    const {linux} = loadLinuxWithMocks(st, {
+      extraEnv: {WAYLAND_DISPLAY: 'wayland-0', XDG_SESSION_TYPE: 'wayland'},
+      electronOverrides: {clipboard: {writeText: txt => electronWrites.push(txt)}},
+      nativeAddon: {
+        writeClipboardTextExcluded(txt) {
+          nativeWrites.push(txt);
+          return {status: 'failed', sequence: 0};
+        },
+      },
+    });
+    const ok = await linux.writeStcFallbackClipboard('fallback text');
+    assert.equal(ok, true);
+    assert.deepEqual(nativeWrites, ['fallback text']);
+    assert.deepEqual(electronWrites, ['fallback text']);
+  });
+
+  await t.test('Wayland + native addon throws -> falls back to Electron clipboard', async st => {
+    const electronWrites = [];
+    const {linux} = loadLinuxWithMocks(st, {
+      extraEnv: {WAYLAND_DISPLAY: 'wayland-0', XDG_SESSION_TYPE: 'wayland'},
+      electronOverrides: {clipboard: {writeText: txt => electronWrites.push(txt)}},
+      nativeAddon: new Error('native addon load failure'),
+    });
+    const ok = await linux.writeStcFallbackClipboard('addon missing');
+    assert.equal(ok, true);
+    assert.deepEqual(electronWrites, ['addon missing']);
+  });
+
+  await t.test('X11 -> uses Electron clipboard directly without calling native data-control', async st => {
+    const nativeWrites = [];
+    const electronWrites = [];
+    const {linux} = loadLinuxWithMocks(st, {
+      extraEnv: {WAYLAND_DISPLAY: '', XDG_SESSION_TYPE: 'x11'},
+      electronOverrides: {clipboard: {writeText: txt => electronWrites.push(txt)}},
+      nativeAddon: {
+        writeClipboardTextExcluded(txt) {
+          nativeWrites.push(txt);
+          return {status: 'ok', sequence: 1};
+        },
+      },
+    });
+    const ok = await linux.writeStcFallbackClipboard('hello x11');
+    assert.equal(ok, true);
+    assert.deepEqual(nativeWrites, []);
+    assert.deepEqual(electronWrites, ['hello x11']);
+  });
 });
