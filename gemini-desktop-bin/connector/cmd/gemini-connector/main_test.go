@@ -212,3 +212,9 @@ func TestToolLogDetailEnvOverrideAndPrecedence(t *testing.T) {
 		t.Fatalf("invalid env var must fall back to off, got (%q, %v)", o3.ToolLogDetail, err)
 	}
 }
+
+func TestExitCodeConstantsMatch1287(t *testing.T) {
+	if exitCodePipeInUse != 64 {
+		t.Fatalf("exitCodePipeInUse = %d, want 64", exitCodePipeInUse)
+	}
+}

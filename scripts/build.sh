@@ -181,6 +181,13 @@ stage_app() {
   install -Dm644 "${SRC_DIR}/linux-auth.cjs" "${app_dir}/src/linux-auth.cjs"
   install -Dm644 "${SRC_DIR}/linux-userscripts.cjs" "${app_dir}/src/linux-userscripts.cjs"
   install -Dm644 "${SRC_DIR}/linux-settings-userscripts.js" "${app_dir}/src/settings/linux-settings-userscripts.js"
+  install -Dm644 "${SRC_DIR}/linux-whats-new.cjs" "${app_dir}/src/linux-whats-new.cjs"
+  install -Dm644 "${SRC_DIR}/release-notes.json" "${app_dir}/release-notes.json"
+  local wn_file
+  for wn_file in "${SRC_DIR}/whats_new/"*; do
+    [[ -f "$wn_file" ]] || continue
+    install -Dm644 "$wn_file" "${app_dir}/src/whats_new/$(basename "$wn_file")"
+  done
   local builtin
   for builtin in "${REPO_ROOT}/userscripts/"*.js; do
     [[ -f "$builtin" ]] || continue
@@ -216,6 +223,10 @@ stage_app() {
   node --check "${app_dir}/src/linux-auth.cjs"
   node --check "${app_dir}/src/linux-userscripts.cjs"
   node --check "${app_dir}/src/settings/linux-settings-userscripts.js"
+  node --check "${app_dir}/src/linux-whats-new.cjs"
+  node --check "${app_dir}/src/whats_new/whats_new.js"
+  node --check "${app_dir}/src/whats_new/whats_new_preload.js"
+  node -e 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"))' "${app_dir}/release-notes.json"
   for builtin in "${app_dir}/userscripts/"*.js; do
     [[ -f "$builtin" ]] || continue
     node --check "$builtin"
@@ -443,6 +454,10 @@ cmd_test() {
   node --check "${SRC_DIR}/linux-auth.cjs"
   node --check "${SRC_DIR}/linux-userscripts.cjs"
   node --check "${SRC_DIR}/linux-settings-userscripts.js"
+  node --check "${SRC_DIR}/linux-whats-new.cjs"
+  node --check "${SRC_DIR}/whats_new/whats_new.js"
+  node --check "${SRC_DIR}/whats_new/whats_new_preload.js"
+  node -e 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"))' "${SRC_DIR}/release-notes.json"
   local builtin
   for builtin in "${REPO_ROOT}/userscripts/"*.js; do
     [[ -f "$builtin" ]] || continue
@@ -450,6 +465,12 @@ cmd_test() {
   done
   node --test "${SRC_DIR}/linux-userscripts.test.cjs"
   node --test "${SRC_DIR}/linux-render-throttle.test.cjs"
+  node --test "${SRC_DIR}/linux-whats-new.test.cjs"
+  if command -v uv >/dev/null 2>&1; then
+    uv run python -m unittest discover -s "${REPO_ROOT}/scripts" -p 'test_*.py'
+  else
+    python3 -m unittest discover -s "${REPO_ROOT}/scripts" -p 'test_*.py'
+  fi
   ensure_go_deps
   echo "Running Go connector tests..."
   (
@@ -588,25 +609,41 @@ console.log("Dev N-API check OK:", ping, "electron=" + process.versions.electron
     )
     local tail_pid=""
     local app_pid=""
+    local cleaned_up=0
     tail -n 0 -F "${state_dir}/connector.log" "${state_dir}/logs/gemini.log" 2>/dev/null &
     tail_pid=$!
 
     _dev_cleanup() {
-      if [[ -n "$tail_pid" ]]; then
-        kill "$tail_pid" 2>/dev/null || true
+      if [[ "$cleaned_up" -eq 1 ]]; then
+        return 0
       fi
+      cleaned_up=1
       if [[ -n "$app_pid" ]] && kill -0 "$app_pid" 2>/dev/null; then
         kill -TERM "$app_pid" 2>/dev/null || true
+        local _wait_i=0
+        while [[ "$_wait_i" -lt 30 ]] && kill -0 "$app_pid" 2>/dev/null; do
+          sleep 0.1
+          _wait_i=$((_wait_i + 1))
+        done
+        if kill -0 "$app_pid" 2>/dev/null; then
+          kill -KILL "$app_pid" 2>/dev/null || true
+        fi
+        wait "$app_pid" 2>/dev/null || true
+      fi
+      if [[ -n "$tail_pid" ]]; then
+        kill "$tail_pid" 2>/dev/null || true
+        wait "$tail_pid" 2>/dev/null || true
       fi
     }
-    trap '_dev_cleanup' EXIT INT TERM
+    trap '_dev_cleanup' EXIT
+    trap '_dev_cleanup; exit 130' INT
+    trap '_dev_cleanup; exit 143' TERM
 
     "$electron_bin" "${dev_dir}/app" "${user_data_args[@]}" "${dev_flags[@]}" "${flags[@]}" "${extra_args[@]}" "$@" &
     app_pid=$!
     local rc=0
     wait "$app_pid" || rc=$?
     _dev_cleanup
-    wait "$tail_pid" 2>/dev/null || true
     trap - EXIT INT TERM
     return "$rc"
   fi

@@ -2,7 +2,7 @@
 
 中文 | [English](README.en.md)
 
-Google 官方 Gemini 桌面应用的非官方 Linux 移植版，支持 `x86_64` 与 `arm64`（`aarch64`）。项目以 Windows Teamfood `1.25.4` 为上游，通过 Electron 运行官方应用资源，并用 Rust 原生模块和 Go 连接器实现 Linux 桌面集成与本地 Tasks。
+Google 官方 Gemini 桌面应用的非官方 Linux 移植版，支持 `x86_64` 与 `arm64`（`aarch64`）。项目以 Windows Teamfood `1.28.7` 为上游，通过 Electron 运行官方应用资源，并用 Rust 原生模块和 Go 连接器实现 Linux 桌面集成、本地 Tasks 与电脑控制。
 
 ## 安装
 
@@ -24,6 +24,20 @@ yay -S gemini-desktop-linux-git   # 开发版（跟踪最新 main 分支）
 | 支持 AppImage 的发行版 | `.AppImage` | `chmod +x ./Gemini-Desktop-*.AppImage` 后直接运行 |
 
 安装后从应用菜单打开 **Gemini**，或运行 `gemini-desktop`。上游内置更新已关闭，请通过原安装渠道更新。
+
+## 功能与入口速查
+
+| 功能 | 入口位置 | 默认状态 |
+| --- | --- | --- |
+| 桌面版设置 | 左下角设置 → 桌面版设置 / 系统托盘 / `--open-settings` | 常驻可见 |
+| 更新内容与功能指南 | 升级后首次打开自动弹出一次 / 设置 → 关于 / 系统托盘 | 按版本自动一次 |
+| 本地 Tasks 与关联目录 | 设置 → Tasks | 按账号授权后可用 |
+| Linux 电脑控制（X11 / Wayland） | 设置 → Tasks → 控制电脑（运行中 `Ctrl+Shift+Esc` 或托盘急停） | 默认关闭 |
+| 内置脚本（4 个） | 设置 → 脚本 → 内置脚本（含 `wide-chat`、`export-chat`、`auto-allow-actions`、`default-tasks-mode`） | 全部默认关闭 |
+| 自定义用户脚本 | 设置 → 脚本 → 自定义脚本（`~/.config/gemini-desktop/userscripts/*.js`） | 默认关闭 |
+| Mini Chat 与全局快捷键 | 设置 → 常规（默认主窗口快捷键 `Alt+G`） | `Alt+G` 默认开启 |
+| 窗口捕获权限 | 设置 → 隐私 → 窗口捕获 | 按需授权 |
+| 开发者工具菜单 / 本地 CDP | 设置 → 脚本 → 开发者工具 | 默认关闭 |
 
 ## 桌面功能
 

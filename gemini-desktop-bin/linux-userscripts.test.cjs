@@ -74,25 +74,29 @@ test('parseScriptMetadata parses headers and falls back safely', () => {
     '// @name Auto Confirm',
     '// @description Automatically confirms safe prompts',
     '// @target minichat',
+    '// @run-at document-start',
     'console.log(1);',
   ].join('\n');
   assert.deepEqual(userscripts.parseScriptMetadata(full, 'auto.js'), {
     name: 'Auto Confirm',
     description: 'Automatically confirms safe prompts',
     target: 'minichat',
+    runAt: 'document-start',
   });
 
-  const invalidTarget = '// @target sidebar\n// @name Bad Target\n';
+  const invalidTarget = '// @target sidebar\n// @run-at invalid-phase\n// @name Bad Target\n';
   assert.deepEqual(userscripts.parseScriptMetadata(invalidTarget, 'bad.js'), {
     name: 'Bad Target',
     description: '',
     target: 'all',
+    runAt: 'document-idle',
   });
 
   assert.deepEqual(userscripts.parseScriptMetadata('console.log(1);', 'plain.js'), {
     name: 'plain.js',
     description: '',
     target: 'all',
+    runAt: 'document-idle',
   });
 });
 
@@ -937,6 +941,9 @@ test('bundled built-in scripts have valid metadata, i18n, and syntax', () => {
     assert.ok(filenames.includes('wide-chat.js'));
     assert.ok(filenames.includes('export-chat.js'));
     assert.ok(filenames.includes('auto-allow-actions.js'));
+    assert.ok(filenames.includes('default-tasks-mode.js'));
+    assert.ok(filenames.includes('task-thinking-level.js'));
+    assert.ok(filenames.includes('continue-in-new-task.js'));
 
     const messages = mgr.getState().messages;
     assert.ok(messages.btn_wrap_on && messages.btn_wrap_on.length > 0, `${locale} should define btn_wrap_on`);
@@ -946,6 +953,7 @@ test('bundled built-in scripts have valid metadata, i18n, and syntax', () => {
       assert.ok(s.name && s.name !== s.filename, `${s.filename} (${locale}) should have localized @name`);
       assert.ok(s.description && s.description.length > 0, `${s.filename} (${locale}) should have @description`);
       assert.ok(['all', 'main', 'minichat'].includes(s.target), `${s.filename} has valid @target`);
+      assert.ok(['document-idle', 'document-start'].includes(s.runAt), `${s.filename} has valid @run-at`);
       if (s.filename === 'export-chat.js') {
         assert.equal(s.target, 'main');
         assert.match(s.description, /top-right menu|右上角/);
@@ -953,6 +961,17 @@ test('bundled built-in scripts have valid metadata, i18n, and syntax', () => {
       if (s.filename === 'auto-allow-actions.js') {
         assert.equal(s.target, 'all');
         assert.match(s.description, /bottom-left toolbar|左下角/);
+      }
+      if (s.filename === 'default-tasks-mode.js') {
+        assert.equal(s.target, 'all');
+      }
+      if (s.filename === 'task-thinking-level.js') {
+        assert.equal(s.target, 'all');
+        assert.equal(s.runAt, 'document-start');
+      }
+      if (s.filename === 'continue-in-new-task.js') {
+        assert.equal(s.target, 'main');
+        assert.equal(s.runAt, 'document-idle');
       }
       const source = fs.readFileSync(path.join(realBuiltinDir, s.filename), 'utf8');
       const wrapped = userscripts.buildScriptCode({...s, source}, 'main', locale);
@@ -1990,6 +2009,163 @@ test('built-in auto-allow-actions.js avoids redundant full-DOM walks, style flus
   wc._window.__geminiUserscripts.cleanupAll();
 });
 
+test('built-in auto-allow-actions.js skips remote computer / cloud sandbox approval prompts while preserving local approvals', async t => {
+  const realBuiltinDir = path.join(__dirname, '..', 'userscripts');
+  const {env} = makeTempEnv(t);
+  const appEmitter = new EventEmitter();
+  appEmitter.getLocale = () => 'zh_CN';
+
+  const mgr = userscripts._createManagerForTests({
+    env,
+    builtinDir: realBuiltinDir,
+    electron: {app: appEmitter},
+    console: {log() {}, warn() {}, error() {}},
+  });
+  mgr.saveConfig({enabled: false, autoReload: false, enabledBuiltins: ['auto-allow-actions.js']});
+
+  const wc = makeVmWebContents('https://gemini.google.com/app/chat-remote-guard');
+  t.after(() => { try { wc._window.__geminiUserscripts?.cleanupAll?.(); } catch {} });
+  const {document, MiniElement, MiniText} = createMiniDomStub();
+  const h = (tag, attrs = {}, children = []) => {
+    const el = new MiniElement(tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      if (k === 'class') el.className = v;
+      else if (k === 'id') el.id = v;
+      else el.setAttribute(k, v);
+    }
+    for (const c of children) {
+      el.appendChild(typeof c === 'string' ? new MiniText(c) : c);
+    }
+    return el;
+  };
+
+  const clicks = [];
+  const trackBtn = (name, label) => {
+    const btn = h('button', {}, [label]);
+    btn.addEventListener('click', () => clicks.push(name));
+    return btn;
+  };
+
+  // 1. Real Gemini English remote computer inline prompt
+  const enRemoteTurn = h('model-response', {}, [
+    h('div', {}, [
+      h('p', {}, ['Let Gemini run this task on a remote computer with network access?']),
+      h('p', {}, ['ls -la /working_dir/c_2821c200a3010c70']),
+      h('p', {}, ['This chat includes information from your Mac.']),
+      h('div', {}, [
+        trackBtn('en-once', 'Allow once'),
+        trackBtn('en-chat', 'Allow for this chat'),
+      ]),
+    ]),
+  ]);
+
+  // 2. zh-CN and zh-TW remote computer inline prompts
+  const zhCnRemoteTurn = h('model-response', {}, [
+    h('div', {}, [
+      h('p', {}, ['允许 Gemini 在具有网络访问权限的远程计算机上运行此任务吗？']),
+      h('div', {}, [trackBtn('zh-cn-chat', '在此对话中允许')]),
+    ]),
+  ]);
+  const zhTwRemoteTurn = h('model-response', {}, [
+    h('div', {}, [
+      h('p', {}, ['允許 Gemini 在具有網路存取權限的遠端電腦上執行此任務嗎？']),
+      h('div', {}, [trackBtn('zh-tw-chat', '允許在此對話中使用')]),
+    ]),
+  ]);
+
+  // 3. Modal [role="dialog"] mentioning remote computer / cloud sandbox
+  const remoteDialog = h('div', {role: 'dialog'}, [
+    h('p', {}, ['Run this command in a cloud sandbox on a remote computer?']),
+    trackBtn('dialog-chat', 'Allow for this chat'),
+  ]);
+
+  // 4. Long model-response (> 1000 chars before nested remote-computer consent card with footer label > 12 chars)
+  const longRemoteTurn = h('model-response', {}, [
+    h('div', {}, ['Thinking step details. '.repeat(60)]),
+    h('div', {}, [
+      h('p', {}, ['Let Gemini run this task on a remote computer with network access?']),
+      h('div', {}, [
+        h('span', {}, ['Footer confirmation notice']),
+        h('div', {}, [trackBtn('long-chat', 'Allow for this chat')]),
+      ]),
+    ]),
+  ]);
+
+  // 5. False-positive guard: casual prose mentions 云端沙箱 / remote computer, separate local card
+  const casualProseTurn = h('model-response', {}, [
+    h('p', {}, ['刚刚排查了云端沙箱和 remote computer 的区别，下面直接操作本地目录。']),
+    h('div', {}, [
+      h('p', {}, ['Allow Gemini to run command on this computer?']),
+      h('div', {}, [trackBtn('local-card-chat', 'Allow for this chat')]),
+    ]),
+  ]);
+
+  // 6. Turn-isolation guard: later turn with normal local approval button
+  const laterLocalTurn = h('model-response', {}, [
+    h('div', {}, [trackBtn('later-always', '始终允许')]),
+  ]);
+
+  const chatWin = h('chat-window', {}, [
+    enRemoteTurn,
+    zhCnRemoteTurn,
+    zhTwRemoteTurn,
+    longRemoteTurn,
+    casualProseTurn,
+    laterLocalTurn,
+  ]);
+  document.body.appendChild(chatWin);
+  document.body.appendChild(remoteDialog);
+
+  class FakeCSSStyleSheet { replaceSync() {} }
+  class FakeMutationObserver {
+    constructor(cb) { this.cb = cb; }
+    observe() {}
+    disconnect() {}
+  }
+
+  const origConfirmCalls = [];
+  function origConfirm(msg) {
+    origConfirmCalls.push(msg);
+    return false;
+  }
+
+  const storageMap = new Map([
+    ['gemini-userscript:auto-allow-actions:config', JSON.stringify({clickDelayMs: 10})],
+  ]);
+
+  Object.assign(wc._ctx, {
+    document,
+    location: {href: 'https://gemini.google.com/app/chat-remote-guard', pathname: '/app/chat-remote-guard'},
+    innerWidth: 1280,
+    innerHeight: 800,
+    setInterval,
+    clearInterval,
+    CSSStyleSheet: FakeCSSStyleSheet,
+    MutationObserver: FakeMutationObserver,
+    getComputedStyle: () => ({display: 'inline-flex', visibility: 'visible', pointerEvents: 'auto', opacity: '1'}),
+    localStorage: {
+      getItem: k => (storageMap.has(k) ? storageMap.get(k) : null),
+      setItem: (k, v) => storageMap.set(k, String(v)),
+    },
+  });
+  wc._window.confirm = origConfirm;
+  wc._window.self = wc._window;
+  wc._window.top = wc._window;
+
+  await mgr.injectIntoWebContents(wc);
+  await new Promise(r => setTimeout(r, 200));
+
+  assert.deepEqual(clicks.sort(), ['later-always', 'local-card-chat']);
+
+  // 7. Native window.confirm guards
+  assert.equal(wc._window.confirm('Let Gemini run this task on a remote computer?'), false);
+  assert.equal(origConfirmCalls.length, 1);
+  assert.equal(wc._window.confirm('Allow local tool execution?'), true);
+  assert.equal(origConfirmCalls.length, 1);
+
+  wc._window.__geminiUserscripts.cleanupAll();
+});
+
 test('built-in export-chat.js skips streaming chat mutations and debounces menu injection', async t => {
   const realBuiltinDir = path.join(__dirname, '..', 'userscripts');
   const {env} = makeTempEnv(t);
@@ -2076,4 +2252,1059 @@ test('built-in export-chat.js skips streaming chat mutations and debounces menu 
   assert.ok(dynMenu.querySelector('#gdu-export-menu-item'), 'export menu item should be injected after debounce');
 
   wc._window.__geminiUserscripts.cleanupAll();
+});
+
+test('built-in default-tasks-mode.js switches main and minichat to Tasks mode, respects manual override, resets on route/minichat reset, skips streaming mutations, and cleans up', async t => {
+  const realBuiltinDir = path.join(__dirname, '..', 'userscripts');
+
+  function makeToggle(h) {
+    const chatBtn = h('button', {'aria-pressed': 'true'}, ['对话']);
+    const chatSeg = h('gem-segmented-button', {
+      'data-value': '0',
+      class: 'gem-segmented-button gem-segmented-button-selected',
+    }, [chatBtn]);
+    const tasksBtn = h('button', {'aria-pressed': 'false'}, ['任务']);
+    const tasksSeg = h('gem-segmented-button', {
+      'data-value': '40',
+      class: 'gem-segmented-button',
+    }, [tasksBtn]);
+
+    const selectMode = isTasks => {
+      chatBtn.setAttribute('aria-pressed', isTasks ? 'false' : 'true');
+      tasksBtn.setAttribute('aria-pressed', isTasks ? 'true' : 'false');
+      if (isTasks) {
+        chatSeg.classList.remove('gem-segmented-button-selected');
+        tasksSeg.classList.add('gem-segmented-button-selected');
+      } else {
+        tasksSeg.classList.remove('gem-segmented-button-selected');
+        chatSeg.classList.add('gem-segmented-button-selected');
+      }
+    };
+
+    let tasksClicks = 0;
+    tasksBtn.onClickHook = () => {
+      tasksClicks++;
+      selectMode(true);
+    };
+    chatBtn.onClickHook = () => {
+      selectMode(false);
+    };
+
+    const toggle = h('chat-spark-toggle', {}, [
+      h('gem-segmented-button-row', {}, [
+        h('div', {class: 'gem-segmented-button-row-channel'}, [chatSeg, tasksSeg]),
+      ]),
+    ]);
+
+    return {toggle, chatBtn, tasksBtn, chatSeg, tasksSeg, selectMode, getTasksClicks: () => tasksClicks};
+  }
+
+  function setupDomAndTimers(url, extraWin = {}) {
+    const {document, MiniElement, MiniText} = createMiniDomStub();
+    const h = (tag, attrs = {}, children = []) => {
+      const el = new MiniElement(tag);
+      for (const [k, v] of Object.entries(attrs)) {
+        if (k === 'class') el.className = v;
+        else if (k === 'id') el.id = v;
+        else el.setAttribute(k, v);
+      }
+      for (const c of children) {
+        el.appendChild(typeof c === 'string' ? new MiniText(c) : c);
+      }
+      return el;
+    };
+
+    let observer = null;
+    let observerDisconnected = false;
+    class FakeMutationObserver {
+      constructor(cb) { this.cb = cb; observer = this; }
+      observe() {}
+      disconnect() { observerDisconnected = true; }
+    }
+
+    const winListeners = new Map();
+    const locationObj = {href: url};
+    const origQs = document.querySelector.bind(document);
+    let qsCalls = 0;
+    document.querySelector = sel => {
+      qsCalls++;
+      return origQs(sel);
+    };
+
+    return {
+      document,
+      h,
+      locationObj,
+      winListeners,
+      getObserver: () => observer,
+      isObserverDisconnected: () => observerDisconnected,
+      getQsCalls: () => qsCalls,
+      resetQsCalls: () => { qsCalls = 0; },
+      simulateUserClick(btn) {
+        for (const fn of [...(document._listeners.get('click') || [])]) {
+          fn({target: btn});
+        }
+        btn.click();
+      },
+      ctxProps: {
+        document,
+        location: locationObj,
+        MutationObserver: FakeMutationObserver,
+        addEventListener(type, fn) {
+          if (!winListeners.has(type)) winListeners.set(type, new Set());
+          winListeners.get(type).add(fn);
+        },
+        removeEventListener(type, fn) {
+          winListeners.get(type)?.delete(fn);
+        },
+        ...extraWin,
+      },
+    };
+  }
+
+  // 1. Main window (/app): auto-switch, fast streaming no-op, manual override, SPA route reset
+  {
+    const {env} = makeTempEnv(t);
+    const appEmitter = new EventEmitter();
+    appEmitter.getLocale = () => 'zh_CN';
+    const mgr = userscripts._createManagerForTests({
+      env,
+      builtinDir: realBuiltinDir,
+      electron: {app: appEmitter},
+      console: {log() {}, warn() {}, error() {}},
+    });
+    mgr.saveConfig({enabled: false, autoReload: false, enabledBuiltins: ['default-tasks-mode.js']});
+
+    const wc = makeVmWebContents('https://gemini.google.com/app');
+    t.after(() => { try { wc._window.__geminiUserscripts?.cleanupAll?.(); } catch {} });
+
+    const dom = setupDomAndTimers('https://gemini.google.com/app');
+    const first = makeToggle(dom.h);
+    dom.document.body.appendChild(first.toggle);
+    Object.assign(wc._ctx, dom.ctxProps);
+
+    await mgr.injectIntoWebContents(wc);
+    await new Promise(r => setTimeout(r, 120));
+
+    assert.equal(first.getTasksClicks(), 1);
+    assert.equal(first.tasksBtn.getAttribute('aria-pressed'), 'true');
+    assert.equal(first.chatBtn.getAttribute('aria-pressed'), 'false');
+
+    // Streaming DOM mutations while handled must perform zero querySelector scans
+    dom.resetQsCalls();
+    const streamSpan = dom.h('span', {}, ['streaming']);
+    dom.document.body.appendChild(streamSpan);
+    dom.getObserver().cb([{type: 'childList', target: dom.document.body, addedNodes: [streamSpan]}]);
+    await new Promise(r => setTimeout(r, 120));
+    assert.equal(dom.getQsCalls(), 0, 'streaming mutations must short-circuit without querySelector');
+    assert.equal(first.getTasksClicks(), 1);
+
+    // User manually switches back to Chat mode -> must not auto-revert
+    dom.simulateUserClick(first.chatBtn);
+    assert.equal(first.chatBtn.getAttribute('aria-pressed'), 'true');
+    assert.equal(first.tasksBtn.getAttribute('aria-pressed'), 'false');
+    dom.getObserver().cb([{type: 'childList', target: dom.document.body, addedNodes: []}]);
+    await new Promise(r => setTimeout(r, 120));
+    assert.equal(first.chatBtn.getAttribute('aria-pressed'), 'true');
+    assert.equal(first.getTasksClicks(), 1);
+
+    // SPA navigation to new conversation (/app/conv-1 -> /app) resets session and switches again
+    dom.locationObj.href = 'https://gemini.google.com/app/conv-1';
+    for (const fn of [...(dom.winListeners.get('popstate') || [])]) fn();
+    first.selectMode(false);
+    await new Promise(r => setTimeout(r, 120));
+    assert.equal(first.tasksBtn.getAttribute('aria-pressed'), 'true');
+    assert.equal(first.getTasksClicks(), 2);
+
+    wc._window.__geminiUserscripts.cleanupAll();
+    assert.equal(dom.isObserverDisconnected(), true);
+    assert.equal(dom.document._listeners.get('click')?.size || 0, 0);
+    assert.equal(dom.winListeners.get('popstate')?.size || 0, 0);
+  }
+
+  // 2. Mini Chat (/mini): auto-switch, keep manual override across onMiniChatShown, re-apply on onResetMiniChat
+  {
+    const {env} = makeTempEnv(t);
+    const appEmitter = new EventEmitter();
+    appEmitter.getLocale = () => 'zh_CN';
+    const mgr = userscripts._createManagerForTests({
+      env,
+      builtinDir: realBuiltinDir,
+      electron: {app: appEmitter},
+      console: {log() {}, warn() {}, error() {}},
+    });
+    mgr.saveConfig({enabled: false, autoReload: false, enabledBuiltins: ['default-tasks-mode.js']});
+
+    const wc = makeVmWebContents('https://gemini.google.com/mini');
+    t.after(() => { try { wc._window.__geminiUserscripts?.cleanupAll?.(); } catch {} });
+
+    let resetCb = null;
+    let shownCb = null;
+    let unsubResetCalled = 0;
+    let unsubShownCalled = 0;
+    const dom = setupDomAndTimers('https://gemini.google.com/mini', {
+      geminiNative: {
+        onResetMiniChat(cb) {
+          resetCb = cb;
+          return () => { unsubResetCalled++; };
+        },
+        onMiniChatShown(cb) {
+          shownCb = cb;
+          return () => { unsubShownCalled++; };
+        },
+      },
+    });
+    const mini = makeToggle(dom.h);
+    dom.document.body.appendChild(mini.toggle);
+    Object.assign(wc._ctx, dom.ctxProps);
+
+    await mgr.injectIntoWebContents(wc);
+    await new Promise(r => setTimeout(r, 120));
+    assert.equal(mini.getTasksClicks(), 1);
+    assert.equal(mini.tasksBtn.getAttribute('aria-pressed'), 'true');
+
+    // Manual switch back to Chat persists across hide/show without reset
+    dom.simulateUserClick(mini.chatBtn);
+    assert.equal(mini.chatBtn.getAttribute('aria-pressed'), 'true');
+    shownCb();
+    await new Promise(r => setTimeout(r, 120));
+    assert.equal(mini.chatBtn.getAttribute('aria-pressed'), 'true');
+    assert.equal(mini.getTasksClicks(), 1);
+
+    // onResetMiniChat resets reused toggle back to Chat -> script switches it back to Tasks
+    mini.selectMode(false);
+    resetCb();
+    await new Promise(r => setTimeout(r, 320));
+    assert.equal(mini.tasksBtn.getAttribute('aria-pressed'), 'true');
+    assert.equal(mini.getTasksClicks(), 2);
+
+    wc._window.__geminiUserscripts.cleanupAll();
+    assert.equal(unsubResetCalled, 1);
+    assert.equal(unsubShownCalled, 1);
+  }
+});
+
+test('document-start scripts use early IPC, skip duplicate dom-ready injection, respect guards, and reload matching views on toggle', async t => {
+  const {env, builtinDir} = makeTempEnv(t);
+  const appEmitter = new EventEmitter();
+  appEmitter.getLocale = () => 'en';
+  const ipcListeners = new Map();
+  const ipcMain = {
+    on(channel, fn) {
+      ipcListeners.set(channel, fn);
+    },
+  };
+  const mgr = userscripts._createManagerForTests({
+    env,
+    builtinDir,
+    electron: {app: appEmitter, ipcMain},
+    console: {log() {}, warn() {}, error() {}},
+  });
+  const dir = mgr.userscriptsDir();
+  fs.mkdirSync(dir, {recursive: true});
+  fs.writeFileSync(
+    path.join(builtinDir, 'early.js'),
+    [
+      '// @name Early Builtin',
+      '// @target main',
+      '// @run-at document-start',
+      'window.__earlyRuns = (window.__earlyRuns || 0) + 1;',
+      'return () => { window.__earlyCleaned = (window.__earlyCleaned || 0) + 1; };',
+    ].join('\n'),
+    'utf8'
+  );
+  fs.writeFileSync(
+    path.join(builtinDir, 'idle.js'),
+    [
+      '// @name Idle Builtin',
+      '// @target all',
+      'window.__idleRuns = (window.__idleRuns || 0) + 1;',
+    ].join('\n'),
+    'utf8'
+  );
+
+  mgr.init();
+  const handlers = new Map();
+  mgr.registerSettingsIpc({handleIpc: (ch, fn) => handlers.set(ch, fn)}, () => true);
+
+  const mainWc = makeVmWebContents('https://gemini.google.com/app');
+  mainWc.mainFrame = {url: 'https://gemini.google.com/app'};
+  let mainReloads = 0;
+  mainWc.reload = () => {
+    mainReloads++;
+    delete mainWc._window.__earlyRuns;
+    delete mainWc._window.__earlyCleaned;
+    delete mainWc._window.__idleRuns;
+  };
+
+  const miniWc = makeVmWebContents('https://gemini.google.com/mini');
+  miniWc.mainFrame = {url: 'https://gemini.google.com/mini'};
+  let miniReloads = 0;
+  miniWc.reload = () => { miniReloads++; };
+
+  mgr.attachWebContents(mainWc);
+  mgr.attachWebContents(miniWc);
+
+  // Toggling idle script does NOT reload views.
+  const idleOn = await handlers.get('settings:set-userscripts-config')(
+    {},
+    {toggleScript: {id: 'builtin:idle.js', filename: 'idle.js', enabled: true}}
+  );
+  assert.equal(idleOn.reloadedViews, undefined);
+  assert.equal(mainReloads, 0);
+  assert.equal(miniReloads, 0);
+
+  // Toggling document-start script (@target main) reloads main only.
+  const earlyOn = await handlers.get('settings:set-userscripts-config')(
+    {},
+    {toggleScript: {id: 'builtin:early.js', filename: 'early.js', enabled: true}}
+  );
+  assert.equal(earlyOn.reloadedViews, 1);
+  assert.equal(mainReloads, 1);
+  assert.equal(miniReloads, 0);
+
+  // Early IPC rejects subframes and disallowed URLs.
+  const getEarly = ipcListeners.get('linux:get-early-userscripts');
+  const sendResult = ipcListeners.get('linux:early-userscript-result');
+  const subframeEv = {sender: mainWc, senderFrame: {url: 'https://gemini.google.com/app'}};
+  getEarly(subframeEv, 'https://gemini.google.com/app');
+  assert.equal(subframeEv.returnValue, null);
+
+  const evilEv = {sender: mainWc, senderFrame: {url: 'https://evil.example/'}};
+  mainWc.mainFrame = evilEv.senderFrame;
+  getEarly(evilEv, 'https://evil.example/');
+  assert.equal(evilEv.returnValue, null);
+
+  mainWc.mainFrame = {url: 'https://gemini.google.com/app'};
+  const mainEv = {sender: mainWc, senderFrame: mainWc.mainFrame};
+  getEarly(mainEv, 'https://gemini.google.com/app');
+  assert.ok(mainEv.returnValue.bootstrap);
+  assert.deepEqual(mainEv.returnValue.scripts.map(s => s.id), ['builtin:early.js']);
+
+  // Mini Chat does not receive @target main early script.
+  const miniEv = {sender: miniWc, senderFrame: miniWc.mainFrame};
+  getEarly(miniEv, 'https://gemini.google.com/mini');
+  assert.equal(miniEv.returnValue.bootstrap, '');
+  assert.deepEqual(miniEv.returnValue.scripts, []);
+
+  // Execute early payload synchronously in main world, then fire dom-ready injection.
+  await mainWc.executeJavaScript(mainEv.returnValue.bootstrap);
+  const earlyRes = await mainWc.executeJavaScript(mainEv.returnValue.scripts[0].code);
+  assert.equal(earlyRes.ok, true);
+  assert.equal(mainWc._window.__earlyRuns, 1);
+
+  await mgr.injectIntoWebContents(mainWc, {forceReload: false, cleanupWhenDisabled: false});
+  // dom-ready keeps early script alive and does NOT re-execute it, while running idle script.
+  assert.equal(mainWc._window.__earlyRuns, 1);
+  assert.equal(mainWc._window.__earlyCleaned || 0, 0);
+  assert.equal(mainWc._window.__idleRuns, 1);
+
+  // Result reporting only accepts IDs actually served to that WebContents.
+  sendResult(mainEv, {id: 'builtin:idle.js', ok: false, error: 'spoofed'});
+  assert.equal(mgr._lastErrors.get('builtin:idle.js'), undefined);
+  sendResult(mainEv, {id: 'builtin:early.js', ok: false, error: 'boom'});
+  assert.equal(mgr._lastErrors.get('builtin:early.js'), 'boom');
+  sendResult(mainEv, {id: 'builtin:early.js', ok: true});
+  assert.equal(mgr._lastErrors.get('builtin:early.js'), undefined);
+
+  // Crash guard blocks early scripts until resumed.
+  mainWc.emit('render-process-gone', {}, {reason: 'crashed'});
+  const pausedEv = {sender: mainWc, senderFrame: mainWc.mainFrame};
+  getEarly(pausedEv, 'https://gemini.google.com/app');
+  assert.equal(pausedEv.returnValue.bootstrap, '');
+  assert.deepEqual(pausedEv.returnValue.scripts, []);
+
+  // Resuming crash guard reloads matching view.
+  const resumed = await handlers.get('settings:set-userscripts-config')({}, {resumeCrashGuard: true});
+  assert.equal(resumed.reloadedViews, 1);
+  assert.equal(mainReloads, 2);
+
+  // Disabling early script reloads the view so unmodified page is restored.
+  const earlyOff = await handlers.get('settings:set-userscripts-config')(
+    {},
+    {toggleScript: {id: 'builtin:early.js', filename: 'early.js', enabled: false}}
+  );
+  assert.equal(earlyOff.reloadedViews, 1);
+  assert.equal(mainReloads, 3);
+  assert.equal(miniReloads, 0);
+});
+
+test('built-in task-thinking-level.js unlocks Task policies in rt=c and JSON responses, matches Stc parser, and cleans up', async t => {
+  const realBuiltinDir = path.join(__dirname, '..', 'userscripts');
+  const {env} = makeTempEnv(t);
+  const appEmitter = new EventEmitter();
+  appEmitter.getLocale = () => 'zh_CN';
+  const mgr = userscripts._createManagerForTests({
+    env,
+    builtinDir: realBuiltinDir,
+    electron: {app: appEmitter},
+    console: {log() {}, warn() {}, error() {}},
+  });
+  mgr.saveConfig({enabled: false, autoReload: false, enabledBuiltins: ['task-thinking-level.js']});
+
+  function encodeChunk(frames) {
+    const body = '\n' + JSON.stringify(frames) + '\n';
+    return String(body.length) + body;
+  }
+
+  // Exact reproduction of Gemini Web's Ttc/Stc parser.
+  function parseWithStc(raw) {
+    assert.ok(raw.startsWith(")]}'\n\n"));
+    let pos = 6;
+    const out = [];
+    while (pos < raw.length) {
+      const nl = raw.indexOf('\n', pos);
+      assert.notEqual(nl, -1, 'expected newline after chunk length');
+      const lenStr = raw.slice(pos, nl);
+      const len = Number(lenStr);
+      assert.ok(Number.isInteger(len) && len > 0, `invalid chunk length: ${lenStr}`);
+      assert.ok(nl + len <= raw.length, `chunk overflows body: ${nl} + ${len} > ${raw.length}`);
+      const chunk = raw.substr(nl, len);
+      const parsed = JSON.parse(chunk);
+      assert.ok(Array.isArray(parsed));
+      out.push(...parsed);
+      pos = nl + len;
+    }
+    assert.equal(pos, raw.length);
+    return out;
+  }
+
+  function makeOtAQ7bPayload() {
+    const payload = new Array(25).fill(null);
+    const levels3 = [[1, '低', '快速'], [4, '中', '均衡'], [2, '高', '深入分析']];
+    const levels1 = [[1, '低', '快速']];
+    const chatHeader = (mode, variant, title, style) => {
+      const h = new Array(17).fill(null);
+      h[1] = mode;
+      h[3] = variant;
+      h[14] = null;
+      h[15] = style;
+      h[16] = title;
+      return h;
+    };
+    const taskHeader = (mode, variant) => {
+      const h = new Array(15).fill(null);
+      h[1] = mode;
+      h[3] = variant;
+      h[14] = null;
+      return h;
+    };
+    const lockedHeader = (mode) => {
+      const h = new Array(15).fill(null);
+      h[1] = mode;
+      h[14] = [1, 'locked'];
+      return h;
+    };
+    payload[24] = [
+      'neon_launch_ultra_mode_quota_ultra_policy',
+      [
+        // Auto (no levels)
+        [chatHeader(6, null, null, 1), null, 1, [1]],
+        // Hydrogen chat & task
+        [chatHeader(1, null, '思考程度', 2), levels3, null, [1]],
+        [taskHeader(1, null), levels1, 1, [2]],
+        // Neon chat & task (with variant)
+        [chatHeader(3, 'var-neon', '思考程度', 2), levels3, null, [1]],
+        [taskHeader(3, 'var-neon'), levels1, 1, [2]],
+        // Carbon locked upsell (must stay untouched)
+        [chatHeader(8, null, '思考程度', 2), levels3, null, [1]],
+        [lockedHeader(8), levels1, 1, [2]],
+        // Different variant without matching chat entry (must stay untouched)
+        [taskHeader(3, 'other-variant'), levels1, 1, [2]],
+      ],
+    ];
+    return payload;
+  }
+
+  const wc = makeVmWebContents('https://gemini.google.com/app');
+  wc._ctx.URL = URL;
+  wc._ctx.Headers = Headers;
+  wc._ctx.Response = Response;
+  wc._ctx.location = {href: 'https://gemini.google.com/app'};
+
+  const responses = new Map();
+  const origFetch = async (input) => {
+    const u = typeof input === 'string' ? input : input?.url || '';
+    const hit = responses.get(u);
+    if (!hit) throw new Error(`unexpected fetch: ${u}`);
+    return hit;
+  };
+  wc._window.fetch = origFetch;
+
+  const earlyPayload = mgr.getEarlyScriptsPayload(wc, 'https://gemini.google.com/app');
+  assert.deepEqual(earlyPayload.scripts.map(s => s.id), ['builtin:task-thinking-level.js']);
+  await wc.executeJavaScript(earlyPayload.bootstrap);
+  const execRes = await wc.executeJavaScript(earlyPayload.scripts[0].code);
+  assert.equal(execRes.ok, true);
+  assert.notEqual(wc._window.fetch, origFetch, 'fetch wrapper must be installed synchronously');
+
+  // 1. Batched rt=c chunked response with ESY5D + otAQ7b + CJK characters
+  const otUrl = 'https://gemini.google.com/_/BardChatUi/data/batchexecute?rpcids=ESY5D,otAQ7b&source-path=%2Fapp&rt=c';
+  const esyFrame = ['wrb.fr', 'ESY5D', JSON.stringify({ok: true, note: '保留不变'})];
+  const otFrame = ['wrb.fr', 'otAQ7b', JSON.stringify(makeOtAQ7bPayload())];
+  const trailerFrame = ['di', 123];
+  const rawRtc = ")]}'\n\n" + encodeChunk([esyFrame]) + encodeChunk([otFrame]) + encodeChunk([trailerFrame]);
+  const origRtcResp = new Response(rawRtc, {
+    status: 200,
+    headers: {'content-type': 'text/plain; charset=utf-8', 'content-length': '9999'},
+  });
+  Object.defineProperty(origRtcResp, 'url', {value: otUrl});
+  responses.set(otUrl, origRtcResp);
+
+  const gotRtc = await wc._window.fetch(otUrl);
+  assert.notEqual(gotRtc, origRtcResp);
+  assert.equal(gotRtc.headers.get('content-length'), null);
+  assert.equal(gotRtc.url, otUrl);
+  const decodedFrames = parseWithStc(await gotRtc.text());
+  assert.deepEqual(decodedFrames[0], esyFrame);
+  assert.deepEqual(decodedFrames[2], trailerFrame);
+  const patchedPayload = JSON.parse(decodedFrames[1][2]);
+  const entries = patchedPayload[24][1];
+  // Auto untouched
+  assert.equal(entries[0][1], null);
+  // Hydrogen Task unlocked while keeping entry[2] === 1
+  assert.equal(entries[2][1].length, 3);
+  assert.equal(entries[2][2], 1);
+  assert.equal(entries[2][0][15], 2);
+  assert.equal(entries[2][0][16], '思考程度');
+  // Neon Task variant unlocked independently (cloned array)
+  assert.equal(entries[4][1].length, 3);
+  assert.notEqual(entries[4][1], entries[3][1]);
+  assert.equal(entries[4][0][16], '思考程度');
+  // Locked upsell & unmatched variant stay untouched
+  assert.equal(entries[6][1].length, 1);
+  assert.equal(entries[7][1].length, 1);
+
+  // 2. Non-chunked JSON fallback
+  const jsonUrl = 'https://gemini.google.com/_/BardChatUi/data/batchexecute?rpcids=otAQ7b';
+  const rawJson = ")]}'\n" + JSON.stringify([['wrb.fr', 'otAQ7b', JSON.stringify(makeOtAQ7bPayload())]]);
+  responses.set(jsonUrl, new Response(rawJson, {status: 200}));
+  const gotJson = await wc._window.fetch(jsonUrl);
+  const jsonFrames = JSON.parse((await gotJson.text()).slice(5));
+  assert.equal(JSON.parse(jsonFrames[0][2])[24][1][2][1].length, 3);
+
+  // 3. Free-account / already-unlocked / malformed / non-otAQ7b return exact original Response
+  const freePayload = new Array(25).fill(null);
+  freePayload[24] = ['launch_free_policy', [[new Array(17).fill(null), null, 1, [1]]]];
+  const freeUrl = 'https://gemini.google.com/_/BardChatUi/data/batchexecute?rpcids=otAQ7b&free=1&rt=c';
+  const freeResp = new Response(")]}'\n\n" + encodeChunk([['wrb.fr', 'otAQ7b', JSON.stringify(freePayload)]]), {status: 200});
+  responses.set(freeUrl, freeResp);
+  assert.equal(await wc._window.fetch(freeUrl), freeResp);
+
+  const alreadyPayload = makeOtAQ7bPayload();
+  alreadyPayload[24][1][2][1] = JSON.parse(JSON.stringify(alreadyPayload[24][1][1][1]));
+  alreadyPayload[24][1][4][1] = JSON.parse(JSON.stringify(alreadyPayload[24][1][3][1]));
+  const alreadyUrl = 'https://gemini.google.com/_/BardChatUi/data/batchexecute?rpcids=otAQ7b&already=1&rt=c';
+  const alreadyResp = new Response(")]}'\n\n" + encodeChunk([['wrb.fr', 'otAQ7b', JSON.stringify(alreadyPayload)]]), {status: 200});
+  responses.set(alreadyUrl, alreadyResp);
+  assert.equal(await wc._window.fetch(alreadyUrl), alreadyResp);
+
+  const badUrl = 'https://gemini.google.com/_/BardChatUi/data/batchexecute?rpcids=otAQ7b&bad=1&rt=c';
+  const badResp = new Response(")]}'\n\nnot-valid-chunk", {status: 200});
+  responses.set(badUrl, badResp);
+  assert.equal(await wc._window.fetch(badUrl), badResp);
+
+  const otherUrl = 'https://gemini.google.com/_/BardChatUi/data/batchexecute?rpcids=ESY5D&rt=c';
+  const otherResp = new Response(")]}'\n\n" + encodeChunk([esyFrame]), {status: 200});
+  responses.set(otherUrl, otherResp);
+  assert.equal(await wc._window.fetch(otherUrl), otherResp);
+
+  // 4. Cleanup restores original window.fetch
+  wc._window.__geminiUserscripts.cleanupAll();
+  assert.equal(wc._window.fetch, origFetch);
+});
+
+test('built-in export-chat.js auto-loads full paginated infinite-scroller history, restores scroll, and cancels on close', async t => {
+  const realBuiltinDir = path.join(__dirname, '..', 'userscripts');
+  const {env} = makeTempEnv(t);
+  const appEmitter = new EventEmitter();
+  appEmitter.getLocale = () => 'zh_CN';
+  const mgr = userscripts._createManagerForTests({
+    env,
+    builtinDir: realBuiltinDir,
+    electron: {app: appEmitter},
+    console: {log() {}, warn() {}, error() {}},
+  });
+  mgr.saveConfig({enabled: false, autoReload: false, enabledBuiltins: ['export-chat.js']});
+
+  const wc = makeVmWebContents('https://gemini.google.com/app/long-chat');
+  t.after(() => { try { wc._window.__geminiUserscripts?.cleanupAll?.(); } catch {} });
+
+  const {document, MiniElement, MiniText} = createMiniDomStub();
+  const h = (tag, attrs = {}, children = []) => {
+    const el = new MiniElement(tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      if (k === 'class') el.className = v;
+      else if (k === 'id') el.id = v;
+      else el.setAttribute(k, v);
+    }
+    for (const c of children) {
+      el.appendChild(typeof c === 'string' ? new MiniText(c) : c);
+    }
+    return el;
+  };
+  const deleteItem = h('gem-menu-item', {'data-test-id': 'delete-button'}, ['删除']);
+  const gemMenu = h('gem-menu', {class: 'conversation-actions-gem-menu', role: 'menu'}, [deleteItem]);
+  const convActions = h('conversation-actions-icon', {}, [gemMenu]);
+  document.body.appendChild(convActions);
+
+  const makeTurn = (idx, q, a) => h('div', {class: 'conversation-container', id: `turn-${idx}`}, [
+    h('user-query', {}, [h('div', {class: 'query-text'}, [h('p', {class: 'query-text-line'}, [q])])]),
+    h('model-response', {}, [h('message-content', {}, [h('div', {class: 'markdown'}, [h('p', {}, [a])])])]),
+  ]);
+
+  const sidebarScroller = h('infinite-scroller', {class: 'lr26-theme'}, [
+    h('div', {class: 'loading-content-spinner-container'}, [
+      h('mat-progress-spinner', {role: 'progressbar'}),
+    ]),
+  ]);
+  sidebarScroller.scrollHeight = 1248;
+  sidebarScroller.clientHeight = 718;
+  sidebarScroller.scrollTop = 25;
+  let sidebarScrollEvents = 0;
+  sidebarScroller.addEventListener('scroll', () => { sidebarScrollEvents++; });
+  document.body.appendChild(h('bard-sidenav', {}, [
+    h('side-navigation-content', {}, [sidebarScroller]),
+  ]));
+
+  const scroller = h('infinite-scroller', {'data-test-id': 'chat-history-container'}, [makeTurn(3, '问题3', '回答3')]);
+  scroller.scrollHeight = 1200;
+  scroller.clientHeight = 600;
+  scroller.scrollTop = 400;
+
+  const chatWindowContent = h('chat-window-content', {}, [
+    h('div', {id: 'chat-history'}, [scroller]),
+  ]);
+
+  let pageStep = 0;
+  let cancelMode = false;
+  let scrollEvents = 0;
+  scroller.addEventListener('scroll', () => {
+    scrollEvents++;
+    if (scroller.scrollTop !== 0) return;
+    if (cancelMode) {
+      return;
+    }
+    if (pageStep === 0) {
+      pageStep = 1;
+      setTimeout(() => {
+        scroller.insertBefore(makeTurn(2, '问题2', '回答2'), scroller.childNodes[0]);
+        scroller.scrollHeight += 600;
+      }, 40);
+    } else if (pageStep === 1) {
+      pageStep = 2;
+      const bar = h('mat-progress-bar', {mode: 'indeterminate', role: 'progressbar'});
+      chatWindowContent.insertBefore(bar, chatWindowContent.childNodes[0]);
+      setTimeout(() => {
+        bar.remove();
+        scroller.insertBefore(makeTurn(1, '问题1', '回答1'), scroller.childNodes[0]);
+        scroller.scrollHeight += 600;
+      }, 1700);
+    }
+  });
+  document.body.appendChild(chatWindowContent);
+
+  const downloads = [];
+  const blobs = new Map();
+  let blobSeq = 0;
+  const origCreate = document.createElement.bind(document);
+  document.createElement = tag => {
+    const el = origCreate(tag);
+    if (String(tag).toLowerCase() === 'a') {
+      el.onClickHook = a => downloads.push({download: a.download, content: blobs.get(a.href)});
+    }
+    return el;
+  };
+
+  Object.assign(wc._ctx, {
+    document,
+    location: {href: 'https://gemini.google.com/app/long-chat'},
+    Event: class FakeEvent { constructor(type) { this.type = type; } },
+    Blob: class FakeBlob { constructor(parts) { this._text = parts.join(''); } },
+    URL: {
+      createObjectURL(blob) { const u = `blob:exp/${++blobSeq}`; blobs.set(u, blob._text); return u; },
+      revokeObjectURL(u) { blobs.delete(u); },
+    },
+    localStorage: {
+      _m: new Map(),
+      getItem(k) { return this._m.has(k) ? this._m.get(k) : null; },
+      setItem(k, v) { this._m.set(k, String(v)); },
+    },
+  });
+
+  await mgr.injectIntoWebContents(wc);
+  const menuItem = gemMenu.querySelector('#gdu-export-menu-item');
+  assert.ok(menuItem);
+
+  // Open modal -> begins loading older pages, temporarily disables export/copy
+  menuItem.click();
+  const modal = document.querySelector('#gdu-export-modal');
+  assert.ok(modal);
+  assert.equal(modal.querySelector('.gdu-export-btn-primary').disabled, true);
+  assert.equal(modal.querySelector('.gdu-export-btn-secondary').disabled, true);
+  assert.match(modal.querySelector('.gdu-export-hint').textContent, /正在加载完整对话历史/);
+
+  // Wait for 2 prepends (including slow 1700ms mat-progress-bar page) + idle retries to finish
+  const deadline = Date.now() + 10000;
+  while (Date.now() < deadline && modal.querySelector('.gdu-export-btn-primary').disabled) {
+    await new Promise(r => setTimeout(r, 50));
+  }
+  assert.equal(sidebarScrollEvents, 0, 'sidebar infinite-scroller must never be scrolled');
+  assert.equal(sidebarScroller.scrollTop, 25, 'sidebar scrollTop must stay untouched');
+  assert.ok(scrollEvents >= 3);
+  assert.equal(modal.querySelector('.gdu-export-btn-primary').disabled, false);
+  const badgesText = modal.querySelectorAll('.gdu-export-badge').map(b => b.textContent).join(' | ');
+  assert.match(badgesText, /3 轮对话/);
+  assert.match(badgesText, /6 条消息/);
+  assert.match(modal.querySelector('.gdu-export-hint').textContent, /已自动加载全部 3 轮对话/);
+  // scrollTop restored with scrollHeight delta (+1200)
+  assert.equal(scroller.scrollTop, 1600);
+
+  modal.querySelector('.gdu-export-btn-primary').click();
+  assert.equal(downloads.length, 1);
+  const md = downloads[0].content;
+  const i1 = md.indexOf('问题1');
+  const i2 = md.indexOf('问题2');
+  const i3 = md.indexOf('问题3');
+  assert.ok(i1 !== -1 && i2 !== -1 && i3 !== -1 && i1 < i2 && i2 < i3);
+
+  // Closing mid-load cancels cleanly without errors
+  cancelMode = true;
+  menuItem.click();
+  const modal2 = document.querySelector('#gdu-export-modal');
+  assert.equal(modal2.querySelector('.gdu-export-btn-primary').disabled, true);
+  modal2.querySelector('.gdu-export-close-btn').click();
+  assert.equal(document.querySelector('#gdu-export-modal'), null);
+  await new Promise(r => setTimeout(r, 120));
+});
+
+test('built-in continue-in-new-task.js orders above export-chat, loads full history without thoughts, attaches .md, restores folders, fills prompt, and falls back to clipboard', async t => {
+  const realBuiltinDir = path.join(__dirname, '..', 'userscripts');
+
+  const makeDom = () => {
+    const {document, MiniElement, MiniText} = createMiniDomStub();
+    const h = (tag, attrs = {}, children = []) => {
+      const el = new MiniElement(tag);
+      for (const [k, v] of Object.entries(attrs)) {
+        if (k === 'class') el.className = v;
+        else if (k === 'id') el.id = v;
+        else el.setAttribute(k, v);
+      }
+      for (const c of children) {
+        el.appendChild(typeof c === 'string' ? new MiniText(c) : c);
+      }
+      return el;
+    };
+    return {document, h};
+  };
+
+  // 1. Menu placement order: both export-first and continue-first put continue immediately above export.
+  for (const order of [['export-chat.js', 'continue-in-new-task.js'], ['continue-in-new-task.js', 'export-chat.js']]) {
+    const {env} = makeTempEnv(t);
+    const appEmitter = new EventEmitter();
+    appEmitter.getLocale = () => 'zh_CN';
+    const mgr = userscripts._createManagerForTests({
+      env,
+      builtinDir: realBuiltinDir,
+      electron: {app: appEmitter},
+      console: {log() {}, warn() {}, error() {}},
+    });
+    mgr.saveConfig({enabled: false, autoReload: false, enabledBuiltins: order});
+    const wc = makeVmWebContents('https://gemini.google.com/app/abc');
+    t.after(() => { try { wc._window.__geminiUserscripts?.cleanupAll?.(); } catch {} });
+    const {document, h} = makeDom();
+    const deleteItem = h('gem-menu-item', {'data-test-id': 'delete-button'}, ['删除']);
+    const gemMenu = h('gem-menu', {class: 'conversation-actions-gem-menu', role: 'menu'}, [deleteItem]);
+    document.body.appendChild(h('conversation-actions-icon', {}, [gemMenu]));
+    Object.assign(wc._ctx, {
+      document,
+      location: {href: 'https://gemini.google.com/app/abc', pathname: '/app/abc', origin: 'https://gemini.google.com'},
+      sessionStorage: {getItem: () => null, setItem() {}, removeItem() {}},
+      localStorage: {getItem: () => null, setItem() {}},
+    });
+    await mgr.injectIntoWebContents(wc);
+    const children = gemMenu.children;
+    const cIdx = children.indexOf(gemMenu.querySelector('#gdu-continue-task-menu-item'));
+    const eIdx = children.indexOf(gemMenu.querySelector('#gdu-export-menu-item'));
+    const dIdx = children.indexOf(deleteItem);
+    assert.ok(cIdx >= 0 && eIdx >= 0 && dIdx >= 0);
+    assert.equal(cIdx, eIdx - 1, `order ${order.join(',')} should place continue right above export`);
+    assert.equal(eIdx, dIdx - 1);
+  }
+
+  // 2. Full 1-click flow
+  {
+    const {env} = makeTempEnv(t);
+    const appEmitter = new EventEmitter();
+    appEmitter.getLocale = () => 'zh_CN';
+    const mgr = userscripts._createManagerForTests({
+      env,
+      builtinDir: realBuiltinDir,
+      electron: {app: appEmitter},
+      console: {log() {}, warn() {}, error() {}},
+    });
+    mgr.saveConfig({enabled: false, autoReload: false, enabledBuiltins: ['continue-in-new-task.js']});
+    const wc = makeVmWebContents('https://gemini.google.com/app/2821c200a3010c70');
+    t.after(() => { try { wc._window.__geminiUserscripts?.cleanupAll?.(); } catch {} });
+
+    const {document, h} = makeDom();
+    const loc = {
+      href: 'https://gemini.google.com/app/2821c200a3010c70',
+      pathname: '/app/2821c200a3010c70',
+      origin: 'https://gemini.google.com',
+      assign(url) { throw new Error('unexpected full reload: ' + url); },
+    };
+
+    const deleteItem = h('gem-menu-item', {'data-test-id': 'delete-button'}, ['删除']);
+    const gemMenu = h('gem-menu', {class: 'conversation-actions-gem-menu', role: 'menu'}, [deleteItem]);
+    const convActions = h('conversation-actions-icon', {}, [gemMenu]);
+    const titleBar = h('div', {class: 'conversation-title-container'}, [
+      h('span', {class: 'conversation-title'}, ['长任务测试']),
+    ]);
+
+    const makeTurn = (q, thought, a) => h('div', {class: 'conversation-container'}, [
+      h('user-query', {}, [h('div', {class: 'query-text'}, [h('p', {class: 'query-text-line'}, [q])])]),
+      h('model-response', {}, [
+        h('spark-thinking-steps', {}, [h('div', {class: 'step-text'}, [thought])]),
+        h('message-content', {}, [h('div', {class: 'markdown'}, [h('p', {}, [a])])]),
+      ]),
+    ]);
+    const sidebarScroller = h('infinite-scroller', {class: 'lr26-theme'}, [
+      h('div', {class: 'loading-content-spinner-container'}, [
+        h('mat-progress-spinner', {role: 'progressbar'}),
+      ]),
+    ]);
+    sidebarScroller.scrollHeight = 1248;
+    sidebarScroller.scrollTop = 10;
+    let sidebarScrollEvents = 0;
+    sidebarScroller.addEventListener('scroll', () => { sidebarScrollEvents++; });
+
+    const scroller = h('infinite-scroller', {'data-test-id': 'chat-history-container'}, [makeTurn('最新问题', '内部思考B', '最新回答')]);
+    scroller.scrollHeight = 1200;
+    scroller.scrollTop = 200;
+    const chatWindowContent = h('chat-window-content', {}, [
+      h('div', {id: 'chat-history'}, [scroller]),
+    ]);
+    let prepended = false;
+    scroller.addEventListener('scroll', () => {
+      if (scroller.scrollTop === 0 && !prepended) {
+        prepended = true;
+        setTimeout(() => {
+          scroller.insertBefore(makeTurn('早期问题', '内部思考A', '早期回答'), scroller.childNodes[0]);
+          scroller.scrollHeight += 600;
+        }, 30);
+      }
+    });
+
+    // Zero-state target DOM elements created on SPA navigation to /app
+    let imgInputChanges = 0;
+    let docInputChanges = 0;
+    let docAttachedFiles = null;
+    let tasksSelected = false;
+    let tasksClicks = 0;
+    let projAClicks = 0;
+    let projBClicks = 0;
+    let editorInputs = 0;
+
+    const newChatLink = h('a', {href: '/app'}, ['发起新对话']);
+    const sidenav = h('bard-sidenav', {}, [
+      newChatLink,
+      h('side-navigation-content', {}, [sidebarScroller]),
+    ]);
+    newChatLink.addEventListener('click', () => {
+      // Simulate SPA transition to /app
+      loc.href = 'https://gemini.google.com/app';
+      loc.pathname = '/app';
+      chatWindowContent.remove();
+      titleBar.remove();
+      convActions.remove();
+
+      const tasksBtn = h('button', {'aria-pressed': 'false'}, ['任务']);
+      const tasksSeg = h('gem-segmented-button', {'data-value': '40'}, [tasksBtn]);
+      tasksBtn.addEventListener('click', () => {
+        tasksClicks++;
+        tasksSelected = true;
+        tasksBtn.setAttribute('aria-pressed', 'true');
+        tasksSeg.classList.add('gem-segmented-button-selected');
+      });
+      const toggle = h('chat-spark-toggle', {}, [tasksSeg]);
+
+      const imgInput = h('input', {type: 'file', class: 'hidden-file-input', accept: 'image/*,video/*'});
+      imgInput.addEventListener('change', () => { imgInputChanges++; });
+      const docInput = h('input', {type: 'file', class: 'hidden-file-input', accept: '.txt,.md,.pdf'});
+      docInput.addEventListener('change', () => {
+        docInputChanges++;
+        docAttachedFiles = docInput.files;
+      });
+
+      let card = null;
+      const chip = h('button', {class: 'folder-chip'}, ['文件夹']);
+      chip.addEventListener('click', () => {
+        if (card) {
+          card.remove();
+          card = null;
+          return;
+        }
+        const itemA = h('button', {class: 'folder-menu-item'}, [
+          h('span', {class: 'folder-item-title'}, ['proj-a']),
+          h('span', {class: 'folder-item-path'}, ['~/proj-a']),
+        ]);
+        itemA.addEventListener('click', () => {
+          projAClicks++;
+          itemA.appendChild(h('span', {class: 'folder-attached-check'}));
+        });
+        const itemB = h('button', {class: 'folder-menu-item'}, [
+          h('span', {class: 'folder-item-title'}, ['proj-b']),
+          h('span', {class: 'folder-item-path'}, ['/home/u/proj-b']),
+          h('span', {class: 'folder-attached-check'}),
+        ]);
+        itemB.addEventListener('click', () => { projBClicks++; });
+        card = h('div', {class: 'connect-folder-card'}, [itemA, itemB]);
+        document.body.appendChild(card);
+      });
+      const folderHost = h('connect-folder-button', {}, [chip]);
+
+      const editor = h('div', {class: 'ql-editor ql-blank', contenteditable: 'true'});
+      editor.focus = () => {};
+      editor.addEventListener('input', () => { editorInputs++; });
+      const rich = h('rich-textarea', {}, [editor]);
+
+      document.body.appendChild(toggle);
+      document.body.appendChild(imgInput);
+      document.body.appendChild(docInput);
+      document.body.appendChild(folderHost);
+      document.body.appendChild(rich);
+    });
+
+    document.body.appendChild(sidenav);
+    document.body.appendChild(convActions);
+    document.body.appendChild(titleBar);
+    document.body.appendChild(chatWindowContent);
+
+    const askedCids = [];
+    const sessMap = new Map();
+    class FakeFile {
+      constructor(parts, name, opts) {
+        this.content = parts.join('');
+        this.name = name;
+        this.type = opts?.type || '';
+      }
+    }
+    class FakeDataTransfer {
+      constructor() {
+        this.files = [];
+        this.items = { add: f => this.files.push(f) };
+      }
+    }
+
+    Object.assign(wc._ctx, {
+      document,
+      location: loc,
+      URL,
+      File: FakeFile,
+      DataTransfer: FakeDataTransfer,
+      Event: class FakeEvent { constructor(type, opts) { this.type = type; this.bubbles = Boolean(opts?.bubbles); } },
+      InputEvent: class FakeInputEvent { constructor(type, opts) { this.type = type; this.bubbles = Boolean(opts?.bubbles); this.data = opts?.data || ''; } },
+      geminiNative: {
+        async listConnectedFolders(cid) {
+          askedCids.push(cid);
+          return {attached: ['/home/u/proj-a', '/home/u/proj-b']};
+        },
+      },
+      sessionStorage: {
+        getItem(k) { return sessMap.has(k) ? sessMap.get(k) : null; },
+        setItem(k, v) { sessMap.set(k, String(v)); },
+        removeItem(k) { sessMap.delete(k); },
+      },
+    });
+
+    await mgr.injectIntoWebContents(wc);
+    const menuItem = gemMenu.querySelector('#gdu-continue-task-menu-item');
+    assert.ok(menuItem);
+    menuItem.click();
+
+    const deadline = Date.now() + 8000;
+    while (Date.now() < deadline && editorInputs === 0) {
+      await new Promise(r => setTimeout(r, 50));
+    }
+    assert.equal(sidebarScrollEvents, 0, 'sidebar infinite-scroller must never be scrolled');
+    assert.deepEqual(askedCids, ['c_2821c200a3010c70']);
+    assert.equal(tasksSelected, true);
+    assert.equal(tasksClicks, 1);
+    assert.equal(imgInputChanges, 0);
+    assert.equal(docInputChanges, 1);
+    assert.ok(docAttachedFiles && docAttachedFiles.length === 1);
+    const mdFile = docAttachedFiles[0];
+    assert.match(mdFile.name, /^task-handoff-长任务测试-\d{8}-\d{4}\.md$/);
+    assert.match(mdFile.content, /早期问题/);
+    assert.match(mdFile.content, /最新问题/);
+    assert.doesNotMatch(mdFile.content, /内部思考A/);
+    assert.doesNotMatch(mdFile.content, /内部思考B/);
+    assert.match(mdFile.content, /\/home\/u\/proj-a/);
+    assert.equal(projAClicks, 1);
+    assert.equal(projBClicks, 0, 'already-checked folder must not be toggled off');
+    assert.equal(document.querySelector('.connect-folder-card'), null, 'folder popover should close after restore');
+    assert.equal(editorInputs, 1);
+    assert.match(document.querySelector('.ql-editor').textContent, /阅读附件中的历史对话记录/);
+    assert.equal(sessMap.size, 0, 'pending handoff should be cleared once consumed');
+    assert.match(document.querySelector('#gdu-continue-task-toast')?.textContent || '', /已恢复 1 个文件夹/);
+
+    wc._window.__geminiUserscripts.cleanupAll();
+    assert.equal(document.querySelector('#gdu-continue-task-menu-item'), null);
+    assert.equal(document.querySelector('#gdu-continue-task-toast'), null);
+  }
+
+  // 3. Clipboard fallback when no file input / drop target exists
+  {
+    const {env} = makeTempEnv(t);
+    const appEmitter = new EventEmitter();
+    appEmitter.getLocale = () => 'en';
+    const mgr = userscripts._createManagerForTests({
+      env,
+      builtinDir: realBuiltinDir,
+      electron: {app: appEmitter},
+      console: {log() {}, warn() {}, error() {}},
+    });
+    mgr.saveConfig({enabled: false, autoReload: false, enabledBuiltins: ['continue-in-new-task.js']});
+    const wc = makeVmWebContents('https://gemini.google.com/app/fallback1');
+    t.after(() => { try { wc._window.__geminiUserscripts?.cleanupAll?.(); } catch {} });
+
+    const {document, h} = makeDom();
+    const loc = {href: 'https://gemini.google.com/app/fallback1', pathname: '/app/fallback1', origin: 'https://gemini.google.com'};
+    const deleteItem = h('gem-menu-item', {'data-test-id': 'delete-button'}, ['Delete']);
+    const gemMenu = h('gem-menu', {class: 'conversation-actions-gem-menu', role: 'menu'}, [deleteItem]);
+    const conv = h('div', {class: 'conversation-container'}, [
+      h('user-query', {}, [h('div', {class: 'query-text'}, [h('p', {class: 'query-text-line'}, ['Hello task'])])]),
+    ]);
+    let clipboardText = '';
+    let editorInputs = 0;
+    const newChatLink = h('a', {href: '/app'}, ['New chat']);
+    newChatLink.addEventListener('click', () => {
+      loc.href = 'https://gemini.google.com/app';
+      loc.pathname = '/app';
+      const editor = h('div', {class: 'ql-editor ql-blank', contenteditable: 'true'});
+      editor.focus = () => {};
+      editor.addEventListener('input', () => { editorInputs++; });
+      document.body.appendChild(h('rich-textarea', {}, [editor]));
+    });
+    document.body.appendChild(h('bard-sidenav', {}, [newChatLink]));
+    document.body.appendChild(h('conversation-actions-icon', {}, [gemMenu]));
+    document.body.appendChild(conv);
+
+    Object.assign(wc._ctx, {
+      document,
+      location: loc,
+      URL,
+      navigator: {clipboard: {async writeText(text) { clipboardText = text; }}},
+      sessionStorage: {getItem: () => null, setItem() {}, removeItem() {}},
+    });
+    await mgr.injectIntoWebContents(wc);
+    gemMenu.querySelector('#gdu-continue-task-menu-item').click();
+    const deadline = Date.now() + 4000;
+    while (Date.now() < deadline && editorInputs === 0) {
+      await new Promise(r => setTimeout(r, 40));
+    }
+    assert.match(clipboardText, /Hello task/);
+    assert.match(document.querySelector('#gdu-continue-task-toast')?.textContent || '', /copied 1 turns to clipboard/);
+  }
 });

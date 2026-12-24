@@ -19,6 +19,10 @@ import (
 	"gemini-connector/internal/proto"
 )
 
+// exitCodePipeInUse matches upstream 1.28.7 main.js (pipe-in-use = 64).
+// Note: missing bubblewrap degrades gracefully (sandbox_available: false) rather than exiting 65.
+const exitCodePipeInUse = 64
+
 func main() {
 	opts, logFile, err := parseFlags(os.Args[1:], os.Stderr)
 	if logFile != nil {
@@ -34,6 +38,13 @@ func main() {
 
 	app, err := connector.NewApp(opts)
 	if err != nil {
+		if errors.Is(err, ipc.ErrPipeInUse) {
+			opts.Logger.Printf("[connector] init failed: %v", err)
+			if logFile != nil {
+				_ = logFile.Close()
+			}
+			os.Exit(exitCodePipeInUse)
+		}
 		opts.Logger.Fatalf("[connector] init failed: %v", err)
 	}
 
@@ -69,6 +80,7 @@ func parseFlags(args []string, errOut *os.File) (connector.Options, io.Closer, e
 	enablePython := fs.Bool("enable_python_tool", true, "Allow RunPython tool execution and advertise capability 471 when python3 is available")
 	enableBrowser := fs.Bool("enable_browser_tools", false, "Force-enable browser_* CDP tools and advertise capability 569 when reachable (default: controlled by Tasks settings)")
 	enableBrowserScripts := fs.Bool("enable_browser_script_tools", false, "Force-enable browser_evaluate_script and advertise capability 570 when browser tools are active (default: controlled by Tasks settings)")
+	enableComputerUse := fs.Bool("enable_computer_use", false, "Force-enable Linux Computer Use (CUA) tools and advertise capability 492 when a display backend is available")
 	browserCDPURL := fs.String("browser_cdp_url", "", "Explicit Chrome/Cromite CDP HTTP or WebSocket URL override (default: auto-discover 9222/9223)")
 	networkAccess := fs.String("network_access", "ask", "Command network access policy: ask, always, or never")
 	allowNetForChat := fs.Bool("enable_network_access_allow_for_chat", false, "Advertise per-chat network access capability (567)")
@@ -136,6 +148,7 @@ func parseFlags(args []string, errOut *os.File) (connector.Options, io.Closer, e
 		EnablePythonTool:             *enablePython,
 		EnableBrowserTools:           *enableBrowser,
 		EnableBrowserScriptTools:     *enableBrowserScripts,
+		EnableComputerUse:            *enableComputerUse,
 		BrowserCDPURL:                *browserCDPURL,
 		NetworkPolicy:                netPol,
 		EnableNetworkAccessAllowChat: *allowNetForChat,

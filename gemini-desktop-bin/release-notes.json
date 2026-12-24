@@ -1,0 +1,527 @@
+{
+  "schemaVersion": 1,
+  "repoUrl": "https://github.com/xxnuo/gemini-desktop-linux",
+  "releases": [
+    {
+      "tag": "v1.28.7-1",
+      "version": "1.28.7",
+      "pkgrel": 1,
+      "previousTag": "v1.27.8-1",
+      "date": "2026-12-23",
+      "title": {
+        "zh_CN": "Linux 电脑控制、上游 1.28.7 与会话稳定性升级",
+        "zh_TW": "Linux 電腦控制、上游 1.28.7 與工作階段穩定性升級",
+        "en": "Linux Computer Control, Upstream 1.28.7, and Session Stability"
+      },
+      "summary": {
+        "zh_CN": "跟进上游 Windows teamfood 1.28.7，新增纯 Go 实现的 Linux 电脑控制（X11/Wayland），加固连接器会话与并发冲突检测，并内置更新说明与 Linux 专属功能指南弹窗。",
+        "zh_TW": "跟進上游 Windows teamfood 1.28.7，新增純 Go 實作的 Linux 電腦控制（X11/Wayland），強化連接器工作階段與衝突偵測，並內建更新說明與 Linux 專屬功能指南彈窗。",
+        "en": "Upgrades to upstream Windows teamfood 1.28.7, introduces pure-Go Linux Computer Control (X11/Wayland), hardens connector sessions and socket conflict detection, and adds an in-app What's New & Linux Features guide dialog."
+      },
+      "highlights": [
+        {
+          "title": {
+            "zh_CN": "Linux 电脑控制（Computer Use）",
+            "zh_TW": "Linux 電腦控制（Computer Use）",
+            "en": "Linux Computer Control (Computer Use)"
+          },
+          "desc": {
+            "zh_CN": "支持 X11 与 Wayland（wlr / xdg-desktop-portal / PipeWire）桌面截图、点击、输入、按键与窗口切换。运行期间可通过托盘菜单或 Ctrl+Shift+Esc 紧急停止，并自动暂停失焦降帧。",
+            "zh_TW": "支援 X11 與 Wayland（wlr / xdg-desktop-portal / PipeWire）桌面截圖、點擊、輸入、按鍵與視窗切換。執行期間可透過系統列選單或 Ctrl+Shift+Esc 緊急停止，並自動暫停失焦降幀。",
+            "en": "Supports X11 and Wayland (wlr / xdg-desktop-portal / PipeWire) screenshots, clicking, typing, hotkeys, and window switching. Stop immediately via the tray menu or Ctrl+Shift+Esc; blur throttling pauses while active."
+          },
+          "location": {
+            "zh_CN": "设置 → Tasks → 控制电脑",
+            "zh_TW": "設定 → Tasks → 控制電腦",
+            "en": "Settings → Tasks → Control computer"
+          },
+          "target": {
+            "tab": "tasks",
+            "elementId": "computer-use-setting-item"
+          }
+        },
+        {
+          "title": {
+            "zh_CN": "升级至上游 1.28.7",
+            "zh_TW": "升級至上游 1.28.7",
+            "en": "Upgraded to Upstream 1.28.7"
+          },
+          "desc": {
+            "zh_CN": "新增窗口捕获权限独立开关、Mini Chat 加载过渡页与空闲窗口回收、Punctual 远程工具唤醒兼容，保留静默 Cookie 刷新不重载对话行为，并在 Linux 下禁用 Windows RLZ 上报。",
+            "zh_TW": "新增視窗擷取權限獨立開關、Mini Chat 載入過渡頁與閒置視窗回收、Punctual 遠端工具喚醒相容，保留靜默 Cookie 重新整理不重載對話行為，並在 Linux 下停用 Windows RLZ 上報。",
+            "en": "Adds a dedicated Window Capture permission toggle, Mini Chat loading splash and idle eviction, Punctual remote tool wakeup support, reconciled silent cookie refresh without reloading active chats, and disables Windows RLZ tracking on Linux."
+          },
+          "location": {
+            "zh_CN": "设置 → 隐私 → 窗口捕获",
+            "zh_TW": "設定 → 隱私權 → 視窗擷取",
+            "en": "Settings → Privacy → Window capture"
+          },
+          "target": {
+            "tab": "privacy",
+            "elementId": "toggle-window-capture"
+          }
+        },
+        {
+          "title": {
+            "zh_CN": "连接器会话稳定性加固",
+            "zh_TW": "連接器工作階段穩定性強化",
+            "en": "Connector Session & Socket Hardening"
+          },
+          "desc": {
+            "zh_CN": "网页端提前发出 turn-complete 时保持本地工具会话存活，避免多步任务中断；启动时主动探测已有 Unix socket，冲突时以退出码 64 退出而不抢占活跃连接。",
+            "zh_TW": "網頁端提前發出 turn-complete 時保持本機工具工作階段存活，避免多步驟任務中斷；啟動時主動探測既有 Unix socket，衝突時以結束碼 64 退出而不搶佔作用中連線。",
+            "en": "Keeps local tool sessions alive across premature web turn-complete events to avoid mid-task drops, and probes existing Unix sockets on startup (exit code 64) so duplicate instances never hijack a live connector."
+          },
+          "location": {
+            "zh_CN": "设置 → Tasks",
+            "zh_TW": "設定 → Tasks",
+            "en": "Settings → Tasks"
+          },
+          "target": {
+            "tab": "tasks"
+          }
+        },
+        {
+          "title": {
+            "zh_CN": "应用内更新说明与 Linux 专属功能指南",
+            "zh_TW": "應用內更新說明與 Linux 專屬功能指南",
+            "en": "In-App What's New & Linux Features Guide"
+          },
+          "desc": {
+            "zh_CN": "版本升级后首次打开自动展示本次更新弹窗，可切换查看「Linux 专属功能」与「历史更新」，平时可从左下角设置 → 桌面版设置 → 关于或托盘菜单随时重看。",
+            "zh_TW": "版本升級後首次開啟自動顯示本次更新彈窗，可切換檢視「Linux 專屬功能」與「歷史更新」，平時可從左下角設定 → 桌面版設定 → 關於或系統列選單隨時重看。",
+            "en": "Opens once after each upgrade showing What's New, with tabs for Linux Features and Update History. Re-open anytime from Bottom-left Settings → Desktop settings → About or the tray menu."
+          },
+          "location": {
+            "zh_CN": "左下角设置 → 桌面版设置 → 关于 / 托盘菜单",
+            "zh_TW": "左下角設定 → 桌面版設定 → 關於 / 系統列選單",
+            "en": "Bottom-left Settings → Desktop settings → About / Tray menu"
+          },
+          "target": {
+            "tab": "about"
+          }
+        }
+      ],
+      "notes": {
+        "zh_CN": [
+          "Wayland 电脑控制可选依赖：xdg-desktop-portal、pipewire、gstreamer、gst-plugins-good。",
+          "本地命令隔离依赖 bubblewrap，建议保持安装并确保系统允许用户命名空间。"
+        ],
+        "zh_TW": [
+          "Wayland 電腦控制選用相依：xdg-desktop-portal、pipewire、gstreamer、gst-plugins-good。",
+          "本機指令隔離依賴 bubblewrap，建議保持安裝並確認系統允許使用者命名空間。"
+        ],
+        "en": [
+          "Optional Wayland computer control dependencies: xdg-desktop-portal, pipewire, gstreamer, gst-plugins-good.",
+          "Command sandboxing uses bubblewrap; installing it with user namespace support enabled is recommended."
+        ]
+      }
+    },
+    {
+      "tag": "v1.27.8-1",
+      "version": "1.27.8",
+      "pkgrel": 1,
+      "previousTag": "v1.27.2-1",
+      "date": "2026-12-16",
+      "title": {
+        "zh_CN": "默认 Tasks 模式脚本与退出修复",
+        "zh_TW": "預設 Tasks 模式腳本與退出修復",
+        "en": "Default Tasks Mode Script & Quit Fix"
+      },
+      "summary": {
+        "zh_CN": "升级至上游 1.27.8，新增内置 default-tasks-mode.js 脚本（支持主窗口与 Mini Chat），修复 make dev 退出重入卡住问题。",
+        "zh_TW": "升級至上游 1.27.8，新增內建 default-tasks-mode.js 腳本（支援主視窗與 Mini Chat），修復 make dev 退出卡住問題。",
+        "en": "Upgrades to upstream 1.27.8, adds the built-in default-tasks-mode.js script for main and Mini Chat windows, and fixes a quit hang in make dev."
+      },
+      "highlights": [
+        {
+          "title": {
+            "zh_CN": "内置脚本：默认切换 Tasks 模式",
+            "zh_TW": "內建腳本：預設切換 Tasks 模式",
+            "en": "Built-in Script: Default Tasks Mode"
+          },
+          "desc": {
+            "zh_CN": "打开主窗口或 Mini Chat 时自动切换至 Tasks 模式，尊重手动切换，并在路由重置后重新生效（默认关闭）。",
+            "zh_TW": "開啟主視窗或 Mini Chat 時自動切換至 Tasks 模式，尊重手動切換，並於路由重設後重新生效（預設關閉）。",
+            "en": "Automatically switches main and Mini Chat windows to Tasks mode while respecting manual overrides and resetting cleanly on navigation (disabled by default)."
+          },
+          "location": {
+            "zh_CN": "设置 → 脚本 → 内置脚本",
+            "zh_TW": "設定 → 腳本 → 內建腳本",
+            "en": "Settings → Scripts → Built-in scripts"
+          },
+          "target": {
+            "tab": "userscripts"
+          }
+        }
+      ],
+      "notes": {
+        "zh_CN": [],
+        "zh_TW": [],
+        "en": []
+      }
+    },
+    {
+      "tag": "v1.27.2-1",
+      "version": "1.27.2",
+      "pkgrel": 1,
+      "previousTag": "v1.25.6-1",
+      "date": "2026-12-11",
+      "title": {
+        "zh_CN": "上游 1.27.2 与原生剪贴板/光标适配",
+        "zh_TW": "上游 1.27.2 與原生剪貼簿/游標適配",
+        "en": "Upstream 1.27.2 & Native Clipboard/Caret Support"
+      },
+      "summary": {
+        "zh_CN": "升级至上游 1.27.2，在 Rust 原生模块中补齐剪贴板快照、排除写入与恢复等接口。",
+        "zh_TW": "升級至上游 1.27.2，於 Rust 原生模組補齊剪貼簿快照、排除寫入與還原等介面。",
+        "en": "Upgrades to upstream 1.27.2 and adds clipboard snapshot, excluded write, and restore support in the Rust native addon."
+      },
+      "highlights": [],
+      "notes": {
+        "zh_CN": [],
+        "zh_TW": [],
+        "en": []
+      }
+    },
+    {
+      "tag": "v1.25.5-2",
+      "version": "1.25.5",
+      "pkgrel": 2,
+      "previousTag": "v1.25.5-1",
+      "date": "2026-12-07",
+      "title": {
+        "zh_CN": "降低失焦窗口与用户脚本 CPU/GPU 占用",
+        "zh_TW": "降低失焦視窗與使用者腳本 CPU/GPU 佔用",
+        "en": "Reduced CPU & GPU Usage When Unfocused"
+      },
+      "summary": {
+        "zh_CN": "窗口失焦后自动节流动画帧与部分 CSS 效果，并优化内置脚本的 DOM 监听开销。",
+        "zh_TW": "視窗失焦後自動節流動畫影格與部分 CSS 效果，並最佳化內建腳本的 DOM 監聽開銷。",
+        "en": "Throttles animation frames and decorative CSS when windows lose focus, and cuts redundant DOM observation overhead across built-in scripts."
+      },
+      "highlights": [],
+      "notes": {
+        "zh_CN": [],
+        "zh_TW": [],
+        "en": []
+      }
+    },
+    {
+      "tag": "v1.25.4-1",
+      "version": "1.25.4",
+      "pkgrel": 1,
+      "previousTag": "v1.25.1-7",
+      "date": "2026-12-07",
+      "title": {
+        "zh_CN": "离线登出清理与 Speak to Window 更新",
+        "zh_TW": "離線登出清理與 Speak to Window 更新",
+        "en": "Offline Sign-Out Purge & Speak to Window Updates"
+      },
+      "summary": {
+        "zh_CN": "支持按账号安全清理本地任务目录（含离线 pendingPurge 重试），同步上游 Speak to Window 改进。",
+        "zh_TW": "支援依帳號安全清理本機任務目錄（含離線 pendingPurge 重試），同步上游 Speak to Window 改進。",
+        "en": "Safely purges per-account task directories on sign-out (including offline pendingPurge retries) and syncs upstream Speak to Window improvements."
+      },
+      "highlights": [],
+      "notes": {
+        "zh_CN": [],
+        "zh_TW": [],
+        "en": []
+      }
+    },
+    {
+      "tag": "v1.25.1-3",
+      "version": "1.25.1",
+      "pkgrel": 3,
+      "previousTag": "v1.24.6-7",
+      "date": "2026-12-04",
+      "title": {
+        "zh_CN": "内置/自定义用户脚本、开发者工具与 Google Drive",
+        "zh_TW": "內建/自訂使用者腳本、開發人員工具與 Google Drive",
+        "en": "Userscripts, DevTools Controls & Google Drive Tools"
+      },
+      "summary": {
+        "zh_CN": "引入内置与自定义用户脚本管理、三层崩溃安全恢复、随机端口本地 CDP 调试、开发者工具菜单总开关，以及 Tasks 的 Google Drive 读写导出工具。",
+        "zh_TW": "引入內建與自訂使用者腳本管理、三層崩潰安全復原、隨機連接埠本機 CDP 除錯、開發人員工具選單總開關，以及 Tasks 的 Google Drive 讀寫匯出工具。",
+        "en": "Introduces built-in and custom userscript management, three-layer crash recovery, random-port local CDP debugging, DevTools menu controls, and Google Drive tools in Tasks."
+      },
+      "highlights": [],
+      "notes": {
+        "zh_CN": [],
+        "zh_TW": [],
+        "en": []
+      }
+    }
+  ],
+  "guide": [
+    {
+      "id": "tasks-cua",
+      "title": {
+        "zh_CN": "本地 Tasks 与电脑控制",
+        "zh_TW": "本機 Tasks 與電腦控制",
+        "en": "Local Tasks & Computer Control"
+      },
+      "items": [
+        {
+          "title": {
+            "zh_CN": "控制电脑（Computer Use）",
+            "zh_TW": "控制電腦（Computer Use）",
+            "en": "Control computer (Computer Use)"
+          },
+          "desc": {
+            "zh_CN": "允许 Gemini 在任务中截图、点击、输入和切换窗口。支持 X11 与 Wayland，运行中可按 Ctrl+Shift+Esc 或点托盘「停止电脑控制」急停。",
+            "zh_TW": "允許 Gemini 在任務中截圖、點擊、輸入與切換視窗。支援 X11 與 Wayland，執行中可按 Ctrl+Shift+Esc 或點系統列「停止電腦控制」急停。",
+            "en": "Lets Gemini capture the screen, click, type, and switch windows during tasks on X11 and Wayland. Press Ctrl+Shift+Esc or click Stop computer control in the tray to abort."
+          },
+          "location": {
+            "zh_CN": "设置 → Tasks → 控制电脑",
+            "zh_TW": "設定 → Tasks → 控制電腦",
+            "en": "Settings → Tasks → Control computer"
+          },
+          "defaultState": {
+            "zh_CN": "默认关闭",
+            "zh_TW": "預設關閉",
+            "en": "Off by default"
+          },
+          "target": {
+            "tab": "tasks",
+            "elementId": "computer-use-setting-item"
+          }
+        },
+        {
+          "title": {
+            "zh_CN": "关联文件夹、沙盒与文件访问范围",
+            "zh_TW": "連結資料夾、沙盒與檔案存取範圍",
+            "en": "Connected folders, sandbox & file scope"
+          },
+          "desc": {
+            "zh_CN": "管理交给 Tasks 访问的目录，独立控制 bubblewrap 命令沙盒、是否限制文件工具在已关联目录内，以及文件修改前备份。",
+            "zh_TW": "管理交給 Tasks 存取的目錄，獨立控制 bubblewrap 指令沙盒、是否限制檔案工具於已連結目錄內，以及修改檔案前備份。",
+            "en": "Manage folders exposed to Tasks, toggle bubblewrap command sandboxing, restrict file tools to connected folders, and enable pre-edit backups."
+          },
+          "location": {
+            "zh_CN": "设置 → Tasks",
+            "zh_TW": "設定 → Tasks",
+            "en": "Settings → Tasks"
+          },
+          "defaultState": {
+            "zh_CN": "沙盒/限目录默认开启，备份默认关闭",
+            "zh_TW": "沙盒/限目錄預設開啟，備份預設關閉",
+            "en": "Sandbox/scope on; backups off"
+          },
+          "target": {
+            "tab": "tasks"
+          }
+        },
+        {
+          "title": {
+            "zh_CN": "本地 MCP 与内置浏览器工具（CDP）",
+            "zh_TW": "本機 MCP 與內建瀏覽器工具（CDP）",
+            "en": "Local MCP & Built-in Browser Tools (CDP)"
+          },
+          "desc": {
+            "zh_CN": "通过 ~/.config/gemini-desktop/mcp_config.json（或一键接入 Antigravity 配置）挂载 stdio/HTTP/SSE MCP 服务；浏览器工具可探测本机 9222/9223 端口。",
+            "zh_TW": "透過 ~/.config/gemini-desktop/mcp_config.json（或一鍵接入 Antigravity 設定）掛載 stdio/HTTP/SSE MCP 服務；瀏覽器工具可探測本機 9222/9223 連接埠。",
+            "en": "Attach stdio/HTTP/SSE MCP servers from ~/.config/gemini-desktop/mcp_config.json (or reuse Antigravity config). Browser tools probe local CDP ports 9222/9223."
+          },
+          "location": {
+            "zh_CN": "设置 → Tasks",
+            "zh_TW": "設定 → Tasks",
+            "en": "Settings → Tasks"
+          },
+          "defaultState": {
+            "zh_CN": "浏览器工具默认关闭",
+            "zh_TW": "瀏覽器工具預設關閉",
+            "en": "Browser tools off by default"
+          },
+          "target": {
+            "tab": "tasks"
+          }
+        }
+      ]
+    },
+    {
+      "id": "scripts",
+      "title": {
+        "zh_CN": "内置与自定义用户脚本",
+        "zh_TW": "內建與自訂使用者腳本",
+        "en": "Built-in & Custom Userscripts"
+      },
+      "items": [
+        {
+          "title": {
+            "zh_CN": "4 个内置增强脚本（独立开关）",
+            "zh_TW": "4 個內建增強腳本（獨立開關）",
+            "en": "4 Built-in Enhancement Scripts"
+          },
+          "desc": {
+            "zh_CN": "包含全宽聊天（wide-chat.js）、导出对话（export-chat.js，位于对话右上角 ⋮ 菜单）、自动允许操作（auto-allow-actions.js，位于输入框左下角工具栏）、默认 Tasks 模式（default-tasks-mode.js）。",
+            "zh_TW": "包含全寬聊天（wide-chat.js）、匯出對話（export-chat.js，位於對話右上角 ⋮ 選單）、自動允許操作（auto-allow-actions.js，位於輸入框左下角工具列）、預設 Tasks 模式（default-tasks-mode.js）。",
+            "en": "Includes wide-chat.js (full-width layout), export-chat.js (conversation top-right ⋮ menu), auto-allow-actions.js (input bottom-left toolbar), and default-tasks-mode.js (auto-switch to Tasks)."
+          },
+          "location": {
+            "zh_CN": "设置 → 脚本 → 内置脚本",
+            "zh_TW": "設定 → 腳本 → 內建腳本",
+            "en": "Settings → Scripts → Built-in scripts"
+          },
+          "defaultState": {
+            "zh_CN": "全部默认关闭",
+            "zh_TW": "全部預設關閉",
+            "en": "All off by default"
+          },
+          "target": {
+            "tab": "userscripts"
+          }
+        },
+        {
+          "title": {
+            "zh_CN": "自定义用户脚本与热重载",
+            "zh_TW": "自訂使用者腳本與熱重載",
+            "en": "Custom Userscripts & Hot Reload"
+          },
+          "desc": {
+            "zh_CN": "将 .js 文件放入 ~/.config/gemini-desktop/userscripts/ 并在设置中开启即可注入 Gemini 页面，支持代码查看与文件变更自动重载。遇异常可用 --safe-mode 或托盘一键禁用。",
+            "zh_TW": "將 .js 檔案放入 ~/.config/gemini-desktop/userscripts/ 並在設定中開啟即可注入 Gemini 頁面，支援程式碼檢視與檔案變更自動重載。異常時可用 --safe-mode 或系統列一鍵停用。",
+            "en": "Drop .js files into ~/.config/gemini-desktop/userscripts/ to inject into Gemini pages with source preview and file-watch reload. Recover anytime via --safe-mode or the tray menu."
+          },
+          "location": {
+            "zh_CN": "设置 → 脚本 → 自定义脚本",
+            "zh_TW": "設定 → 腳本 → 自訂腳本",
+            "en": "Settings → Scripts → Custom scripts"
+          },
+          "defaultState": {
+            "zh_CN": "默认关闭",
+            "zh_TW": "預設關閉",
+            "en": "Off by default"
+          },
+          "target": {
+            "tab": "userscripts"
+          }
+        }
+      ]
+    },
+    {
+      "id": "desktop",
+      "title": {
+        "zh_CN": "桌面集成与快捷入口",
+        "zh_TW": "桌面整合與快捷入口",
+        "en": "Desktop Integration & Shortcuts"
+      },
+      "items": [
+        {
+          "title": {
+            "zh_CN": "桌面版设置、更新说明与托盘菜单",
+            "zh_TW": "桌面版設定、更新說明與系統列選單",
+            "en": "Desktop Settings, What's New & Tray"
+          },
+          "desc": {
+            "zh_CN": "在主界面左下角设置菜单点击「桌面版设置」打开全部设置；托盘菜单提供显示/隐藏、重新加载 Gemini、更新说明与功能指南、切换账号和退出。也支持 --open-settings 启动参数。",
+            "zh_TW": "在主畫面左下角設定選單點擊「桌面版設定」開啟全部設定；系統列選單提供顯示/隱藏、重新載入 Gemini、更新說明與功能指南、切換帳號與退出。亦支援 --open-settings 啟動參數。",
+            "en": "Open Desktop settings from the bottom-left Settings menu. The tray menu offers show/hide, reload Gemini, What's New & Guide, account switching, and quit (or run --open-settings)."
+          },
+          "location": {
+            "zh_CN": "左下角设置 → 桌面版设置 / 托盘菜单 / 设置 → 关于",
+            "zh_TW": "左下角設定 → 桌面版設定 / 系統列選單 / 設定 → 關於",
+            "en": "Bottom-left Settings → Desktop settings / Tray menu / Settings → About"
+          },
+          "defaultState": {
+            "zh_CN": "常驻可见",
+            "zh_TW": "常駐可見",
+            "en": "Always available"
+          },
+          "target": {
+            "tab": "about"
+          }
+        },
+        {
+          "title": {
+            "zh_CN": "全局快捷键、Mini Chat 与开机自启",
+            "zh_TW": "全域快捷鍵、Mini Chat 與開機自啟",
+            "en": "Global Shortcuts, Mini Chat & Autostart"
+          },
+          "desc": {
+            "zh_CN": "默认 Alt+G 显示或隐藏主窗口，支持配置 Mini Chat 悬浮窗快捷键与开机静默启动（--hide / --toggle / --toggle-minichat）。",
+            "zh_TW": "預設 Alt+G 顯示或隱藏主視窗，支援設定 Mini Chat 懸浮視窗快捷鍵與開機靜默啟動（--hide / --toggle / --toggle-minichat）。",
+            "en": "Alt+G toggles the main window by default. Configure Mini Chat hotkeys and launch on login (--hide / --toggle / --toggle-minichat)."
+          },
+          "location": {
+            "zh_CN": "设置 → 常规",
+            "zh_TW": "設定 → 一般",
+            "en": "Settings → General"
+          },
+          "defaultState": {
+            "zh_CN": "Alt+G 默认开启",
+            "zh_TW": "Alt+G 預設開啟",
+            "en": "Alt+G enabled"
+          },
+          "target": {
+            "tab": "general"
+          }
+        },
+        {
+          "title": {
+            "zh_CN": "窗口捕获与隐私权限",
+            "zh_TW": "視窗擷取與隱私權權限",
+            "en": "Window Capture & Privacy Permissions"
+          },
+          "desc": {
+            "zh_CN": "单独控制麦克风、摄像头、位置以及 1.28.7 新增的「窗口捕获」权限（Wayland 通过 xdg-desktop-portal 与 PipeWire 授权）。",
+            "zh_TW": "單獨控制麥克風、攝影機、位置以及 1.28.7 新增的「視窗擷取」權限（Wayland 透過 xdg-desktop-portal 與 PipeWire 授權）。",
+            "en": "Manage microphone, camera, location, and the new 1.28.7 Window Capture permission (backed by xdg-desktop-portal and PipeWire on Wayland)."
+          },
+          "location": {
+            "zh_CN": "设置 → 隐私 → 窗口捕获",
+            "zh_TW": "設定 → 隱私權 → 視窗擷取",
+            "en": "Settings → Privacy → Window capture"
+          },
+          "defaultState": {
+            "zh_CN": "按需授权",
+            "zh_TW": "按需授權",
+            "en": "Ask on use"
+          },
+          "target": {
+            "tab": "privacy",
+            "elementId": "toggle-window-capture"
+          }
+        }
+      ]
+    },
+    {
+      "id": "devtools",
+      "title": {
+        "zh_CN": "开发者调试",
+        "zh_TW": "開發人員除錯",
+        "en": "Developer Debugging"
+      },
+      "items": [
+        {
+          "title": {
+            "zh_CN": "开发者工具菜单与本地 CDP（随机端口）",
+            "zh_TW": "開發人員工具選單與本機 CDP（隨機連接埠）",
+            "en": "DevTools Menu & Local CDP (Random Port)"
+          },
+          "desc": {
+            "zh_CN": "开启后在托盘、主窗口与 Mini Chat 右键菜单显示「检查元素 / 打开开发者工具」；本地 CDP 仅绑定 127.0.0.1 随机端口，重启后生效。",
+            "zh_TW": "開啟後於系統列、主視窗與 Mini Chat 右鍵選單顯示「檢查元素 / 開啟開發人員工具」；本機 CDP 僅繫結 127.0.0.1 隨機連接埠，重新啟動後生效。",
+            "en": "Adds Inspect Element and Open DevTools to tray and right-click menus (including Mini Chat). Local CDP binds to a random 127.0.0.1 port after restart."
+          },
+          "location": {
+            "zh_CN": "设置 → 脚本 → 开发者工具",
+            "zh_TW": "設定 → 腳本 → 開發人員工具",
+            "en": "Settings → Scripts → Developer tools"
+          },
+          "defaultState": {
+            "zh_CN": "默认关闭",
+            "zh_TW": "預設關閉",
+            "en": "Off by default"
+          },
+          "target": {
+            "tab": "userscripts",
+            "elementId": "toggle-devtools-menu"
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -2,8 +2,8 @@
 # Contributor: w
 # Gemini uses the system Electron runtime. The upstream application stays proprietary.
 pkgname=gemini-desktop-linux
-pkgver=1.25.6
-pkgrel=2
+pkgver=1.28.7
+pkgrel=1
 pkgdesc='Unofficial Linux port of the official Google Gemini desktop app'
 arch=('x86_64' 'aarch64')
 url='https://github.com/bai779/gemini-desktop-linux'
@@ -12,19 +12,21 @@ depends=('electron44' 'at-spi2-core' 'glib2' 'glibc' 'libgcc' 'bash' 'xdg-utils'
 makedepends=('7zip' 'asar' 'ast-grep' 'cargo' 'git' 'go' 'nodejs')
 optdepends=(
   'bubblewrap: sandboxed local command execution'
-  'xdg-desktop-portal: global shortcuts and screen sharing on Wayland'
-  'pipewire: screen sharing on Wayland'
+  'xdg-desktop-portal: global shortcuts, screen sharing, and Wayland computer control'
+  'pipewire: screen sharing and Wayland computer control'
+  'gstreamer: PipeWire screen capture for Wayland computer control'
+  'gst-plugins-good: JPEG encoding for Wayland computer control capture'
   'libappindicator: tray icon support'
 )
 provides=('gemini-desktop')
 conflicts=('gemini-desktop' 'gemini-desktop-bin')
 options=('!lto')
 source=(
-  "Gemini-${pkgver}.crx3::https://dl.google.com/release2/Google%20DeepMind/jxhz73mag3fyhrevmjgrnb26fu_${pkgver}/-533dd80c-942a-4464-b6a9-2e59428d784e-_${pkgver}_all_adn5miec7ic6j6kg6uqqziuw3eqq.crx3"
+  "Gemini-${pkgver}.crx3::https://dl.google.com/release2/Google%20DeepMind/lufid2vjwvnatiu4kxkng4jzlu_${pkgver}/-533dd80c-942a-4464-b6a9-2e59428d784e-_${pkgver}_all_adfph33cte224sg7xikejoc2co2q.crx3"
   "${pkgname}::git+https://github.com/bai779/gemini-desktop-linux.git#tag=v${pkgver}-${pkgrel}"
 )
 noextract=("Gemini-${pkgver}.crx3")
-sha256sums=('9370827ee5a5874184134e45b2c55f8f37b4bc366ed44d8c864212f89d3af837'
+sha256sums=('deac3613ca25dd441b3bf1beae9d03f8a744c233c4cbca24c2805a0699d9f87f'
             'SKIP')
 
 prepare() {
@@ -42,6 +44,12 @@ prepare() {
   install -Dm644 "${_src}/linux-auth.cjs" "${srcdir}/app/src/linux-auth.cjs"
   install -Dm644 "${_src}/linux-userscripts.cjs" "${srcdir}/app/src/linux-userscripts.cjs"
   install -Dm644 "${_src}/linux-settings-userscripts.js" "${srcdir}/app/src/settings/linux-settings-userscripts.js"
+  install -Dm644 "${_src}/linux-whats-new.cjs" "${srcdir}/app/src/linux-whats-new.cjs"
+  install -Dm644 "${_src}/release-notes.json" "${srcdir}/app/release-notes.json"
+  for _wn_file in "${_src}/whats_new/"*; do
+    [[ -f "$_wn_file" ]] || continue
+    install -Dm644 "$_wn_file" "${srcdir}/app/src/whats_new/$(basename "$_wn_file")"
+  done
   for _builtin in "${srcdir}/${pkgname}/userscripts/"*.js; do
     [[ -f "$_builtin" ]] || continue
     install -Dm644 "$_builtin" "${srcdir}/app/userscripts/$(basename "$_builtin")"
@@ -80,6 +88,10 @@ check() {
   node --check "${srcdir}/app/src/linux-auth.cjs"
   node --check "${srcdir}/app/src/linux-userscripts.cjs"
   node --check "${srcdir}/app/src/settings/linux-settings-userscripts.js"
+  node --check "${srcdir}/app/src/linux-whats-new.cjs"
+  node --check "${srcdir}/app/src/whats_new/whats_new.js"
+  node --check "${srcdir}/app/src/whats_new/whats_new_preload.js"
+  node -e 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"))' "${srcdir}/app/release-notes.json"
   for _builtin in "${srcdir}/app/userscripts/"*.js; do
     [[ -f "$_builtin" ]] || continue
     node --check "$_builtin"

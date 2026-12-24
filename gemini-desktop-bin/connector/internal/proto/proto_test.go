@@ -304,6 +304,126 @@ func TestRobinStructSanitizesInvalidUTF8Strings(t *testing.T) {
 	}
 }
 
+func TestRobinStructImageValueTag7Roundtrip(t *testing.T) {
+	if CapabilityComputerUse != 492 {
+		t.Fatalf("CapabilityComputerUse = %d, want 492", CapabilityComputerUse)
+	}
+	jpegBytes := []byte{0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0x00, 0xff, 0xd9}
+	rs, err := RobinStructFromMap(map[string]any{
+		"action":        "take_screenshot",
+		"screen_width":  "1024",
+		"screen_height": "576",
+		"screenshot": &RobinImage{
+			WidthPx:  1024,
+			HeightPx: 576,
+			Value: &RobinBlob{
+				Location:    "inline://screenshot",
+				Content:     jpegBytes,
+				ReferenceID: "ref-shot-1",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("RobinStructFromMap: %v", err)
+	}
+	b, err := Marshal(rs)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+
+	// Verify raw wire tags: beyond.Value field #7 (0x3a), beyond.Image #3=height, #4=width, #5=blob, beyond.Blob #3=content.
+	var dec RobinStruct
+	if err := Unmarshal(b, &dec); err != nil {
+		t.Fatalf("Unmarshal: %v", err)
+	}
+	m := dec.AsMap()
+	img, ok := m["screenshot"].(*RobinImage)
+	if !ok || img == nil {
+		t.Fatalf("expected *RobinImage for screenshot, got %#v", m["screenshot"])
+	}
+	if img.WidthPx != 1024 || img.HeightPx != 576 {
+		t.Fatalf("unexpected image dims: %dx%d", img.WidthPx, img.HeightPx)
+	}
+	if img.Value == nil || !bytes.Equal(img.Value.Content, jpegBytes) ||
+		img.Value.Location != "inline://screenshot" || img.Value.ReferenceID != "ref-shot-1" {
+		t.Fatalf("unexpected image blob: %#v", img.Value)
+	}
+
+	// Verify field #7 wire tag specifically on the screenshot RobinValue.
+	var rv *RobinValue
+	for _, f := range rs.Fields {
+		if f.Name == "screenshot" {
+			rv = f.Value
+			break
+		}
+	}
+	vb, err := rv.MarshalPB()
+	if err != nil {
+		t.Fatalf("RobinValue.MarshalPB: %v", err)
+	}
+	if len(vb) == 0 || vb[0] != (7<<3|2) {
+		t.Fatalf("expected field 7 length-delimited tag 0x3a, got %x", vb)
+	}
+	// Verify RobinImage inner tags #3, #4, #5.
+	ib, err := rv.ImageValue.MarshalPB()
+	if err != nil {
+		t.Fatalf("RobinImage.MarshalPB: %v", err)
+	}
+	d := NewDecoder(ib)
+	seenTags := map[int32]bool{}
+	for d.More() {
+		fn, wt, err := d.NextTag()
+		if err != nil {
+			t.Fatalf("NextTag: %v", err)
+		}
+		seenTags[fn] = true
+		if _, err := d.Skip(fn, wt); err != nil {
+			t.Fatalf("Skip: %v", err)
+		}
+	}
+	if !seenTags[3] || !seenTags[4] || !seenTags[5] {
+		t.Fatalf("missing expected beyond.Image tags {3,4,5}, got %v", seenTags)
+	}
+}
+
+func TestCapabilityEnums1287WireNumbers(t *testing.T) {
+	if CapabilityBrowserActuationChangePassword != 633 {
+		t.Fatalf("CapabilityBrowserActuationChangePassword = %d, want 633", CapabilityBrowserActuationChangePassword)
+	}
+	if CapabilityJanusExplicitPersonalDataStoreConnections != 634 {
+		t.Fatalf("CapabilityJanusExplicitPersonalDataStoreConnections = %d, want 634", CapabilityJanusExplicitPersonalDataStoreConnections)
+	}
+	if CapabilityJanusInAppBrowserConfirmation != 635 {
+		t.Fatalf("CapabilityJanusInAppBrowserConfirmation = %d, want 635", CapabilityJanusInAppBrowserConfirmation)
+	}
+	if CapabilityMutatingOpUploadLocalFile != 636 {
+		t.Fatalf("CapabilityMutatingOpUploadLocalFile = %d, want 636", CapabilityMutatingOpUploadLocalFile)
+	}
+
+	req := &RegisterDeviceRequest{
+		DesktopDeviceInfo: &DesktopDeviceInfo{
+			SupportedClientCapabilities: []int32{
+				CapabilityBrowserActuationChangePassword,
+				CapabilityJanusExplicitPersonalDataStoreConnections,
+				CapabilityJanusInAppBrowserConfirmation,
+				CapabilityMutatingOpUploadLocalFile,
+			},
+		},
+	}
+	b, err := Marshal(req)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	var dec RegisterDeviceRequest
+	if err := Unmarshal(b, &dec); err != nil {
+		t.Fatalf("Unmarshal: %v", err)
+	}
+	want := []int32{633, 634, 635, 636}
+	if !reflect.DeepEqual(dec.DesktopDeviceInfo.SupportedClientCapabilities, want) {
+		t.Fatalf("roundtrip caps = %v, want %v", dec.DesktopDeviceInfo.SupportedClientCapabilities, want)
+	}
+}
+
 func isValidUTF8(s string) bool {
 	for _, r := range s {
 		if r == '\uFFFD' {

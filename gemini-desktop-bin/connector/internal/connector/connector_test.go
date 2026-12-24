@@ -24,6 +24,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"gemini-connector/internal/cua"
 	"gemini-connector/internal/ipc"
 	"gemini-connector/internal/proto"
 	"gemini-connector/internal/rpc"
@@ -31,40 +32,46 @@ import (
 )
 
 func TestBuildCapabilitiesAndRegisterRequest(t *testing.T) {
-	capsAsk := BuildCapabilities(proto.NetworkAccessAsk, true, true, false, false, false, false)
+	capsAsk := BuildCapabilities(proto.NetworkAccessAsk, true, true, false, false, false, false, false)
 	wantAsk := []int32{379, 451, 467, 453, 491, 506, 524, 567, 559}
 	if !reflect.DeepEqual(capsAsk, wantAsk) {
 		t.Fatalf("capsAsk = %v, want %v", capsAsk, wantAsk)
 	}
 
-	capsNever := BuildCapabilities(proto.NetworkAccessNever, false, false, false, false, false, false)
+	capsNever := BuildCapabilities(proto.NetworkAccessNever, false, false, false, false, false, false, false)
 	wantNever := []int32{379, 451, 467, 453, 491, 506, 524, 503}
 	if !reflect.DeepEqual(capsNever, wantNever) {
 		t.Fatalf("capsNever = %v, want %v", capsNever, wantNever)
 	}
 
-	capsFullFS := BuildCapabilities(proto.NetworkAccessAsk, false, false, true, false, false, false)
+	capsFullFS := BuildCapabilities(proto.NetworkAccessAsk, false, false, true, false, false, false, false)
 	wantFullFS := []int32{379, 451, 467, 453, 491, 506, 524, 497}
 	if !reflect.DeepEqual(capsFullFS, wantFullFS) {
 		t.Fatalf("capsFullFS = %v, want %v", capsFullFS, wantFullFS)
 	}
 
-	capsPython := BuildCapabilities(proto.NetworkAccessAsk, false, false, false, true, false, false)
+	capsPython := BuildCapabilities(proto.NetworkAccessAsk, false, false, false, true, false, false, false)
 	wantPython := []int32{379, 451, 467, 453, 491, 506, 524, 471}
 	if !reflect.DeepEqual(capsPython, wantPython) {
 		t.Fatalf("capsPython = %v, want %v", capsPython, wantPython)
 	}
 
-	capsBrowserNoScript := BuildCapabilities(proto.NetworkAccessAsk, false, false, false, false, true, false)
+	capsBrowserNoScript := BuildCapabilities(proto.NetworkAccessAsk, false, false, false, false, true, false, false)
 	wantBrowserNoScript := []int32{379, 451, 467, 453, 491, 506, 524, 569}
 	if !reflect.DeepEqual(capsBrowserNoScript, wantBrowserNoScript) {
 		t.Fatalf("capsBrowserNoScript = %v, want %v", capsBrowserNoScript, wantBrowserNoScript)
 	}
 
-	capsBrowserAll := BuildCapabilities(proto.NetworkAccessAsk, false, false, false, false, true, true)
+	capsBrowserAll := BuildCapabilities(proto.NetworkAccessAsk, false, false, false, false, true, true, false)
 	wantBrowserAll := []int32{379, 451, 467, 453, 491, 506, 524, 569, 570}
 	if !reflect.DeepEqual(capsBrowserAll, wantBrowserAll) {
 		t.Fatalf("capsBrowserAll = %v, want %v", capsBrowserAll, wantBrowserAll)
+	}
+
+	capsCUA := BuildCapabilities(proto.NetworkAccessAsk, false, false, false, false, false, false, true)
+	wantCUA := []int32{379, 451, 467, 453, 491, 506, 524, 492}
+	if !reflect.DeepEqual(capsCUA, wantCUA) {
+		t.Fatalf("capsCUA = %v, want %v", capsCUA, wantCUA)
 	}
 
 	req := BuildRegisterDeviceRequest("dev-1", "box", []string{"/w1"}, true, true, proto.NetworkAccessAlways, capsAsk, time.Unix(1770000000, 0))
@@ -953,4 +960,625 @@ func TestSessionManagerAbortAccountAndWait(t *testing.T) {
 
 	// Clean up synthetic acct-2 entry.
 	acct2Cancel()
+}
+
+func TestBuildCapabilitiesOmitsUnsupportedCUACapabilities(t *testing.T) {
+	forbidden := map[int32]bool{
+		490: true, // CAPABILITY_CLIENT_CUA_APPLESCRIPT_TOOL
+		521: true, // CAPABILITY_CLIENT_CUA_FIND_APP_TOOL
+		548: true, // CAPABILITY_CLIENT_CUA_POINTER_PRIMITIVES
+		557: true, // CAPABILITY_CLIENT_CUA_SCRIPT_TOOL
+		562: true, // CAPABILITY_CLIENT_CUA_BATCH_EXECUTION
+		631: true, // CAPABILITY_CLIENT_CUA_PROACTIVE_TAKE_CONTROL
+		633: true, // CAPABILITY_BROWSER_ACTUATION_CHANGE_PASSWORD
+		634: true, // CAPABILITY_JANUS_EXPLICIT_PERSONAL_DATA_STORE_CONNECTIONS
+		635: true, // CAPABILITY_JANUS_IN_APP_BROWSER_CONFIRMATION
+		636: true, // CAPABILITY_MUTATING_OP_UPLOAD_LOCAL_FILE
+	}
+	caps := BuildCapabilities(proto.NetworkAccessNever, true, true, true, true, true, true, false)
+	for _, c := range caps {
+		if forbidden[c] || c == proto.CapabilityComputerUse {
+			t.Fatalf("BuildCapabilities unexpectedly advertised capability %d", c)
+		}
+	}
+	capsOn := BuildCapabilities(proto.NetworkAccessNever, true, true, true, true, true, true, true)
+	seen492 := false
+	for _, c := range capsOn {
+		if forbidden[c] {
+			t.Fatalf("BuildCapabilities unexpectedly advertised unsupported capability %d", c)
+		}
+		if c == proto.CapabilityComputerUse {
+			seen492 = true
+		}
+	}
+	if !seen492 {
+		t.Fatalf("expected capability 492 when computerUse=true, got %v", capsOn)
+	}
+}
+
+func TestApp1287CuaAndLocalFSFlagCompatibility(t *testing.T) {
+	stateDir := t.TempDir()
+	workDir := t.TempDir()
+	sockPath := filepath.Join(t.TempDir(), "conn-1287.sock")
+
+	regCh := make(chan *proto.RegisterDeviceRequest, 4)
+	p := new(http.Protocols)
+	p.SetUnencryptedHTTP2(true)
+	h2cSrv := &http.Server{
+		Protocols: p,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != rpc.MethodRegister {
+				http.NotFound(w, r)
+				return
+			}
+			frame, err := rpc.ReadFrame(r.Body)
+			if err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			var req proto.RegisterDeviceRequest
+			_ = proto.Unmarshal(frame, &req)
+			regCh <- &req
+			rb, _ := proto.Marshal(&proto.RegisterDeviceResponse{FCMToken: req.FCMToken})
+			w.Header().Set("Content-Type", "application/grpc")
+			w.Header().Set("Trailer", "Grpc-Status")
+			w.WriteHeader(http.StatusOK)
+			_ = rpc.WriteFrame(w, rb)
+			w.Header().Set("Grpc-Status", "0")
+		}),
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = h2cSrv.Serve(ln) }()
+	defer h2cSrv.Close()
+
+	app, err := NewApp(Options{
+		SessionPipe:    sockPath,
+		ServerOverride: ln.Addr().String(),
+		Insecure:       true,
+		StateDir:       stateDir,
+		NetworkPolicy:  proto.NetworkAccessAsk,
+	})
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	app.cuaProbe = func(_ cua.BackendConfig) (bool, string) { return false, "" }
+	app.registrar.debounce = 25 * time.Millisecond
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	appDone := make(chan error, 1)
+	go func() { appDone <- app.Run(ctx) }()
+
+	conn, err := net.Dial("unix", sockPath)
+	if err != nil {
+		t.Fatalf("dial unix: %v", err)
+	}
+	defer conn.Close()
+	r := bufio.NewReader(conn)
+	send := func(m any) ipc.Reply {
+		b, _ := json.Marshal(m)
+		_, _ = conn.Write(append(b, '\n'))
+		for {
+			line, err := r.ReadBytes('\n')
+			if err != nil {
+				t.Fatalf("read line: %v", err)
+			}
+			var probe map[string]any
+			_ = json.Unmarshal(line, &probe)
+			if probe["cmd"] == "REPLY" {
+				var rep ipc.Reply
+				_ = json.Unmarshal(line, &rep)
+				return rep
+			}
+		}
+	}
+
+	if rep := send(map[string]any{"id": "1", "cmd": "HELLO", "device_id": "dev-1287", "local_file_system_flag": false, "computer_use_flag": true}); !rep.OK {
+		t.Fatalf("HELLO failed: %#v", rep)
+	}
+	if rep := send(map[string]any{"id": "2", "cmd": "TOKEN", "access_token": "tok-1287", "expires_at_ms": time.Now().Add(time.Hour).UnixMilli(), "account_key": "acct-1287"}); !rep.OK {
+		t.Fatalf("TOKEN failed: %#v", rep)
+	}
+
+	// Verify RegisterDevice never advertises desktop CUA capabilities even when computer_use_flag=true,
+	// and omits local-FS capabilities (379, 451, 491, 524) while local_file_system_flag=false.
+	select {
+	case req := <-regCh:
+		for _, c := range req.DesktopDeviceInfo.SupportedClientCapabilities {
+			switch c {
+			case 490, 492, 521, 548, 557, 562, 631:
+				t.Fatalf("RegisterDevice advertised CUA capability %d on Linux", c)
+			case proto.CapabilityCoreA, proto.CapabilityCoreB, proto.CapabilityCoreE, proto.CapabilityCoreG:
+				t.Fatalf("RegisterDevice advertised local-FS capability %d while local_file_system_flag=false", c)
+			}
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for RegisterDevice")
+	}
+
+	// LIST_FOLDERS returns computer_use_enabled=false while LFS flag is false.
+	if rep := send(map[string]any{"id": "3", "cmd": "LIST_FOLDERS", "chat": ""}); !rep.OK || rep.ComputerUseEnabled == nil || *rep.ComputerUseEnabled {
+		t.Fatalf("LIST_FOLDERS expected computer_use_enabled=false, got %#v", rep)
+	}
+	if rep := send(map[string]any{"id": "4", "cmd": "MOUNT_FOLDER", "path": workDir}); rep.OK || rep.Status != tools.StatusFailedAccessDenied {
+		t.Fatalf("MOUNT_FOLDER should be refused while local_file_system_flag=false, got %#v", rep)
+	}
+	if rep := send(map[string]any{"id": "5", "cmd": "SET_LOCAL_FILE_SYSTEM_FLAG", "local_file_system_flag": true}); !rep.OK {
+		t.Fatalf("SET_LOCAL_FILE_SYSTEM_FLAG failed: %#v", rep)
+	}
+	// Re-enabling local_file_system_flag immediately re-registers local-FS capabilities.
+	select {
+	case req := <-regCh:
+		seen := map[int32]bool{}
+		for _, c := range req.DesktopDeviceInfo.SupportedClientCapabilities {
+			seen[c] = true
+		}
+		for _, want := range []int32{proto.CapabilityCoreA, proto.CapabilityCoreB, proto.CapabilityCoreE, proto.CapabilityCoreG} {
+			if !seen[want] {
+				t.Fatalf("expected capability %d after local_file_system_flag=true, got %v", want, req.DesktopDeviceInfo.SupportedClientCapabilities)
+			}
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for re-registration after local_file_system_flag=true")
+	}
+	if rep := send(map[string]any{"id": "6", "cmd": "MOUNT_FOLDER", "path": workDir}); !rep.OK || rep.Status != tools.StatusNewlyConnected {
+		t.Fatalf("MOUNT_FOLDER should succeed after local_file_system_flag=true, got %#v", rep)
+	}
+
+	// SET_COMPUTER_USE_ENABLED rejects PII account keys and enable=true, allows enable=false.
+	if rep := send(map[string]any{"id": "7", "cmd": "SET_COMPUTER_USE_ENABLED", "account_key": "user@example.com", "computer_use_enabled": false}); rep.OK || rep.Status != tools.StatusFailedAccessDenied {
+		t.Fatalf("expected FAILED_ACCESS_DENIED for invalid account_key, got %#v", rep)
+	}
+	if rep := send(map[string]any{"id": "8", "cmd": "SET_COMPUTER_USE_ENABLED", "account_key": "acct-1287", "computer_use_enabled": false}); !rep.OK || rep.Status != tools.StatusUpdated || rep.ComputerUseEnabled == nil || *rep.ComputerUseEnabled {
+		t.Fatalf("unexpected disable reply: %#v", rep)
+	}
+	if rep := send(map[string]any{"id": "9", "cmd": "SET_COMPUTER_USE_ENABLED", "account_key": "acct-1287", "computer_use_enabled": true}); rep.OK || rep.Status != "FAILED_UNSUPPORTED" || rep.ComputerUseEnabled == nil || *rep.ComputerUseEnabled {
+		t.Fatalf("unexpected enable reply: %#v", rep)
+	}
+	if rep := send(map[string]any{"id": "10", "cmd": "CUA_STATUS"}); !rep.OK || rep.Status != "DISABLED" || rep.Active == nil || *rep.Active || rep.ComputerUseEnabled == nil || *rep.ComputerUseEnabled {
+		t.Fatalf("unexpected CUA_STATUS reply: %#v", rep)
+	}
+	if rep := send(map[string]any{"id": "11", "cmd": "CUA_STOP"}); !rep.OK || rep.Status != "STOPPED" || rep.Active == nil || *rep.Active || rep.ComputerUseEnabled == nil || *rep.ComputerUseEnabled {
+		t.Fatalf("unexpected CUA_STOP reply: %#v", rep)
+	}
+
+	if rep := send(map[string]any{"id": "12", "cmd": "BYE"}); !rep.OK {
+		t.Fatalf("BYE failed: %#v", rep)
+	}
+	select {
+	case err := <-appDone:
+		if err != nil {
+			t.Fatalf("App.Run error: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("App.Run did not exit on BYE")
+	}
+}
+
+type mockCUABackend struct {
+	mu      sync.Mutex
+	stopped bool
+	img     *image.RGBA
+}
+
+func (m *mockCUABackend) Name() string { return "mock-cua" }
+func (m *mockCUABackend) Capture(_ context.Context) (cua.CaptureData, error) {
+	return cua.CaptureData{Image: m.img, Bounds: m.img.Bounds(), ActiveApp: "editor", ActiveTitle: "Mock Editor"}, nil
+}
+func (m *mockCUABackend) ActiveWindow(_ context.Context) (cua.WindowInfo, error) {
+	return cua.WindowInfo{AppName: "editor", Title: "Mock Editor", PID: 1234}, nil
+}
+func (m *mockCUABackend) WindowAt(_ context.Context, _, _ int) (cua.WindowInfo, error) {
+	return cua.WindowInfo{AppName: "editor", Title: "Mock Editor", PID: 1234}, nil
+}
+func (m *mockCUABackend) CheckScreenLocked(_ context.Context) (bool, error) { return false, nil }
+func (m *mockCUABackend) Click(_ context.Context, _, _ int, _ cua.MouseButton, _ int) error {
+	return nil
+}
+func (m *mockCUABackend) Move(_ context.Context, _, _ int) error { return nil }
+func (m *mockCUABackend) Drag(_ context.Context, _, _, _, _ int) error { return nil }
+func (m *mockCUABackend) Scroll(_ context.Context, _, _ int, _ cua.ScrollDirection, _ int) error {
+	return nil
+}
+func (m *mockCUABackend) TypeText(_ context.Context, _ string) error { return nil }
+func (m *mockCUABackend) KeyEvent(_ context.Context, _ cua.KeySpec, _, _ bool) error {
+	return nil
+}
+func (m *mockCUABackend) Hotkey(_ context.Context, _ []cua.KeySpec) error { return nil }
+func (m *mockCUABackend) LaunchApp(_ context.Context, appName string) (cua.WindowInfo, error) {
+	return cua.WindowInfo{AppName: appName, Title: appName}, nil
+}
+func (m *mockCUABackend) UserIdle(_ context.Context) (time.Duration, error) { return 0, nil }
+func (m *mockCUABackend) SelfPIDs() map[int]bool                           { return map[int]bool{9999: true} }
+func (m *mockCUABackend) Close() error                                     { return nil }
+
+func TestAppCuaEnabledEndToEndAndStop(t *testing.T) {
+	stateDir := t.TempDir()
+	sockPath := filepath.Join(t.TempDir(), "conn-cua-e2e.sock")
+
+	regCh := make(chan *proto.RegisterDeviceRequest, 8)
+	toolResultCh := make(chan *proto.ClientFunctionCallResult, 4)
+	p := new(http.Protocols)
+	p.SetUnencryptedHTTP2(true)
+	h2cSrv := &http.Server{
+		Protocols: p,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case rpc.MethodRegister:
+				frame, err := rpc.ReadFrame(r.Body)
+				if err != nil {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				var req proto.RegisterDeviceRequest
+				_ = proto.Unmarshal(frame, &req)
+				regCh <- &req
+				rb, _ := proto.Marshal(&proto.RegisterDeviceResponse{FCMToken: req.FCMToken})
+				w.Header().Set("Content-Type", "application/grpc")
+				w.Header().Set("Trailer", "Grpc-Status")
+				w.WriteHeader(http.StatusOK)
+				_ = rpc.WriteFrame(w, rb)
+				w.Header().Set("Grpc-Status", "0")
+			case rpc.MethodExecuteRemote:
+				w.Header().Set("Content-Type", "application/grpc")
+				w.Header().Set("Trailer", "Grpc-Status")
+				w.WriteHeader(http.StatusOK)
+				fl, _ := w.(http.Flusher)
+
+				_, _ = rpc.ReadFrame(r.Body) // connect
+				ackBytes, _ := proto.Marshal(&proto.ExecuteRemoteToolsResponse{
+					ConnectAck: &proto.RemoteToolConnectResponse{Connected: true, SessionID: "s-cua"},
+				})
+				_ = rpc.WriteFrame(w, ackBytes)
+				if fl != nil {
+					fl.Flush()
+				}
+
+				args, _ := proto.StructFromMap(map[string]any{})
+				tcBytes, _ := proto.Marshal(&proto.ExecuteRemoteToolsResponse{
+					ConversationID:   "chat-cua",
+					IsLocalExecution: true,
+					ToolCall: &proto.ClientFunctionCallArgs{
+						FunctionCalls: []*proto.FunctionCall{
+							{Name: "take_screenshot", ID: "cua-1", Args: args},
+						},
+					},
+				})
+				_ = rpc.WriteFrame(w, tcBytes)
+				if fl != nil {
+					fl.Flush()
+				}
+
+				rf, err := rpc.ReadFrame(r.Body)
+				if err == nil {
+					var req proto.ExecuteRemoteToolsRequest
+					if proto.Unmarshal(rf, &req) == nil && req.ToolResult != nil {
+						toolResultCh <- req.ToolResult
+					}
+				}
+				doneBytes, _ := proto.Marshal(&proto.ExecuteRemoteToolsResponse{
+					SessionComplete: &proto.RemoteToolSessionComplete{},
+				})
+				_ = rpc.WriteFrame(w, doneBytes)
+				if fl != nil {
+					fl.Flush()
+				}
+				w.Header().Set("Grpc-Status", "0")
+			default:
+				http.NotFound(w, r)
+			}
+		}),
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = h2cSrv.Serve(ln) }()
+	defer h2cSrv.Close()
+
+	app, err := NewApp(Options{
+		SessionPipe:    sockPath,
+		ServerOverride: ln.Addr().String(),
+		Insecure:       true,
+		StateDir:       stateDir,
+		NetworkPolicy:  proto.NetworkAccessAsk,
+	})
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	img := image.NewRGBA(image.Rect(0, 0, 1280, 720))
+	for y := range 720 {
+		for x := range 1280 {
+			img.SetRGBA(x, y, color.RGBA{R: 40, G: 120, B: 200, A: 255})
+		}
+	}
+	app.cuaProbe = func(_ cua.BackendConfig) (bool, string) { return true, "mock-cua" }
+	app.cuaFactory = func(_ cua.BackendConfig) (cua.Backend, error) { return &mockCUABackend{img: img}, nil }
+	app.registrar.debounce = 20 * time.Millisecond
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	appDone := make(chan error, 1)
+	go func() { appDone <- app.Run(ctx) }()
+
+	conn, err := net.Dial("unix", sockPath)
+	if err != nil {
+		t.Fatalf("dial unix: %v", err)
+	}
+	defer conn.Close()
+	r := bufio.NewReader(conn)
+	cuaStatusCh := make(chan bool, 8)
+	foldersChangedCh := make(chan string, 8)
+	replyCh := make(chan ipc.Reply, 8)
+	readerErrCh := make(chan error, 1)
+	go func() {
+		for {
+			line, err := r.ReadBytes('\n')
+			if err != nil {
+				readerErrCh <- err
+				return
+			}
+			var probe map[string]any
+			_ = json.Unmarshal(line, &probe)
+			switch probe["cmd"] {
+			case "CUA_STATUS":
+				if act, ok := probe["active"].(bool); ok {
+					cuaStatusCh <- act
+				}
+			case "FOLDERS_CHANGED":
+				chat, _ := probe["chat"].(string)
+				foldersChangedCh <- chat
+			case "REPLY":
+				var rep ipc.Reply
+				_ = json.Unmarshal(line, &rep)
+				replyCh <- rep
+			}
+		}
+	}()
+	send := func(m any) ipc.Reply {
+		b, _ := json.Marshal(m)
+		_, _ = conn.Write(append(b, '\n'))
+		select {
+		case rep := <-replyCh:
+			return rep
+		case err := <-readerErrCh:
+			t.Fatalf("read line: %v", err)
+			return ipc.Reply{}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("timed out waiting for reply to %v", m)
+			return ipc.Reply{}
+		}
+	}
+
+	if rep := send(map[string]any{"id": "1", "cmd": "HELLO", "device_id": "dev-cua", "computer_use_flag": true}); !rep.OK {
+		t.Fatalf("HELLO failed: %#v", rep)
+	}
+	if rep := send(map[string]any{"id": "2", "cmd": "TOKEN", "access_token": "tok-cua", "expires_at_ms": time.Now().Add(time.Hour).UnixMilli(), "account_key": "acct-cua"}); !rep.OK {
+		t.Fatalf("TOKEN failed: %#v", rep)
+	}
+
+	// Initially opted out -> no 492 capability.
+	select {
+	case req := <-regCh:
+		for _, c := range req.DesktopDeviceInfo.SupportedClientCapabilities {
+			if c == proto.CapabilityComputerUse {
+				t.Fatalf("should not advertise 492 before user opt-in")
+			}
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for initial RegisterDevice")
+	}
+
+	// Opt in -> immediately re-registers with 492, notifies FOLDERS_CHANGED, and persists across FolderStore reload.
+	if rep := send(map[string]any{"id": "3", "cmd": "SET_COMPUTER_USE_ENABLED", "account_key": "acct-cua", "computer_use_enabled": true}); !rep.OK || rep.ComputerUseEnabled == nil || !*rep.ComputerUseEnabled {
+		t.Fatalf("SET_COMPUTER_USE_ENABLED(true) failed: %#v", rep)
+	}
+	select {
+	case <-foldersChangedCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for FOLDERS_CHANGED after enabling CUA")
+	}
+	if !app.folders.ComputerUseEnabled("acct-cua") {
+		t.Fatal("expected ComputerUseEnabled persisted in FolderStore")
+	}
+	waitFor492 := func(want bool) {
+		deadline := time.After(2 * time.Second)
+		for {
+			select {
+			case req := <-regCh:
+				found := false
+				for _, c := range req.DesktopDeviceInfo.SupportedClientCapabilities {
+					if c == proto.CapabilityComputerUse {
+						found = true
+					}
+				}
+				if found == want {
+					return
+				}
+			case <-deadline:
+				t.Fatalf("timed out waiting for RegisterDevice with cap 492 = %v", want)
+			}
+		}
+	}
+	waitFor492(true)
+
+	if rep := send(map[string]any{"id": "4", "cmd": "CUA_STATUS"}); !rep.OK || rep.Status != "IDLE" || rep.ComputerUseEnabled == nil || !*rep.ComputerUseEnabled {
+		t.Fatalf("expected IDLE CUA_STATUS, got %#v", rep)
+	}
+
+	// Trigger ExecuteRemoteTools session running take_screenshot.
+	if rep := send(map[string]any{"id": "5", "cmd": "SET_SESSIONS", "keys": []string{"sess-cua"}}); !rep.OK {
+		t.Fatalf("SET_SESSIONS failed: %#v", rep)
+	}
+	select {
+	case res := <-toolResultCh:
+		if len(res.FunctionResponses) != 1 {
+			t.Fatalf("expected 1 FunctionResponse, got %d", len(res.FunctionResponses))
+		}
+		m := res.FunctionResponses[0].Response.AsMap()
+		if m["success"] != "true" || m["platform"] != "linux" || m["screen_width"] != "1024" || m["screen_height"] != "576" {
+			t.Fatalf("unexpected CUA tool result map: %#v", m)
+		}
+		imgVal, ok := m["screenshot"].(*proto.RobinImage)
+		if !ok || imgVal == nil || imgVal.Value == nil || len(imgVal.Value.Content) == 0 {
+			t.Fatalf("expected beyond.Image screenshot in FunctionResponse, got %#v", m["screenshot"])
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for CUA ToolResult over gRPC")
+	}
+
+	// Disable -> removes 492 immediately and notifies FOLDERS_CHANGED.
+	if rep := send(map[string]any{"id": "6", "cmd": "SET_COMPUTER_USE_ENABLED", "account_key": "acct-cua", "computer_use_enabled": false}); !rep.OK || rep.ComputerUseEnabled == nil || *rep.ComputerUseEnabled {
+		t.Fatalf("SET_COMPUTER_USE_ENABLED(false) failed: %#v", rep)
+	}
+	select {
+	case <-foldersChangedCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for FOLDERS_CHANGED after disabling CUA")
+	}
+	waitFor492(false)
+
+	if rep := send(map[string]any{"id": "7", "cmd": "BYE"}); !rep.OK {
+		t.Fatalf("BYE failed: %#v", rep)
+	}
+	select {
+	case err := <-appDone:
+		if err != nil {
+			t.Fatalf("App.Run error: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("App.Run did not exit on BYE")
+	}
+	_ = cuaStatusCh
+}
+
+func TestPunctualWakeupSetSessionsReopensCompletedSession(t *testing.T) {
+	var opened atomic.Int32
+	openedCh := make(chan int32, 4)
+
+	p := new(http.Protocols)
+	p.SetUnencryptedHTTP2(true)
+	h2cSrv := &http.Server{
+		Protocols: p,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != rpc.MethodExecuteRemote {
+				http.NotFound(w, r)
+				return
+			}
+			_, err := rpc.ReadFrame(r.Body)
+			if err != nil {
+				return
+			}
+			n := opened.Add(1)
+			openedCh <- n
+
+			w.Header().Set("Content-Type", "application/grpc")
+			w.Header().Set("Trailer", "Grpc-Status")
+			w.WriteHeader(http.StatusOK)
+			ack, _ := proto.Marshal(&proto.ExecuteRemoteToolsResponse{
+				ConnectAck: &proto.RemoteToolConnectResponse{Connected: true, SessionID: fmt.Sprintf("s-%d", n)},
+			})
+			_ = rpc.WriteFrame(w, ack)
+			done, _ := proto.Marshal(&proto.ExecuteRemoteToolsResponse{
+				SessionComplete: &proto.RemoteToolSessionComplete{},
+			})
+			_ = rpc.WriteFrame(w, done)
+			w.Header().Set("Grpc-Status", "0")
+		}),
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = h2cSrv.Serve(ln) }()
+	defer h2cSrv.Close()
+
+	client, err := rpc.NewClient(rpc.ClientConfig{Endpoint: ln.Addr().String(), Insecure: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	sm := NewSessionManager(SessionManagerConfig{
+		Opener:      client.ExecuteRemoteTools,
+		DeviceID:    func() string { return "dev-wakeup" },
+		AuthState:   func() (string, uint64, bool) { return "acct-wakeup", 1, true },
+		RemoveGrace: -1,
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// Initial wakeup via SET_SESSIONS opens stream #1 and completes.
+	sm.SetDesired(ctx, []string{"wake-key-1"})
+	select {
+	case n := <-openedCh:
+		if n != 1 {
+			t.Fatalf("first stream n=%d, want 1", n)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for initial wakeup stream")
+	}
+	sm.Wait()
+
+	// Re-publishing the same wakeup key (sameSet) clears failure latch and opens stream #2.
+	sm.SetDesired(ctx, []string{"wake-key-1"})
+	select {
+	case n := <-openedCh:
+		if n != 2 {
+			t.Fatalf("second stream n=%d, want 2", n)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for re-published wakeup stream")
+	}
+	sm.Wait()
+
+	// Clearing desired keys leaves no active sessions.
+	sm.SetDesired(ctx, nil)
+	sm.Wait()
+	sm.mu.Lock()
+	activeCount := len(sm.active)
+	sm.mu.Unlock()
+	if activeCount != 0 {
+		t.Fatalf("expected 0 active sessions after clearing desired set, got %d", activeCount)
+	}
+}
+
+func TestAppCuaProbeRetryAndMultiCancelStop(t *testing.T) {
+	app := &App{
+		cuaCancels: make(map[uint64]context.CancelFunc),
+	}
+	attempts := 0
+	app.cuaProbe = func(_ cua.BackendConfig) (bool, string) {
+		attempts++
+		if attempts == 1 {
+			return false, ""
+		}
+		return true, "mock-late"
+	}
+	if avail, _ := app.probeCUABackend(); avail {
+		t.Fatal("expected first probe to fail")
+	}
+	if avail, name := app.probeCUABackend(); !avail || name != "mock-late" || attempts != 2 {
+		t.Fatalf("expected second probe to retry and succeed, got avail=%v name=%q attempts=%d", avail, name, attempts)
+	}
+	if avail, _ := app.probeCUABackend(); !avail || attempts != 2 {
+		t.Fatalf("expected successful probe to stay cached, got avail=%v attempts=%d", avail, attempts)
+	}
+
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	app.cuaCancels[1] = cancel1
+	app.cuaCancels[2] = cancel2
+	app.cuaActiveCount = 2
+	app.stopCUA()
+	if ctx1.Err() == nil || ctx2.Err() == nil {
+		t.Fatalf("expected stopCUA to cancel all concurrent calls, got ctx1=%v ctx2=%v", ctx1.Err(), ctx2.Err())
+	}
+	if len(app.cuaCancels) != 0 {
+		t.Fatalf("expected cuaCancels cleared, got %d", len(app.cuaCancels))
+	}
 }

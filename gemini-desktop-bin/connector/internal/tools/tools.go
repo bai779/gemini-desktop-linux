@@ -18,8 +18,14 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"gemini-connector/internal/cua"
 	"gemini-connector/internal/proto"
 )
+
+// CUAExecutor handles Computer Use visual tool calls from the desktop dispatcher.
+type CUAExecutor interface {
+	Execute(ctx context.Context, execCtx ExecContext, toolName string, args map[string]any) ToolResult
+}
 
 const (
 	maxListDirEntries   = 500
@@ -43,6 +49,7 @@ type Dispatcher struct {
 	Skills              *SkillManager
 	Attachments         *AttachmentManager
 	Drive               *DriveManager
+	CUA                 CUAExecutor
 	EnableRemoteCommand bool
 	EnablePythonTool    bool
 	RunPythonTimeout    time.Duration
@@ -60,6 +67,7 @@ type Config struct {
 	Skills              *SkillManager
 	Attachments         *AttachmentManager
 	Drive               *DriveManager
+	CUA                 CUAExecutor
 	EnableRemoteCommand bool
 	EnablePythonTool    bool
 	RunPythonTimeout    time.Duration
@@ -86,6 +94,7 @@ func NewDispatcher(cfg Config) *Dispatcher {
 		Skills:              cfg.Skills,
 		Attachments:         cfg.Attachments,
 		Drive:               cfg.Drive,
+		CUA:                 cfg.CUA,
 		EnableRemoteCommand: cfg.EnableRemoteCommand,
 		EnablePythonTool:    cfg.EnablePythonTool,
 		RunPythonTimeout:    cfg.RunPythonTimeout,
@@ -109,6 +118,12 @@ func IsParallelSafeTool(toolName string) bool {
 func (d *Dispatcher) Dispatch(ctx context.Context, execCtx ExecContext, toolName string, args map[string]any) ToolResult {
 	if args == nil {
 		args = map[string]any{}
+	}
+	if cua.IsToolName(toolName) {
+		if d.CUA == nil {
+			return ToolResult{Data: cua.MakeErrorStruct(cua.NormalizeToolName(toolName), cua.ErrCodeUnsupportedPlatform, "computer use is disabled on this device")}
+		}
+		return d.CUA.Execute(ctx, execCtx, toolName, args)
 	}
 	switch canonicalToolName(toolName) {
 	case "ListDir":

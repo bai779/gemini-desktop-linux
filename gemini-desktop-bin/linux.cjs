@@ -76,6 +76,56 @@ let stcShortcut;
 let minichatShortcut;
 let shortcutState = {main: null, stc: null, minichat: null};
 let quitting = false;
+let cuaActive = false;
+let cuaControlHooks = null;
+let cuaStopShortcut = null;
+
+function resolveCuaStopAccelerator() {
+  const raw = String(process.env.GEMINI_CUA_STOP_SHORTCUT ?? 'Control+Shift+Escape').trim();
+  if (!raw || /^(none|off|0|false)$/i.test(raw)) return null;
+  return accelerator(raw);
+}
+
+function syncCuaStopShortcut(active) {
+  if (active) {
+    if (cuaStopShortcut) return;
+    const accel = resolveCuaStopAccelerator();
+    if (!accel) return;
+    try {
+      if (globalShortcut.register(accel, () => stopCuaFromTray())) {
+        cuaStopShortcut = accel;
+      }
+    } catch {}
+    return;
+  }
+  if (!cuaStopShortcut) return;
+  const accel = cuaStopShortcut;
+  cuaStopShortcut = null;
+  try { globalShortcut.unregister(accel); } catch {}
+}
+
+function initCuaControl(hooks) {
+  cuaControlHooks = hooks || null;
+}
+
+function onCuaStatus(msg) {
+  const next = Boolean(msg && msg.active === true);
+  if (cuaActive !== next) {
+    cuaActive = next;
+    syncCuaStopShortcut(cuaActive);
+    refreshTrayMenu();
+    for (const sync of renderThrottleSyncers) {
+      try { sync(cuaActive); } catch {}
+    }
+  }
+}
+
+function stopCuaFromTray() {
+  try {
+    const res = cuaControlHooks?.stopCua?.();
+    if (res && typeof res.catch === 'function') res.catch(() => {});
+  } catch {}
+}
 
 app.on('before-quit', () => {quitting = true;});
 
@@ -134,7 +184,7 @@ function isGeminiMainPageUrl(rawUrl) {
 
 function isInternalOverlayUrl(rawUrl) {
   if (typeof rawUrl !== 'string') return false;
-  return /\/(?:settings|top_bar|back_bar|find_bar|permission_dialog|display_capture_dialog|crash_reporting_dialog|update_banner)\.html(?:[?#]|$)/.test(rawUrl);
+  return /\/(?:settings|top_bar|back_bar|find_bar|permission_dialog|display_capture_dialog|crash_reporting_dialog|update_banner|whats_new)\.html(?:[?#]|$)/.test(rawUrl);
 }
 
 function findMainWebContents() {
@@ -284,6 +334,7 @@ const mainBoundsTracked = new WeakSet();
 const minichatBoundsTracked = new WeakSet();
 const renderThrottleTracked = new WeakSet();
 const renderThrottleWcs = new WeakSet();
+const renderThrottleSyncers = new Set();
 const BLUR_THROTTLE_GRACE_MS = 400;
 const UNFOCUSED_RAF_INTERVAL_MS = 250;
 
@@ -446,7 +497,7 @@ function attachWindowRenderThrottle(win) {
   }
   renderThrottleTracked.add(win);
 
-  let currentUnfocused = typeof win.isFocused === 'function' ? !win.isFocused() : false;
+  let currentUnfocused = (typeof win.isFocused === 'function' ? !win.isFocused() : false) && !cuaActive;
   let blurTimer = null;
 
   const clearBlurTimer = () => {
@@ -487,17 +538,30 @@ function attachWindowRenderThrottle(win) {
     }
   };
 
-  collectAndSync(currentUnfocused);
-
-  win.on?.('blur', () => {
+  const scheduleBlurThrottle = () => {
     clearBlurTimer();
+    if (cuaActive) return;
     blurTimer = setTimeout(() => {
       blurTimer = null;
-      if (win.isDestroyed?.() || win.isFocused?.()) return;
+      if (cuaActive || win.isDestroyed?.() || win.isFocused?.()) return;
       collectAndSync(true);
     }, BLUR_THROTTLE_GRACE_MS);
     blurTimer.unref?.();
-  });
+  };
+
+  const syncForCua = active => {
+    if (active) {
+      clearBlurTimer();
+      collectAndSync(false);
+    } else if (!win.isDestroyed?.() && typeof win.isFocused === 'function' && !win.isFocused()) {
+      scheduleBlurThrottle();
+    }
+  };
+  renderThrottleSyncers.add(syncForCua);
+
+  collectAndSync(currentUnfocused);
+
+  win.on?.('blur', scheduleBlurThrottle);
 
   win.on?.('focus', () => {
     clearBlurTimer();
@@ -511,7 +575,10 @@ function attachWindowRenderThrottle(win) {
     }
   });
 
-  win.on?.('closed', clearBlurTimer);
+  win.on?.('closed', () => {
+    clearBlurTimer();
+    renderThrottleSyncers.delete(syncForCua);
+  });
   return true;
 }
 
@@ -609,6 +676,7 @@ function trackMainWindowBounds(win, onBoundsChange) {
   win.on('resize', handleBoundsEvent);
   win.on('closed', () => clearRestoreTimer(state));
   attachWindowRenderThrottle(win);
+  try { require('./linux-whats-new.cjs').trackMainWindow(win); } catch {}
 }
 
 function hideMainWindow(win) {
@@ -852,8 +920,10 @@ function refreshTrayMenu() {
     {label: translate('tray_show'), click: () => emit({cmd: 'SHOW'})},
     {label: translate('tray_hide'), click: () => emit({cmd: 'HIDE'})},
     {label: translate('reload_gemini'), click: () => reloadMainWindow()},
+    ...(cuaActive ? [{type: 'separator'}, {label: trayStopCuaLabel(), click: () => stopCuaFromTray()}] : []),
     {type: 'separator'},
     {label: translate('tray_settings'), click: () => emit({cmd: 'OPEN_SETTINGS'})},
+    {label: trayWhatsNewLabel(), click: () => openWhatsNewFromTray()},
     ...(isDevToolsMenuEnabled() ? [{label: trayDevToolsLabel(), click: () => openDevTools()}] : []),
     ...(hasAnyEnabledUserscripts() ? [{label: trayDisableAllScriptsLabel(), click: () => disableAllUserscriptsFromTray()}] : []),
     {label: translate('switch_account'), click: () => emit({cmd: 'SWITCH_ACCOUNT'})},
@@ -879,6 +949,15 @@ function start(callback, getSetting, getTranslation) {
   refreshTrayMenu();
   try {
     require('./linux-userscripts.cjs').onStateChanged(() => refreshTrayMenu());
+  } catch {}
+  try {
+    require('./linux-whats-new.cjs').init({
+      emit,
+      resolveLocale,
+      mainWindow,
+      findMainWebContents,
+      isGeminiMainPageUrl,
+    });
   } catch {}
   tray.on('click', () => emit({cmd: 'SHOW'}));
   registerMainShortcut();
@@ -916,6 +995,8 @@ function stop() {
     clearTimeout(proactiveRefreshTimer);
     proactiveRefreshTimer = null;
   }
+  try { require('./linux-whats-new.cjs').stop(); } catch {}
+  syncCuaStopShortcut(false);
   globalShortcut.unregisterAll();
   mainShortcut = null;
   stcShortcut = null;
@@ -1291,8 +1372,10 @@ const LINUX_SETTINGS_MESSAGES = {
     linux_oauth_failed_title: 'Authorization Failed',
     linux_oauth_failed_detail: 'Unable to authorize local tasks. Please try again from Gemini.',
     linux_desktop_settings_menu_item: 'Desktop settings',
+    linux_tray_whats_new: "What's New & Guide",
     linux_tray_devtools: 'Open DevTools',
     linux_tray_disable_all_scripts: 'Disable all scripts',
+    linux_tray_stop_cua: 'Stop computer control',
     linux_capture_entire_screen: 'Entire screen',
     linux_capture_shared_source: 'Shared screen or window',
   },
@@ -1323,8 +1406,13 @@ const LINUX_SETTINGS_MESSAGES = {
     linux_oauth_failed_title: '授权失败',
     linux_oauth_failed_detail: '无法授权本地任务，请返回 Gemini 重试。',
     linux_desktop_settings_menu_item: '桌面版设置',
+    linux_tray_whats_new: '更新内容与功能指南',
     linux_tray_devtools: '打开开发者工具',
     linux_tray_disable_all_scripts: '禁用全部脚本',
+    linux_tray_stop_cua: '停止电脑控制',
+    settings_computer_use_label: '控制电脑',
+    settings_computer_use_desc: '允许 Gemini 在任务期间查看你的屏幕、点击、输入和打开应用。',
+    settings_computer_use_toggle_error: '无法更新电脑控制设置。请确认已登录且当前会话支持 X11 或 Wayland。',
     linux_capture_entire_screen: '整个屏幕',
     linux_capture_shared_source: '共享的屏幕或窗口',
   },
@@ -1355,8 +1443,13 @@ const LINUX_SETTINGS_MESSAGES = {
     linux_oauth_failed_title: '授權失敗',
     linux_oauth_failed_detail: '無法授權本機任務，請返回 Gemini 重試。',
     linux_desktop_settings_menu_item: '桌面版設定',
+    linux_tray_whats_new: '更新內容與功能指南',
     linux_tray_devtools: '開啟開發人員工具',
     linux_tray_disable_all_scripts: '停用全部腳本',
+    linux_tray_stop_cua: '停止電腦控制',
+    settings_computer_use_label: '控制電腦',
+    settings_computer_use_desc: '允許 Gemini 在任務期間檢視你的螢幕、點擊、輸入與開啟應用程式。',
+    settings_computer_use_toggle_error: '無法更新電腦控制設定。請確認已登入且目前工作階段支援 X11 或 Wayland。',
     linux_capture_entire_screen: '整個螢幕',
     linux_capture_shared_source: '共用的螢幕或視窗',
   },
@@ -1387,8 +1480,10 @@ const LINUX_SETTINGS_MESSAGES = {
     linux_oauth_failed_title: '認証に失敗しました',
     linux_oauth_failed_detail: 'ローカル タスクを認証できませんでした。Gemini からもう一度お試しください。',
     linux_desktop_settings_menu_item: 'デスクトップ設定',
+    linux_tray_whats_new: '新機能とガイド',
     linux_tray_devtools: '開発者ツールを開く',
     linux_tray_disable_all_scripts: 'すべてのスクリプトを無効化',
+    linux_tray_stop_cua: 'PC操作を停止',
     linux_capture_entire_screen: '画面全体',
     linux_capture_shared_source: '共有画面またはウィンドウ',
   },
@@ -1419,8 +1514,10 @@ const LINUX_SETTINGS_MESSAGES = {
     linux_oauth_failed_title: '인증 실패',
     linux_oauth_failed_detail: '로컬 작업을 인증할 수 없습니다. Gemini에서 다시 시도하세요.',
     linux_desktop_settings_menu_item: '데스크톱 설정',
+    linux_tray_whats_new: '새 기능 및 가이드',
     linux_tray_devtools: '개발자 도구 열기',
     linux_tray_disable_all_scripts: '모든 스크립트 비활성화',
+    linux_tray_stop_cua: '컴퓨터 제어 중지',
     linux_capture_entire_screen: '전체 화면',
     linux_capture_shared_source: '공유 화면 또는 창',
   },
@@ -1460,9 +1557,35 @@ function trayDisableAllScriptsLabel() {
   return dict.linux_tray_disable_all_scripts;
 }
 
-function settingsMessages() {
+function trayStopCuaLabel() {
   const dict = LINUX_SETTINGS_MESSAGES[resolveLocale()] || LINUX_SETTINGS_MESSAGES.en;
+  return dict.linux_tray_stop_cua;
+}
+
+function trayWhatsNewLabel() {
+  const dict = LINUX_SETTINGS_MESSAGES[resolveLocale()] || LINUX_SETTINGS_MESSAGES.en;
+  return dict.linux_tray_whats_new || LINUX_SETTINGS_MESSAGES.en.linux_tray_whats_new;
+}
+
+function openWhatsNewFromTray() {
+  try {
+    emit?.({cmd: 'SHOW'});
+    const win = mainWindow();
+    if (win) require('./linux-whats-new.cjs').open(win, {mode: 'manual', source: 'tray'});
+  } catch (err) {
+    console.warn('[linux] Failed to open What\'s New:', err?.message || err);
+  }
+}
+
+function settingsMessages() {
+  const locale = resolveLocale();
+  const dict = LINUX_SETTINGS_MESSAGES[locale] || LINUX_SETTINGS_MESSAGES.en;
   return {
+    ...(locale === 'zh_CN' || locale === 'zh_TW' ? {
+      settings_computer_use_label: dict.settings_computer_use_label,
+      settings_computer_use_desc: dict.settings_computer_use_desc,
+      settings_computer_use_toggle_error: dict.settings_computer_use_toggle_error,
+    } : {}),
     linux_tasks_auth_label: dict.linux_tasks_auth_label,
     linux_tasks_auth_desc_unauth: dict.linux_tasks_auth_desc_unauth,
     linux_tasks_auth_desc_auth: dict.linux_tasks_auth_desc_auth,
@@ -1970,6 +2093,8 @@ module.exports = {
   attachMinichatContextMenu,
   refreshTrayMenu,
   initConnectorAuth,
+  initCuaControl,
+  onCuaStatus,
   authorizeTasks,
   refreshConnectorToken,
   clearConnectorAuth,

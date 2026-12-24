@@ -15,7 +15,12 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
+	"time"
 )
+
+// ErrPipeInUse indicates the session socket path is already bound by another process.
+var ErrPipeInUse = errors.New("ipc: session pipe already in use")
 
 const (
 	DefaultWindowsPipe = `\\.\pipe\Google.Gemini.Connector`
@@ -43,6 +48,9 @@ type Message struct {
 	BrowserScriptTools   *bool    `json:"browser_script_tools,omitempty"`
 	UseAntigravityMcp    *bool    `json:"use_antigravity_mcp,omitempty"`
 	FileBackups          *bool    `json:"file_backups,omitempty"`
+	ComputerUseEnabled   *bool    `json:"computer_use_enabled,omitempty"`
+	ComputerUseFlag      *bool    `json:"computer_use_flag,omitempty"`
+	LocalFileSystemFlag  *bool    `json:"local_file_system_flag,omitempty"`
 }
 
 // FolderEntry represents a mounted folder item in REPLY.
@@ -74,6 +82,10 @@ type Reply struct {
 	BrowserScriptTools   *bool         `json:"browser_script_tools,omitempty"`
 	UseAntigravityMcp    *bool         `json:"use_antigravity_mcp,omitempty"`
 	FileBackups          *bool         `json:"file_backups,omitempty"`
+	ComputerUseEnabled   *bool         `json:"computer_use_enabled,omitempty"`
+	ComputerUseFlag      *bool         `json:"computer_use_flag,omitempty"`
+	LocalFileSystemFlag  *bool         `json:"local_file_system_flag,omitempty"`
+	Active               *bool         `json:"active,omitempty"`
 }
 
 // Event represents FOLDERS_CHANGED or TOKEN_REQUEST push events.
@@ -88,6 +100,13 @@ type BackupOutcomeEvent struct {
 	Tool    string `json:"tool"`
 	Outcome string `json:"outcome"`
 	Size    int64  `json:"size"`
+}
+
+// CuaStatusEvent represents a CUA_STATUS push event matching 1.28.7 GeminiConnector.exe.
+type CuaStatusEvent struct {
+	Cmd          string `json:"cmd"`
+	Active       bool   `json:"active"`
+	Conversation string `json:"conversation,omitempty"`
 }
 
 // FolderHandler handles folder management and backup metadata IPC commands.
@@ -120,9 +139,16 @@ type Hooks struct {
 	OnSetBrowserPolicy func(browserTools, browserScriptTools *bool) (browserOn bool, scriptsOn bool, err error)
 	McpPolicy          func() bool
 	OnSetMcpPolicy     func(useAntigravityMcp *bool) (useAntigravity bool, err error)
-	BackupPolicy       func() bool
-	OnSetBackupPolicy  func(fileBackups *bool) (fileBackupsOn bool, err error)
-	Logger             *log.Logger
+	BackupPolicy             func() bool
+	OnSetBackupPolicy        func(fileBackups *bool) (fileBackupsOn bool, err error)
+	LocalFileSystemEnabled   func() bool
+	OnSetLocalFileSystemFlag func(enabled bool)
+	OnSetComputerUseFlag     func(enabled bool)
+	ComputerUseEnabled       func() bool
+	OnSetComputerUseEnabled  func(accountKey string, enabled bool) (effective bool, status string, err error)
+	CuaStatus                func() (active bool, enabled bool)
+	OnCuaStop                func() (status string, err error)
+	Logger                   *log.Logger
 }
 
 // ResolveSessionPipePath maps --session_pipe to a Linux Unix Domain Socket path.
@@ -181,10 +207,20 @@ func Listen(rawPipe string, hooks Hooks) (*Server, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("ipc: create socket dir %q: %w", dir, err)
 	}
-	// Remove any stale socket left by an earlier crash.
+	// Refuse to steal a live socket; remove stale files/sockets left by a crash.
 	if info, err := os.Lstat(sockPath); err == nil {
 		if info.IsDir() {
 			return nil, fmt.Errorf("ipc: socket path %q is a directory", sockPath)
+		}
+		if info.Mode()&os.ModeSocket != 0 {
+			if probeConn, dialErr := net.DialTimeout("unix", sockPath, 200*time.Millisecond); dialErr == nil {
+				_ = probeConn.Close()
+				return nil, fmt.Errorf("%w: socket %q is actively listening", ErrPipeInUse, sockPath)
+			} else if errors.Is(dialErr, syscall.EAGAIN) || errors.Is(dialErr, syscall.ETIMEDOUT) || os.IsTimeout(dialErr) {
+				return nil, fmt.Errorf("%w: socket %q is busy: %w", ErrPipeInUse, sockPath, dialErr)
+			} else if !errors.Is(dialErr, syscall.ECONNREFUSED) && !errors.Is(dialErr, syscall.ENOENT) && !errors.Is(dialErr, os.ErrNotExist) {
+				return nil, fmt.Errorf("ipc: probe existing socket %q: %w", sockPath, dialErr)
+			}
 		}
 		if err := os.Remove(sockPath); err != nil {
 			return nil, fmt.Errorf("ipc: remove stale socket %q: %w", sockPath, err)
@@ -192,6 +228,9 @@ func Listen(rawPipe string, hooks Hooks) (*Server, error) {
 	}
 	ln, err := net.Listen("unix", sockPath)
 	if err != nil {
+		if errors.Is(err, syscall.EADDRINUSE) {
+			return nil, fmt.Errorf("%w: listen unix %q: %w", ErrPipeInUse, sockPath, err)
+		}
 		return nil, fmt.Errorf("ipc: listen unix %q: %w", sockPath, err)
 	}
 	if ul, ok := ln.(*net.UnixListener); ok {
@@ -283,6 +322,15 @@ func (s *Server) NotifyTokenRequest() {
 	s.enqueueEvent(Event{Cmd: "TOKEN_REQUEST", Chat: ""})
 }
 
+// NotifyCuaStatus enqueues a CUA_STATUS event to the shell.
+func (s *Server) NotifyCuaStatus(active bool, conversation string) {
+	s.enqueueEvent(CuaStatusEvent{
+		Cmd:          "CUA_STATUS",
+		Active:       active,
+		Conversation: conversation,
+	})
+}
+
 // NotifyBackupOutcome enqueues a BACKUP_OUTCOME event (drops if queue is full, matching 1.24.6).
 func (s *Server) NotifyBackupOutcome(tool, outcome string, size int64) {
 	ev := BackupOutcomeEvent{
@@ -325,6 +373,7 @@ func (s *Server) pushLoop(ctx context.Context) {
 }
 
 func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
+	reader := bufio.NewReaderSize(conn, 64*1024)
 	s.wmu.Lock()
 	select {
 	case <-s.done:
@@ -333,11 +382,36 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 		return
 	default:
 	}
-	if s.conn != nil {
-		_ = s.conn.Close()
+	hasActive := s.conn != nil
+	if !hasActive {
+		s.conn = conn
 	}
-	s.conn = conn
 	s.wmu.Unlock()
+
+	if hasActive {
+		// Ignore zero-byte liveness probes (e.g. a duplicate connector checking ErrPipeInUse)
+		// without disconnecting the active shell session.
+		_ = conn.SetReadDeadline(time.Now().Add(250 * time.Millisecond))
+		_, peekErr := reader.Peek(1)
+		_ = conn.SetReadDeadline(time.Time{})
+		if peekErr != nil && !os.IsTimeout(peekErr) {
+			_ = conn.Close()
+			return
+		}
+		s.wmu.Lock()
+		select {
+		case <-s.done:
+			s.wmu.Unlock()
+			_ = conn.Close()
+			return
+		default:
+		}
+		if s.conn != nil {
+			_ = s.conn.Close()
+		}
+		s.conn = conn
+		s.wmu.Unlock()
+	}
 
 	defer func() {
 		s.wmu.Lock()
@@ -348,7 +422,6 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 		_ = conn.Close()
 	}()
 
-	reader := bufio.NewReaderSize(conn, 64*1024)
 	for {
 		select {
 		case <-ctx.Done():
@@ -432,6 +505,12 @@ func (s *Server) handleMessage(msg *Message) bool {
 		if s.hooks.OnHello != nil {
 			s.hooks.OnHello(msg.DeviceID)
 		}
+		if msg.LocalFileSystemFlag != nil && s.hooks.OnSetLocalFileSystemFlag != nil {
+			s.hooks.OnSetLocalFileSystemFlag(*msg.LocalFileSystemFlag)
+		}
+		if msg.ComputerUseFlag != nil && s.hooks.OnSetComputerUseFlag != nil {
+			s.hooks.OnSetComputerUseFlag(*msg.ComputerUseFlag)
+		}
 		if msg.ID != "" {
 			var avail *bool
 			if s.hooks.SandboxAvail != nil {
@@ -480,6 +559,87 @@ func (s *Server) handleMessage(msg *Message) bool {
 		s.log.Printf("[connector] Session pipe: desired set updated (%d conversation(s)).", len(msg.Keys))
 		if msg.ID != "" {
 			s.sendReply(Reply{ID: msg.ID, OK: true})
+		}
+	case "SET_LOCAL_FILE_SYSTEM_FLAG":
+		if msg.LocalFileSystemFlag == nil {
+			s.log.Printf("[connector] Session pipe: ignoring SET_LOCAL_FILE_SYSTEM_FLAG without local_file_system_flag.")
+			if msg.ID != "" {
+				s.sendReply(Reply{ID: msg.ID, OK: false, Error: "local_file_system_flag is required"})
+			}
+			return false
+		}
+		val := *msg.LocalFileSystemFlag
+		if s.hooks.OnSetLocalFileSystemFlag != nil {
+			s.hooks.OnSetLocalFileSystemFlag(val)
+		}
+		if msg.ID != "" {
+			s.sendReply(Reply{ID: msg.ID, OK: true, Status: "UPDATED", LocalFileSystemFlag: &val})
+		}
+	case "SET_COMPUTER_USE_FLAG":
+		if msg.ComputerUseFlag == nil {
+			s.log.Printf("[connector] Session pipe: ignoring SET_COMPUTER_USE_FLAG without computer_use_flag.")
+			if msg.ID != "" {
+				s.sendReply(Reply{ID: msg.ID, OK: false, Error: "computer_use_flag is required"})
+			}
+			return false
+		}
+		val := *msg.ComputerUseFlag
+		if s.hooks.OnSetComputerUseFlag != nil {
+			s.hooks.OnSetComputerUseFlag(val)
+		}
+		if msg.ID != "" {
+			s.sendReply(Reply{ID: msg.ID, OK: true, Status: "UPDATED", ComputerUseFlag: &val})
+		}
+	case "SET_COMPUTER_USE_ENABLED":
+		if msg.ComputerUseEnabled == nil || strings.TrimSpace(msg.AccountKey) == "" {
+			s.sendReply(Reply{ID: msg.ID, OK: false, Error: "computer_use_enabled and account_key are required"})
+			return false
+		}
+		if s.hooks.OnSetComputerUseEnabled == nil {
+			disabled := false
+			s.sendReply(Reply{ID: msg.ID, OK: false, Status: "FAILED_UNSUPPORTED", Error: "computer use is not supported on Linux", ComputerUseEnabled: &disabled})
+			return false
+		}
+		effective, status, err := s.hooks.OnSetComputerUseEnabled(strings.TrimSpace(msg.AccountKey), *msg.ComputerUseEnabled)
+		s.log.Printf("[connector] Session pipe: %s -> ok=%v status=%s enabled=%v", cmd, err == nil, status, effective)
+		if err != nil {
+			s.sendReply(Reply{ID: msg.ID, OK: false, Status: status, Error: err.Error(), ComputerUseEnabled: &effective})
+			return false
+		}
+		s.sendReply(Reply{ID: msg.ID, OK: true, Status: status, ComputerUseEnabled: &effective})
+	case "CUA_STATUS":
+		active, enabled := false, false
+		if s.hooks.CuaStatus != nil {
+			active, enabled = s.hooks.CuaStatus()
+		}
+		status := "DISABLED"
+		if active {
+			status = "ACTIVE"
+		} else if enabled {
+			status = "IDLE"
+		}
+		s.sendReply(Reply{ID: msg.ID, OK: true, Status: status, Active: &active, ComputerUseEnabled: &enabled})
+	case "CUA_STOP":
+		status := "STOPPED"
+		if s.hooks.OnCuaStop != nil {
+			var err error
+			status, err = s.hooks.OnCuaStop()
+			if err != nil {
+				if msg.ID != "" {
+					s.sendReply(Reply{ID: msg.ID, OK: false, Status: status, Error: err.Error()})
+				}
+				return false
+			}
+		}
+		if status == "" {
+			status = "STOPPED"
+		}
+		if msg.ID != "" {
+			active, enabled := false, false
+			if s.hooks.CuaStatus != nil {
+				active, enabled = s.hooks.CuaStatus()
+			}
+			s.sendReply(Reply{ID: msg.ID, OK: true, Status: status, Active: &active, ComputerUseEnabled: &enabled})
 		}
 	case "LIST_FOLDERS", "MOUNT_FOLDER", "ATTACH_FOLDER", "DETACH_FOLDER", "UNMOUNT_FOLDER", "SET_ALLOW_FOLDER_SEARCH", "SET_ALERT_ON_BACKUP_FAILURE", "GET_BACKUP_INFO":
 		s.handleFolderRequest(cmd, msg)
@@ -578,8 +738,17 @@ func (s *Server) handleFolderRequest(cmd string, msg *Message) {
 			fb := s.hooks.BackupPolicy()
 			rep.FileBackups = &fb
 		}
+		if s.hooks.ComputerUseEnabled != nil {
+			cua := s.hooks.ComputerUseEnabled()
+			rep.ComputerUseEnabled = &cua
+		}
 		s.sendReply(rep)
 	case "MOUNT_FOLDER":
+		if s.hooks.LocalFileSystemEnabled != nil && !s.hooks.LocalFileSystemEnabled() {
+			s.log.Printf("[connector] Folders: refused: local file system is disabled.")
+			s.sendReply(Reply{ID: msg.ID, OK: false, Status: "FAILED_ACCESS_DENIED", Error: "local file system is disabled"})
+			return
+		}
 		if strings.TrimSpace(msg.Path) == "" {
 			s.sendReply(Reply{ID: msg.ID, OK: false, Error: "path is required"})
 			return
@@ -592,6 +761,11 @@ func (s *Server) handleFolderRequest(cmd string, msg *Message) {
 		}
 		s.sendReply(Reply{ID: msg.ID, OK: true, Status: status, Path: resolvedPath, Mounted: mounted})
 	case "ATTACH_FOLDER":
+		if s.hooks.LocalFileSystemEnabled != nil && !s.hooks.LocalFileSystemEnabled() {
+			s.log.Printf("[connector] Folders: refused: local file system is disabled.")
+			s.sendReply(Reply{ID: msg.ID, OK: false, Status: "FAILED_ACCESS_DENIED", Error: "local file system is disabled"})
+			return
+		}
 		if strings.TrimSpace(msg.Chat) == "" || strings.TrimSpace(msg.Path) == "" {
 			s.sendReply(Reply{ID: msg.ID, OK: false, Error: "chat and path are required"})
 			return

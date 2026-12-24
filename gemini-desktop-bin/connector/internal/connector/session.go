@@ -22,10 +22,11 @@ const (
 	sessionRetryBase = 2 * time.Second
 	sessionRetryMax  = 30 * time.Second
 
-	defaultSessionRemoveGrace = 250 * time.Millisecond
-	noActiveSessionRetryDelay = 350 * time.Millisecond
-	maxNoActiveSessionRetries = 2
-	maxToolBatchConcurrency   = 8
+	defaultSessionRemoveGrace  = 250 * time.Millisecond
+	defaultDetachedIdleTimeout = 10 * time.Minute
+	noActiveSessionRetryDelay  = 350 * time.Millisecond
+	maxNoActiveSessionRetries  = 2
+	maxToolBatchConcurrency    = 8
 
 	maxToolLogFieldBytes = 160
 	maxToolLogTotalBytes = 512
@@ -46,26 +47,32 @@ type managedSession struct {
 	skipEnd        bool
 	ended          bool
 	chatIDs        map[string]bool
+	connected      bool
+	inFlightTools  int
+	detached       bool
+	detachedAt     time.Time
 	removeAfter    time.Time
 	handoffPending bool
 }
 
 // SessionManager supervises per-conversation ExecuteRemoteTools streams.
 type SessionManager struct {
-	opener             StreamOpener
-	deviceID           func() string
-	authState          func() (acctKey string, acctSeq uint64, valid bool)
-	onAuthError        func()
-	onNeedToken        func()
-	onSessionEnd       func(chatID string)
-	dispatcher         *tools.Dispatcher
-	folders            *tools.FolderStore
-	toolLogDetail      string
-	removeGrace        time.Duration
-	noActiveRetries    int
-	noActiveRetryDelay time.Duration
-	now                func() time.Time
-	log                *log.Logger
+	opener              StreamOpener
+	deviceID            func() string
+	authState           func() (acctKey string, acctSeq uint64, valid bool)
+	onAuthError         func()
+	onNeedToken         func()
+	onSessionEnd        func(chatID string)
+	dispatcher          *tools.Dispatcher
+	folders             *tools.FolderStore
+	toolLogDetail       string
+	removeGrace         time.Duration
+	detachedIdleTimeout time.Duration
+	retryBase           time.Duration
+	noActiveRetries     int
+	noActiveRetryDelay  time.Duration
+	now                 func() time.Time
+	log                 *log.Logger
 
 	mu            sync.Mutex
 	rootCtx       context.Context
@@ -90,11 +97,12 @@ type SessionManagerConfig struct {
 	Dispatcher         *tools.Dispatcher
 	Folders            *tools.FolderStore
 	ToolLogDetail      string
-	RemoveGrace        time.Duration
-	NoActiveRetries    int
-	NoActiveRetryDelay time.Duration
-	Now                func() time.Time
-	Logger             *log.Logger
+	RemoveGrace         time.Duration
+	DetachedIdleTimeout time.Duration
+	NoActiveRetries     int
+	NoActiveRetryDelay  time.Duration
+	Now                 func() time.Time
+	Logger              *log.Logger
 }
 
 // NewSessionManager constructs a SessionManager.
@@ -108,6 +116,12 @@ func NewSessionManager(cfg SessionManagerConfig) *SessionManager {
 		removeGrace = defaultSessionRemoveGrace
 	} else if removeGrace < 0 {
 		removeGrace = 0
+	}
+	detachedIdleTimeout := cfg.DetachedIdleTimeout
+	if detachedIdleTimeout == 0 {
+		detachedIdleTimeout = defaultDetachedIdleTimeout
+	} else if detachedIdleTimeout < 0 {
+		detachedIdleTimeout = 0
 	}
 	noActiveRetries := cfg.NoActiveRetries
 	if noActiveRetries == 0 {
@@ -124,23 +138,25 @@ func NewSessionManager(cfg SessionManagerConfig) *SessionManager {
 		nowFn = time.Now
 	}
 	return &SessionManager{
-		opener:             cfg.Opener,
-		deviceID:           cfg.DeviceID,
-		authState:          cfg.AuthState,
-		onAuthError:        cfg.OnAuthError,
-		onNeedToken:        cfg.OnNeedToken,
-		onSessionEnd:       cfg.OnSessionEnd,
-		dispatcher:         cfg.Dispatcher,
-		folders:            cfg.Folders,
-		toolLogDetail:      normalizeToolLogDetail(cfg.ToolLogDetail),
-		removeGrace:        removeGrace,
-		noActiveRetries:    noActiveRetries,
-		noActiveRetryDelay: noActiveRetryDelay,
-		now:                nowFn,
-		log:                logger,
-		active:             make(map[string]*managedSession),
-		failed:             make(map[string]uint64),
-		keyGen:             make(map[string]uint64),
+		opener:              cfg.Opener,
+		deviceID:            cfg.DeviceID,
+		authState:           cfg.AuthState,
+		onAuthError:         cfg.OnAuthError,
+		onNeedToken:         cfg.OnNeedToken,
+		onSessionEnd:        cfg.OnSessionEnd,
+		dispatcher:          cfg.Dispatcher,
+		folders:             cfg.Folders,
+		toolLogDetail:       normalizeToolLogDetail(cfg.ToolLogDetail),
+		removeGrace:         removeGrace,
+		detachedIdleTimeout: detachedIdleTimeout,
+		retryBase:           sessionRetryBase,
+		noActiveRetries:     noActiveRetries,
+		noActiveRetryDelay:  noActiveRetryDelay,
+		now:                 nowFn,
+		log:                 logger,
+		active:              make(map[string]*managedSession),
+		failed:              make(map[string]uint64),
+		keyGen:              make(map[string]uint64),
 	}
 }
 
@@ -216,24 +232,40 @@ func (sm *SessionManager) SetDesired(ctx context.Context, keys []string) {
 }
 
 // ReconnectAll cancels all active ExecuteRemoteTools streams without ending their
-// chat commands and immediately triggers reconciliation under the root context.
+// desired chat commands and immediately triggers reconciliation under the root context.
+// Detached sessions that are no longer desired are ended cleanly.
 func (sm *SessionManager) ReconnectAll(reason string) {
 	sm.mu.Lock()
 	count := len(sm.active)
 	if count > 0 {
 		sm.log.Printf("[connector] Reconnecting %d active session(s) (%s).", count, reason)
 	}
+	var endedChatIDs []string
 	for key, sess := range sm.active {
-		sess.skipEnd = true
+		if sm.isDesiredLocked(key) {
+			sess.skipEnd = true
+		} else {
+			endedChatIDs = append(endedChatIDs, sm.markEndedLocked(sess)...)
+		}
+		sess.removeAfter = time.Time{}
+		sess.detached = false
+		sess.detachedAt = time.Time{}
 		sess.cancel()
 		delete(sm.active, key)
 	}
 	sm.scheduleGraceLocked(time.Time{}, time.Time{})
 	// Clear terminal failure latches so active desired sessions can recover after env_change.
 	clear(sm.failed)
+	if len(endedChatIDs) > 0 {
+		sm.wg.Add(1)
+	}
 	ctx := sm.rootCtx
 	sm.mu.Unlock()
 
+	if len(endedChatIDs) > 0 {
+		sm.notifySessionEnds(endedChatIDs)
+		sm.wg.Done()
+	}
 	if ctx != nil && ctx.Err() == nil {
 		sm.Reconcile(ctx)
 	}
@@ -287,6 +319,8 @@ func (sm *SessionManager) Reconcile(ctx context.Context) {
 		hardDrop := devID == "" || acctKey == "" || sess.acctKey != acctKey || sess.acctSeq != acctSeq
 		if hardDrop {
 			sess.removeAfter = time.Time{}
+			sess.detached = false
+			sess.detachedAt = time.Time{}
 			sess.cancel()
 			delete(sm.active, key)
 			endedChatIDs = append(endedChatIDs, sm.markEndedLocked(sess)...)
@@ -294,25 +328,74 @@ func (sm *SessionManager) Reconcile(ctx context.Context) {
 		}
 		if desiredSet[key] {
 			if !sess.removeAfter.IsZero() {
+				reopenFresh := sess.detached && sess.inFlightTools == 0 && !sess.detachedAt.IsZero() && !now.Before(sess.detachedAt.Add(sm.removeGrace))
+				if reopenFresh {
+					sm.log.Printf("[connector] Session %s re-desired after detached keepalive; opening fresh stream.", key)
+					sess.skipEnd = true
+					sess.removeAfter = time.Time{}
+					sess.detached = false
+					sess.detachedAt = time.Time{}
+					sess.cancel()
+					delete(sm.active, key)
+					continue
+				}
 				sm.log.Printf("[connector] Session %s preserved across adjacent turn.", key)
 				sess.removeAfter = time.Time{}
+				sess.detached = false
+				sess.detachedAt = time.Time{}
 				sess.handoffPending = true
 			}
 			continue
 		}
-		if sm.removeGrace <= 0 {
+		grace, useDetached := sm.effectiveRemoveGraceLocked(sess)
+		if sess.inFlightTools > 0 {
+			if sess.detachedAt.IsZero() {
+				sess.detachedAt = now
+			}
+			if sess.removeAfter.IsZero() {
+				sess.detached = useDetached
+				if useDetached {
+					sm.log.Printf("[connector] Session %s left desired set while tool call is in flight; keeping stream alive (idle timeout %s).", key, grace)
+				} else {
+					sm.log.Printf("[connector] Session %s deferred removal for %s (tool call in flight).", key, grace)
+				}
+			}
+			if grace > 0 {
+				sess.removeAfter = now.Add(grace)
+			} else {
+				sess.removeAfter = now.Add(time.Millisecond)
+			}
+			if earliestGrace.IsZero() || sess.removeAfter.Before(earliestGrace) {
+				earliestGrace = sess.removeAfter
+			}
+			continue
+		}
+		if grace <= 0 {
 			sess.removeAfter = time.Time{}
+			sess.detached = false
+			sess.detachedAt = time.Time{}
 			sess.cancel()
 			delete(sm.active, key)
 			endedChatIDs = append(endedChatIDs, sm.markEndedLocked(sess)...)
 			continue
 		}
 		if sess.removeAfter.IsZero() {
-			sess.removeAfter = now.Add(sm.removeGrace)
-			sm.log.Printf("[connector] Session %s deferred removal for %s.", key, sm.removeGrace)
+			sess.detachedAt = now
+			sess.detached = useDetached
+			sess.removeAfter = now.Add(grace)
+			if useDetached {
+				sm.log.Printf("[connector] Session %s left desired set before SessionComplete; keeping stream alive (idle timeout %s).", key, grace)
+			} else {
+				sm.log.Printf("[connector] Session %s deferred removal for %s.", key, grace)
+			}
 		}
 		if !now.Before(sess.removeAfter) {
+			if sess.detached {
+				sm.log.Printf("[connector] Session %s detached idle timeout reached; closing stream.", key)
+			}
 			sess.removeAfter = time.Time{}
+			sess.detached = false
+			sess.detachedAt = time.Time{}
 			sess.cancel()
 			delete(sm.active, key)
 			endedChatIDs = append(endedChatIDs, sm.markEndedLocked(sess)...)
@@ -360,6 +443,26 @@ func (sm *SessionManager) Reconcile(ctx context.Context) {
 		defer sm.wg.Done()
 		sm.notifySessionEnds(endedChatIDs)
 	}
+}
+
+func (sm *SessionManager) effectiveRemoveGraceLocked(sess *managedSession) (time.Duration, bool) {
+	if sess.connected && sm.detachedIdleTimeout > sm.removeGrace {
+		return sm.detachedIdleTimeout, true
+	}
+	return sm.removeGrace, false
+}
+
+func (sm *SessionManager) rescheduleGraceLocked(now time.Time) {
+	var earliest time.Time
+	for _, sess := range sm.active {
+		if sess.removeAfter.IsZero() {
+			continue
+		}
+		if earliest.IsZero() || sess.removeAfter.Before(earliest) {
+			earliest = sess.removeAfter
+		}
+	}
+	sm.scheduleGraceLocked(now, earliest)
 }
 
 func (sm *SessionManager) scheduleGraceLocked(now, deadline time.Time) {
@@ -499,6 +602,7 @@ func (sm *SessionManager) runLoop(ctx context.Context, sess *managedSession, dev
 		if cur, ok := sm.active[sess.key]; ok && cur == sess {
 			delete(sm.active, sess.key)
 		}
+		sm.rescheduleGraceLocked(sm.now())
 		endedChatIDs := sm.markEndedLocked(sess)
 		rctx := sm.rootCtx
 		reconcileNow := handoff && sm.isDesiredLocked(sess.key)
@@ -509,7 +613,11 @@ func (sm *SessionManager) runLoop(ctx context.Context, sess *managedSession, dev
 		}
 	}()
 
-	backoff := sessionRetryBase
+	retryBase := sm.retryBase
+	if retryBase <= 0 {
+		retryBase = sessionRetryBase
+	}
+	backoff := retryBase
 	noActiveAttempts := 0
 	for {
 		if ctx.Err() != nil {
@@ -522,13 +630,20 @@ func (sm *SessionManager) runLoop(ctx context.Context, sess *managedSession, dev
 				sess.skipEnd = true
 				handoff = true
 				sm.log.Printf("[connector] Session %s completed while follow-up turn is desired; handing off to new stream.", sess.key)
-			} else {
+			} else if sm.isDesiredLocked(sess.key) {
 				sm.failed[sess.key] = sess.startGen
 			}
 			sm.mu.Unlock()
 			return
 		}
 		if noActive {
+			sm.mu.Lock()
+			stillDesired := sm.isDesiredLocked(sess.key)
+			sm.mu.Unlock()
+			if !stillDesired {
+				sm.log.Printf("[connector] Session %s server reports no active session while detached; closing.", sess.key)
+				return
+			}
 			noActiveAttempts++
 			if noActiveAttempts <= sm.noActiveRetries {
 				sm.log.Printf("[connector] Session %s server reports no active session (attempt %d/%d); retrying in %s.", sess.key, noActiveAttempts, sm.noActiveRetries, sm.noActiveRetryDelay)
@@ -549,7 +664,7 @@ func (sm *SessionManager) runLoop(ctx context.Context, sess *managedSession, dev
 			return
 		}
 		if connected {
-			backoff = sessionRetryBase
+			backoff = retryBase
 			noActiveAttempts = 0
 		}
 		if err != nil {
@@ -603,6 +718,16 @@ func (sm *SessionManager) runSingleStream(ctx context.Context, sess *managedSess
 				return false, connected, true, nil
 			}
 			connected = true
+			sm.mu.Lock()
+			sess.connected = true
+			if !sess.removeAfter.IsZero() && !sess.detached && sm.detachedIdleTimeout > sm.removeGrace {
+				now := sm.now()
+				sess.detached = true
+				sess.removeAfter = now.Add(sm.detachedIdleTimeout)
+				sm.rescheduleGraceLocked(now)
+				sm.log.Printf("[connector] Session %s connected while pending removal; keeping stream alive (idle timeout %s).", sess.key, sm.detachedIdleTimeout)
+			}
+			sm.mu.Unlock()
 		}
 
 		if resp.ToolCall != nil && len(resp.ToolCall.FunctionCalls) > 0 {
@@ -618,14 +743,47 @@ func (sm *SessionManager) runSingleStream(ctx context.Context, sess *managedSess
 				ChatID:     chatID,
 				AccountKey: sess.acctKey,
 			}
-			responses := sm.executeFunctionCalls(ctx, execCtx, resp.ToolCall.FunctionCalls)
+			responses, sendErr := func() ([]*proto.FunctionResponse, error) {
+				sm.mu.Lock()
+				sess.inFlightTools++
+				if !sess.removeAfter.IsZero() {
+					now := sm.now()
+					grace, useDetached := sm.effectiveRemoveGraceLocked(sess)
+					sess.detached = useDetached
+					if grace > 0 {
+						sess.removeAfter = now.Add(grace)
+						sm.rescheduleGraceLocked(now)
+					}
+				}
+				sm.mu.Unlock()
 
-			if err := stream.Send(&proto.ExecuteRemoteToolsRequest{
-				ToolResult: &proto.ClientFunctionCallResult{
-					FunctionResponses: responses,
-				},
-			}); err != nil {
-				return false, connected, false, fmt.Errorf("send tool result: %w", err)
+				defer func() {
+					sm.mu.Lock()
+					sess.inFlightTools--
+					if !sm.isDesiredLocked(sess.key) && (!sess.removeAfter.IsZero() || !sess.detachedAt.IsZero()) {
+						now := sm.now()
+						grace, useDetached := sm.effectiveRemoveGraceLocked(sess)
+						sess.detached = useDetached
+						if grace > 0 {
+							sess.removeAfter = now.Add(grace)
+						} else {
+							sess.removeAfter = now
+						}
+						sm.rescheduleGraceLocked(now)
+					}
+					sm.mu.Unlock()
+				}()
+
+				res := sm.executeFunctionCalls(ctx, execCtx, resp.ToolCall.FunctionCalls)
+				err := stream.Send(&proto.ExecuteRemoteToolsRequest{
+					ToolResult: &proto.ClientFunctionCallResult{
+						FunctionResponses: res,
+					},
+				})
+				return res, err
+			}()
+			if sendErr != nil {
+				return false, connected, false, fmt.Errorf("send tool result: %w", sendErr)
 			}
 			sm.log.Printf("[connector] ToolResult sent (%d response(s)).", len(responses))
 		}
@@ -795,6 +953,15 @@ func sanitizeToolValue(key string, v any) any {
 	switch x := v.(type) {
 	case nil, bool, int, int64, float64:
 		return x
+	case *proto.RobinImage:
+		if x == nil {
+			return nil
+		}
+		n := 0
+		if x.Value != nil {
+			n = len(x.Value.Content)
+		}
+		return fmt.Sprintf("[image %dx%d %d bytes]", x.WidthPx, x.HeightPx, n)
 	case string:
 		if looksLikeSecretValue(x) {
 			return "[REDACTED]"

@@ -8,7 +8,7 @@ const Module = require('node:module');
 const path = require('node:path');
 const vm = require('node:vm');
 
-function loadLinuxWithMockElectron(t, extraEnv = {}) {
+function loadLinuxWithMockElectron(t, extraEnv = {}, globalShortcutOverride = null) {
   const linuxPath = path.join(__dirname, 'linux.cjs');
   const origLoad = Module._load;
   const savedEnv = {};
@@ -34,7 +34,7 @@ function loadLinuxWithMockElectron(t, extraEnv = {}) {
     Menu: {buildFromTemplate: () => ({popup() {}})},
     Tray: class {},
     desktopCapturer: {getSources: async () => []},
-    globalShortcut: {register: () => true, unregister() {}, unregisterAll() {}, isRegistered: () => false},
+    globalShortcut: globalShortcutOverride || {register: () => true, unregister() {}, unregisterAll() {}, isRegistered: () => false},
     nativeImage: {createFromPath: () => ({resize: () => ({})})},
     screen: {getAllDisplays: () => []},
     shell: {},
@@ -273,5 +273,93 @@ test('attachWindowRenderThrottle debounces blur (400ms), cancels on focus, syncs
     win.isFocused = () => true;
     win.contentView = {children: []};
     assert.equal(linux.attachWindowRenderThrottle(win), false);
+  }
+});
+
+test('onCuaStatus suspends blur throttle while CUA is active and resumes when idle', async t => {
+  const linux = loadLinuxWithMockElectron(t, {GEMINI_DISABLE_BLUR_THROTTLE: ''});
+  const win = new EventEmitter();
+  t.after(() => {
+    linux.onCuaStatus({active: false});
+    win.emit('closed');
+  });
+  let focused = false;
+  win.isDestroyed = () => false;
+  win.isFocused = () => focused;
+
+  const wc = new EventEmitter();
+  const executed = [];
+  wc.isDestroyed = () => false;
+  wc.getType = () => 'window';
+  wc.getURL = () => 'https://gemini.google.com/app/cua';
+  wc.executeJavaScript = async code => { executed.push(code); };
+  win.contentView = {children: [{webContents: wc}]};
+
+  assert.equal(linux.attachWindowRenderThrottle(win), true);
+  assert.match(executed[executed.length - 1], /setUnfocused\(true\)/);
+
+  // Activating CUA immediately unthrottles even though window is unfocused.
+  linux.onCuaStatus({active: true});
+  assert.match(executed[executed.length - 1], /setUnfocused\(false\)/);
+
+  // Blur events while CUA is active must not re-engage throttling.
+  const countDuringCua = executed.length;
+  win.emit('blur');
+  await new Promise(r => setTimeout(r, 460));
+  assert.equal(
+    executed.slice(countDuringCua).some(c => c.includes('setUnfocused(true)')),
+    false,
+    'blur throttle must stay suspended while CUA is active'
+  );
+
+  // Ending CUA while still unfocused re-engages throttling after grace period.
+  const countAfterStop = executed.length;
+  linux.onCuaStatus({active: false});
+  await new Promise(r => setTimeout(r, 460));
+  assert.equal(
+    executed.slice(countAfterStop).some(c => c.includes('setUnfocused(true)')),
+    true,
+    'blur throttle should resume after CUA stops while unfocused'
+  );
+});
+
+test('onCuaStatus registers temporary emergency-stop shortcut while active and honors GEMINI_CUA_STOP_SHORTCUT=none', t => {
+  const registered = [];
+  const unregistered = [];
+  const callbacks = new Map();
+  const mockShortcut = {
+    register(accel, cb) {
+      registered.push(accel);
+      callbacks.set(accel, cb);
+      return true;
+    },
+    unregister(accel) {
+      unregistered.push(accel);
+      callbacks.delete(accel);
+    },
+    unregisterAll() {},
+    isRegistered: accel => callbacks.has(accel),
+  };
+
+  {
+    const linux = loadLinuxWithMockElectron(t, {GEMINI_CUA_STOP_SHORTCUT: undefined}, mockShortcut);
+    let stopped = 0;
+    linux.initCuaControl({stopCua: () => { stopped++; }});
+    linux.onCuaStatus({active: true});
+    assert.deepEqual(registered, ['Control+Shift+Escape']);
+    callbacks.get('Control+Shift+Escape')?.();
+    assert.equal(stopped, 1);
+    linux.onCuaStatus({active: false});
+    assert.deepEqual(unregistered, ['Control+Shift+Escape']);
+  }
+
+  {
+    registered.length = 0;
+    unregistered.length = 0;
+    const linux = loadLinuxWithMockElectron(t, {GEMINI_CUA_STOP_SHORTCUT: 'none'}, mockShortcut);
+    linux.onCuaStatus({active: true});
+    assert.deepEqual(registered, []);
+    linux.onCuaStatus({active: false});
+    assert.deepEqual(unregistered, []);
   }
 });
