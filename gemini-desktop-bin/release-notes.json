@@ -3,6 +3,130 @@
   "repoUrl": "https://github.com/xxnuo/gemini-desktop-linux",
   "releases": [
     {
+      "tag": "v1.28.7-2",
+      "version": "1.28.7",
+      "pkgrel": 2,
+      "previousTag": "v1.28.7-1",
+      "date": "2026-12-24",
+      "title": {
+        "zh_CN": "应用内更新指南、任务思考程度与带记录新开任务",
+        "zh_TW": "應用內更新指南、任務思考程度與帶紀錄新開任務",
+        "en": "In-App Feature Guide, Task Thinking Level & Continue in New Task"
+      },
+      "summary": {
+        "zh_CN": "上线应用内更新说明与 Linux 专属功能指南弹窗（按 release tag 触发升级提醒），新增 @run-at document-start 支持与 task-thinking-level.js、continue-in-new-task.js 两个内置脚本，增强 export-chat.js 自动加载完整历史记录，并为 auto-allow-actions.js 补上远程计算机授权防误触拦截。",
+        "zh_TW": "上線應用內更新說明與 Linux 專屬功能指南彈窗（依 release tag 觸發升級提醒），新增 @run-at document-start 支援與 task-thinking-level.js、continue-in-new-task.js 兩個內建腳本，增強 export-chat.js 自動載入完整歷史紀錄，並為 auto-allow-actions.js 補上遠端電腦授權防誤觸攔截。",
+        "en": "Ships the in-app What's New & Linux Features guide overlay (tracking full release tags), adds @run-at document-start support with built-in task-thinking-level.js and continue-in-new-task.js scripts, auto-loads full conversation history in export-chat.js, and guards auto-allow-actions.js against remote computer prompts."
+      },
+      "highlights": [
+        {
+          "title": {
+            "zh_CN": "内置脚本：任务模式思考程度（task-thinking-level.js）",
+            "zh_TW": "內建腳本：任務模式思考程度（task-thinking-level.js）",
+            "en": "Built-in Script: Task Thinking Level (task-thinking-level.js)"
+          },
+          "desc": {
+            "zh_CN": "新增用户脚本 @run-at document-start 早期注入能力，在任务模式解锁官方原生思考程度选择（低 / 中 / 高），将模型目录中对话模式的思考档位同步到任务模式（默认关闭，切换时自动刷新页面生效）。",
+            "zh_TW": "新增使用者腳本 @run-at document-start 早期注入能力，在任務模式解鎖官方原生思考程度選擇（低 / 中 / 高），將模型目錄中對話模式的思考檔位同步至任務模式（預設關閉，切換時自動重新整理頁面生效）。",
+            "en": "Adds @run-at document-start early userscript injection and unlocks the native Low / Medium / High thinking level selector in Tasks mode by copying Chat thinking policies from otAQ7b (disabled by default; reloads Gemini views when toggled)."
+          },
+          "location": {
+            "zh_CN": "设置 → 脚本 → 内置脚本",
+            "zh_TW": "設定 → 腳本 → 內建腳本",
+            "en": "Settings → Scripts → Built-in scripts"
+          },
+          "target": {
+            "tab": "userscripts"
+          }
+        },
+        {
+          "title": {
+            "zh_CN": "内置脚本：带记录新开任务（continue-in-new-task.js）",
+            "zh_TW": "內建腳本：帶紀錄新開任務（continue-in-new-task.js）",
+            "en": "Built-in Script: Continue in New Task (continue-in-new-task.js)"
+          },
+          "desc": {
+            "zh_CN": "一键自动加载完整对话历史并打包为 Markdown 附件，同时恢复已关联的本地文件夹，在新的 Tasks 会话中无缝继续（默认关闭）。",
+            "zh_TW": "一鍵自動載入完整對話歷史並打包為 Markdown 附件，同時恢復已連結的本機資料夾，在新的 Tasks 工作階段中無縫繼續（預設關閉）。",
+            "en": "One-click handoff that auto-loads full conversation history into a Markdown attachment and restores connected folders in a fresh Tasks session (disabled by default)."
+          },
+          "location": {
+            "zh_CN": "对话右上角 ⋮ 菜单（需先在 设置 → 脚本 → 内置脚本 开启）",
+            "zh_TW": "對話右上角 ⋮ 選單（需先在 設定 → 腳本 → 內建腳本 開啟）",
+            "en": "Conversation top-right ⋮ menu (enable in Settings → Scripts → Built-in scripts)"
+          },
+          "target": {
+            "tab": "userscripts"
+          }
+        },
+        {
+          "title": {
+            "zh_CN": "导出对话自动加载完整历史（export-chat.js）",
+            "zh_TW": "匯出對話自動載入完整歷史（export-chat.js）",
+            "en": "Full History Auto-Load on Export (export-chat.js)"
+          },
+          "desc": {
+            "zh_CN": "导出或复制长对话前自动定位并滚动 chat-history 的 infinite-scroller，加载更早历史消息后再生成 Markdown、JSON 或纯文本。",
+            "zh_TW": "匯出或複製長對話前自動定位並捲動 chat-history 的 infinite-scroller，載入較早歷史訊息後再產生 Markdown、JSON 或純文字。",
+            "en": "Automatically scrolls the chat-history infinite scroller to load older turns before exporting or copying Markdown, JSON, or plain text."
+          },
+          "location": {
+            "zh_CN": "对话右上角 ⋮ 菜单 → 导出对话",
+            "zh_TW": "對話右上角 ⋮ 選單 → 匯出對話",
+            "en": "Conversation top-right ⋮ menu → Export conversation"
+          },
+          "target": {
+            "tab": "userscripts"
+          }
+        },
+        {
+          "title": {
+            "zh_CN": "自动允许操作防误触云端容器（auto-allow-actions.js）",
+            "zh_TW": "自動允許操作防誤觸雲端容器（auto-allow-actions.js）",
+            "en": "Remote Computer Guard in Auto Allow (auto-allow-actions.js)"
+          },
+          "desc": {
+            "zh_CN": "遇到 remote computer / 远程计算机 / 云端沙箱授权卡片、弹窗或 confirm() 时跳过自动点击，避免本地 Tasks 对话被误锁定到云端容器。",
+            "zh_TW": "遇到 remote computer / 遠端電腦 / 雲端沙箱授權卡片、彈窗或 confirm() 時跳過自動點擊，避免本機 Tasks 對話被誤鎖定至雲端容器。",
+            "en": "Skips auto-clicking approval cards, dialogs, and confirm() prompts for remote computer or cloud sandbox sessions so local Tasks chats are not locked into a cloud container."
+          },
+          "location": {
+            "zh_CN": "设置 → 脚本 → 内置脚本",
+            "zh_TW": "設定 → 腳本 → 內建腳本",
+            "en": "Settings → Scripts → Built-in scripts"
+          },
+          "target": {
+            "tab": "userscripts"
+          }
+        },
+        {
+          "title": {
+            "zh_CN": "应用内更新指南弹窗与发布说明自动化",
+            "zh_TW": "應用內更新指南彈窗與發布說明自動化",
+            "en": "In-App What's New Guide & Automated Release Notes"
+          },
+          "desc": {
+            "zh_CN": "提供「本次更新」「Linux 专属功能」「历史更新」三个页签及一键跳转设置按钮；支持按完整 release tag（含 pkgrel）在升级后弹出一次，并恢复左下角设置菜单中的「桌面版设置」入口。",
+            "zh_TW": "提供「本次更新」「Linux 專屬功能」「歷史更新」三個分頁及一鍵跳轉設定按鈕；支援依完整 release tag（含 pkgrel）於升級後彈出一次，並恢復左下角設定選單中的「桌面版設定」入口。",
+            "en": "Features three tabs (What's New, Linux Features, Update History) with jump-to-setting buttons, tracks full release tags including pkgrel for once-per-release prompts, and keeps Desktop settings in the bottom-left Settings menu."
+          },
+          "location": {
+            "zh_CN": "左下角设置 → 桌面版设置 → 关于 / 托盘菜单",
+            "zh_TW": "左下角設定 → 桌面版設定 → 關於 / 系統列選單",
+            "en": "Bottom-left Settings → Desktop settings → About / Tray menu"
+          },
+          "target": {
+            "tab": "about"
+          }
+        }
+      ],
+      "notes": {
+        "zh_CN": [],
+        "zh_TW": [],
+        "en": []
+      }
+    },
+    {
       "tag": "v1.28.7-1",
       "version": "1.28.7",
       "pkgrel": 1,
@@ -351,14 +475,14 @@
       "items": [
         {
           "title": {
-            "zh_CN": "4 个内置增强脚本（独立开关）",
-            "zh_TW": "4 個內建增強腳本（獨立開關）",
-            "en": "4 Built-in Enhancement Scripts"
+            "zh_CN": "6 个内置增强脚本（独立开关）",
+            "zh_TW": "6 個內建增強腳本（獨立開關）",
+            "en": "6 Built-in Enhancement Scripts"
           },
           "desc": {
-            "zh_CN": "包含全宽聊天（wide-chat.js）、导出对话（export-chat.js，位于对话右上角 ⋮ 菜单）、自动允许操作（auto-allow-actions.js，位于输入框左下角工具栏）、默认 Tasks 模式（default-tasks-mode.js）。",
-            "zh_TW": "包含全寬聊天（wide-chat.js）、匯出對話（export-chat.js，位於對話右上角 ⋮ 選單）、自動允許操作（auto-allow-actions.js，位於輸入框左下角工具列）、預設 Tasks 模式（default-tasks-mode.js）。",
-            "en": "Includes wide-chat.js (full-width layout), export-chat.js (conversation top-right ⋮ menu), auto-allow-actions.js (input bottom-left toolbar), and default-tasks-mode.js (auto-switch to Tasks)."
+            "zh_CN": "包含全宽聊天（wide-chat.js）、导出对话（export-chat.js，位于对话右上角 ⋮ 菜单）、自动允许操作（auto-allow-actions.js，位于输入框左下角工具栏，内置远程计算机防误触）、默认 Tasks 模式（default-tasks-mode.js）、任务模式思考程度（task-thinking-level.js，@run-at document-start）与带记录新开任务（continue-in-new-task.js，位于对话右上角 ⋮ 菜单）。",
+            "zh_TW": "包含全寬聊天（wide-chat.js）、匯出對話（export-chat.js，位於對話右上角 ⋮ 選單）、自動允許操作（auto-allow-actions.js，位於輸入框左下角工具列，內建遠端電腦防誤觸）、預設 Tasks 模式（default-tasks-mode.js）、任務模式思考程度（task-thinking-level.js，@run-at document-start）與帶紀錄新開任務（continue-in-new-task.js，位於對話右上角 ⋮ 選單）。",
+            "en": "Includes wide-chat.js (full-width layout), export-chat.js (conversation top-right ⋮ menu), auto-allow-actions.js (input bottom-left toolbar with remote computer guard), default-tasks-mode.js (auto-switch to Tasks), task-thinking-level.js (@run-at document-start), and continue-in-new-task.js (conversation top-right ⋮ menu)."
           },
           "location": {
             "zh_CN": "设置 → 脚本 → 内置脚本",

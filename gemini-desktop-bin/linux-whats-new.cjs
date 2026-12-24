@@ -115,13 +115,22 @@ function isTruthyEnv(value) {
   return /^(1|true|yes|on)$/i.test(String(value || '').trim());
 }
 
+function resolveCurrentReleaseKey(notesData = loadReleaseNotes(), currentVersion = resolveCurrentVersion()) {
+  const curVer = normalizeVersion(currentVersion);
+  if (!curVer || curVer === '0.0.0') return curVer;
+  const releases = Array.isArray(notesData?.releases) ? notesData.releases : [];
+  const match = releases.find(r => normalizeVersion(r.version || r.tag) === curVer);
+  const tag = typeof match?.tag === 'string' ? match.tag.trim() : '';
+  return tag || curVer;
+}
+
 function readState(stateFile) {
   try {
     const raw = fs.readFileSync(stateFile, 'utf8');
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
     return {
-      lastSeenVersion: typeof parsed.lastSeenVersion === 'string' ? normalizeVersion(parsed.lastSeenVersion) : '',
+      lastSeenVersion: typeof parsed.lastSeenVersion === 'string' ? parsed.lastSeenVersion.trim() : '',
       dismissedAt: typeof parsed.dismissedAt === 'string' ? parsed.dismissedAt : '',
     };
   } catch {
@@ -144,9 +153,9 @@ function writeState(stateFile, nextState) {
 function shouldAutoShow({currentVersion, state, env = process.env, argv = process.argv} = {}) {
   if (isTruthyEnv(env?.GEMINI_DISABLE_WHATS_NEW)) return null;
   if (Array.isArray(argv) && argv.includes('--no-whats-new')) return null;
-  const cur = normalizeVersion(currentVersion);
-  if (!cur || cur === '0.0.0') return null;
-  const seen = normalizeVersion(state?.lastSeenVersion);
+  const cur = String(currentVersion || '').trim();
+  if (!cur || normalizeVersion(cur) === '0.0.0') return null;
+  const seen = String(state?.lastSeenVersion || '').trim();
   if (!seen) return 'welcome';
   if (seen !== cur) return 'upgrade';
   return null;
@@ -316,8 +325,8 @@ function clearAutoShowTimer() {
 }
 
 function markSeen(version) {
-  const cur = normalizeVersion(version || resolveCurrentVersion());
-  if (!cur || cur === '0.0.0') return;
+  const cur = String(version !== undefined ? version : resolveCurrentReleaseKey()).trim();
+  if (!cur || normalizeVersion(cur) === '0.0.0') return;
   writeState(defaultStateFile(), {
     lastSeenVersion: cur,
     dismissedAt: new Date().toISOString(),
@@ -480,8 +489,8 @@ function maybeAutoShow(explicitWin) {
   if (autoTriggeredThisSession || activeView) return;
   const win = getTargetWindow(explicitWin);
   if (!win) return;
-  const curVersion = resolveCurrentVersion();
-  const mode = shouldAutoShow({currentVersion: curVersion, state: readState()});
+  const curKey = resolveCurrentReleaseKey();
+  const mode = shouldAutoShow({currentVersion: curKey, state: readState()});
   if (!mode) return;
   if (!isWindowReadyForAutoShow(win)) return;
   if (autoShowTimer !== null) return;
@@ -491,7 +500,7 @@ function maybeAutoShow(explicitWin) {
     if (autoTriggeredThisSession || activeView) return;
     const liveWin = getTargetWindow(win);
     if (!liveWin || !isWindowReadyForAutoShow(liveWin)) return;
-    const freshMode = shouldAutoShow({currentVersion: resolveCurrentVersion(), state: readState()});
+    const freshMode = shouldAutoShow({currentVersion: resolveCurrentReleaseKey(), state: readState()});
     if (!freshMode) return;
     autoTriggeredThisSession = true;
     open(liveWin, {mode: freshMode, source: 'auto'});
@@ -597,6 +606,7 @@ module.exports = {
   // Testable pure helpers
   normalizeVersion,
   resolveCurrentVersion,
+  resolveCurrentReleaseKey,
   readState,
   writeState,
   shouldAutoShow,

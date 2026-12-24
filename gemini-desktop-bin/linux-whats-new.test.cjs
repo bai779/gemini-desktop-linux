@@ -12,6 +12,9 @@ test('shouldAutoShow handles welcome, upgrade, seen, env, and CLI disable flags'
   assert.equal(wn.shouldAutoShow({currentVersion: '1.28.7', state: {}, env: {}, argv: []}), 'welcome');
   assert.equal(wn.shouldAutoShow({currentVersion: '1.28.7', state: {lastSeenVersion: '1.27.8'}, env: {}, argv: []}), 'upgrade');
   assert.equal(wn.shouldAutoShow({currentVersion: '1.28.7', state: {lastSeenVersion: '1.28.7'}, env: {}, argv: []}), null);
+  assert.equal(wn.shouldAutoShow({currentVersion: 'v1.28.7-2', state: {lastSeenVersion: 'v1.28.7-1'}, env: {}, argv: []}), 'upgrade');
+  assert.equal(wn.shouldAutoShow({currentVersion: 'v1.28.7-2', state: {lastSeenVersion: '1.28.7'}, env: {}, argv: []}), 'upgrade');
+  assert.equal(wn.shouldAutoShow({currentVersion: 'v1.28.7-2', state: {lastSeenVersion: 'v1.28.7-2'}, env: {}, argv: []}), null);
   assert.equal(wn.shouldAutoShow({currentVersion: '1.28.7', state: {}, env: {GEMINI_DISABLE_WHATS_NEW: '1'}, argv: []}), null);
   assert.equal(wn.shouldAutoShow({currentVersion: '1.28.7', state: {lastSeenVersion: '1.27.8'}, env: {}, argv: ['--no-whats-new']}), null);
   assert.equal(wn.shouldAutoShow({currentVersion: '0.0.0', state: {}, env: {}, argv: []}), null);
@@ -25,6 +28,8 @@ test('readState and writeState persist atomically in isolated directory', () => 
     assert.deepEqual(wn.readState(file), {});
     assert.equal(wn.writeState(file, {lastSeenVersion: '1.28.7', dismissedAt: '2026-12-23T00:00:00Z'}), true);
     assert.deepEqual(wn.readState(file), {lastSeenVersion: '1.28.7', dismissedAt: '2026-12-23T00:00:00Z'});
+    assert.equal(wn.writeState(file, {lastSeenVersion: 'v1.28.7-2', dismissedAt: '2026-12-24T00:00:00Z'}), true);
+    assert.deepEqual(wn.readState(file), {lastSeenVersion: 'v1.28.7-2', dismissedAt: '2026-12-24T00:00:00Z'});
   } finally {
     fs.rmSync(dir, {recursive: true, force: true});
   }
@@ -57,7 +62,8 @@ test('buildLocalizedPayload localizes release-notes.json for zh_CN, zh_TW, and e
 
   assert.equal(zh.locale, 'zh_CN');
   assert.equal(zh.mode, 'upgrade');
-  assert.equal(zh.currentRelease.tag, 'v1.28.7-1');
+  assert.equal(zh.currentRelease.tag, 'v1.28.7-2');
+  assert.equal(wn.resolveCurrentReleaseKey(data, '1.28.7'), 'v1.28.7-2');
   assert.match(zh.labels.dialog_title_upgrade, /已更新/);
   assert.equal(zh.labels.tab_whats_new, '本次更新');
   assert.equal(zh.labels.tab_guide, 'Linux 专属功能');

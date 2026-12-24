@@ -33,7 +33,7 @@ yay -S gemini-desktop-linux-git   # 开发版（跟踪最新 main 分支）
 | 更新内容与功能指南 | 升级后首次打开自动弹出一次 / 设置 → 关于 / 系统托盘 | 按版本自动一次 |
 | 本地 Tasks 与关联目录 | 设置 → Tasks | 按账号授权后可用 |
 | Linux 电脑控制（X11 / Wayland） | 设置 → Tasks → 控制电脑（运行中 `Ctrl+Shift+Esc` 或托盘急停） | 默认关闭 |
-| 内置脚本（4 个） | 设置 → 脚本 → 内置脚本（含 `wide-chat`、`export-chat`、`auto-allow-actions`、`default-tasks-mode`） | 全部默认关闭 |
+| 内置脚本（6 个） | 设置 → 脚本 → 内置脚本（含 `wide-chat`、`export-chat`、`auto-allow-actions`、`default-tasks-mode`、`task-thinking-level`、`continue-in-new-task`） | 全部默认关闭 |
 | 自定义用户脚本 | 设置 → 脚本 → 自定义脚本（`~/.config/gemini-desktop/userscripts/*.js`） | 默认关闭 |
 | Mini Chat 与全局快捷键 | 设置 → 常规（默认主窗口快捷键 `Alt+G`） | `Alt+G` 默认开启 |
 | 窗口捕获权限 | 设置 → 隐私 → 窗口捕获 | 按需授权 |
@@ -45,7 +45,7 @@ yay -S gemini-desktop-linux-git   # 开发版（跟踪最新 main 分支）
 - 支持 Mini Chat、开机自启和 `--hide` 静默启动。可用 `gemini-desktop --open-settings` 直接打开设置，或用 `--toggle` / `--toggle-minichat` 切换主窗口与 Mini Chat。
 - Wayland 全局快捷键依赖桌面环境的 `xdg-desktop-portal` 后端提供 `GlobalShortcuts`。窗口上下文和文本输入依赖目标应用的 AT-SPI 支持。X11 可回退到剪贴板和 XTEST，回退输入会覆盖当前剪贴板内容。
 - 实验性 **Speak to Window** 可用 `GEMINI_ENABLE_SPEAK_TO_WINDOW=true gemini-desktop` 启用，默认快捷键为 `Alt+Shift+D`。
-- **设置 → 脚本** 提供内置脚本（全宽聊天界面 [`userscripts/wide-chat.js`](userscripts/wide-chat.js)、会话导出 [`userscripts/export-chat.js`](userscripts/export-chat.js) 与自动允许操作 [`userscripts/auto-allow-actions.js`](userscripts/auto-allow-actions.js)，均默认关闭且独立于自定义脚本开关）与自定义用户脚本注入（`${XDG_CONFIG_HOME:-~/.config}/gemini-desktop/userscripts/*.js`，支持 `fs.watch` 热重载与带行号、支持自动换行的大窗口源码预览）、系统托盘/主窗口/Mini Chat 右键“开发者工具”菜单总开关，以及仅监听 `127.0.0.1` 随机端口的本地 CDP 调试；如脚本导致页面异常或崩溃，可通过 `--safe-mode` / `--disable-userscripts` / `GEMINI_DISABLE_USERSCRIPTS=1` 安全模式、托盘/设置“禁用全部脚本”以及内置渲染进程崩溃保护快速恢复。
+- **设置 → 脚本** 提供内置脚本（全宽聊天界面 [`userscripts/wide-chat.js`](userscripts/wide-chat.js)、会话导出 [`userscripts/export-chat.js`](userscripts/export-chat.js)、自动允许操作 [`userscripts/auto-allow-actions.js`](userscripts/auto-allow-actions.js)、默认 Tasks 模式 [`userscripts/default-tasks-mode.js`](userscripts/default-tasks-mode.js)、任务模式思考程度 [`userscripts/task-thinking-level.js`](userscripts/task-thinking-level.js) 与带记录新开任务 [`userscripts/continue-in-new-task.js`](userscripts/continue-in-new-task.js)，均默认关闭且独立于自定义脚本开关，支持 `@run-at document-start` 早期注入）与自定义用户脚本注入（`${XDG_CONFIG_HOME:-~/.config}/gemini-desktop/userscripts/*.js`，支持 `fs.watch` 热重载与带行号、支持自动换行的大窗口源码预览）、系统托盘/主窗口/Mini Chat 右键“开发者工具”菜单总开关，以及仅监听 `127.0.0.1` 随机端口的本地 CDP 调试；如脚本导致页面异常或崩溃，可通过 `--safe-mode` / `--disable-userscripts` / `GEMINI_DISABLE_USERSCRIPTS=1` 安全模式、托盘/设置“禁用全部脚本”以及内置渲染进程崩溃保护快速恢复。
 
 ## 本地 Tasks
 

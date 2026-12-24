@@ -143,7 +143,7 @@
       else titleEl.textContent = labels.dialog_title_manual;
     }
     const badge = document.getElementById('version-badge');
-    if (badge) badge.textContent = `v${data.version}`;
+    if (badge) badge.textContent = data.currentRelease?.tag || `v${data.version}`;
     const sub = document.getElementById('dialog-subtitle');
     if (sub && data.currentRelease) {
       const datePart = data.currentRelease.date ? `${labels.version_date_sep}${data.currentRelease.date}` : '';
