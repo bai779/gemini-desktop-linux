@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -299,6 +300,9 @@ func BuildBwrapArgs(cfg SandboxConfig, wd string) []string {
 func systemROBindCandidates(allowNetwork bool) []string {
 	roCandidates := []string{
 		"/usr", "/bin", "/sbin", "/lib", "/lib64",
+		"/nix/store", "/nix/var/nix/profiles",
+		"/run/current-system",
+		"/etc/static", "/etc/profiles",
 		"/etc/ssl", "/etc/ca-certificates", "/etc/pki", "/etc/crypto-policies", "/etc/alternatives",
 		"/etc/ld.so.cache", "/etc/ld.so.conf", "/etc/ld.so.conf.d",
 	}
@@ -326,6 +330,16 @@ func pathExists(p string) bool {
 	return err == nil
 }
 
+func dirExists(p string) bool {
+	info, err := os.Stat(p)
+	return err == nil && info.IsDir()
+}
+
+func regularFileExists(p string) bool {
+	info, err := os.Stat(p)
+	return err == nil && !info.IsDir()
+}
+
 func resolveExistingMaskTarget(p string, expectDir bool) (string, bool) {
 	if p == "" {
 		return "", false
@@ -349,9 +363,94 @@ func resolveExistingMaskTarget(p string, expectDir bool) (string, bool) {
 	return resolved, true
 }
 
+const defaultFHSSandboxPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+func hasTraversalSegment(p string) bool {
+	if strings.ContainsRune(p, '\\') {
+		return true
+	}
+	return slices.Contains(strings.Split(p, "/"), "..")
+}
+
+func isAllowedNixStorePath(raw string) (string, bool) {
+	if raw == "" || hasTraversalSegment(raw) {
+		return "", false
+	}
+	clean := filepath.Clean(raw)
+	if !strings.HasPrefix(clean, "/nix/store/") || strings.Contains(clean, "..") {
+		return "", false
+	}
+	return clean, true
+}
+
+func buildSandboxPath(nixOS bool, userEnv, hostPath string, isDir func(string) bool) string {
+	if !nixOS {
+		return defaultFHSSandboxPath
+	}
+	seen := make(map[string]bool)
+	var parts []string
+	addIfDir := func(p string) {
+		clean := filepath.Clean(p)
+		if seen[clean] {
+			return
+		}
+		if isDir(clean) {
+			seen[clean] = true
+			parts = append(parts, clean)
+		}
+	}
+	if user := strings.TrimSpace(userEnv); user != "" && user != "." && user != ".." && !strings.ContainsAny(user, "/\\") {
+		addIfDir(filepath.Join("/etc/profiles/per-user", user, "bin"))
+	}
+	addIfDir("/nix/var/nix/profiles/default/bin")
+	addIfDir("/run/current-system/sw/bin")
+	for _, entry := range filepath.SplitList(hostPath) {
+		if clean, ok := isAllowedNixStorePath(entry); ok {
+			addIfDir(clean)
+		}
+	}
+	for _, entry := range strings.Split(defaultFHSSandboxPath, ":") {
+		if !seen[entry] {
+			seen[entry] = true
+			parts = append(parts, entry)
+		}
+	}
+	return strings.Join(parts, ":")
+}
+
+func defaultSandboxPath() string {
+	return buildSandboxPath(pathExists("/nix/store"), os.Getenv("USER"), os.Getenv("PATH"), dirExists)
+}
+
+func allowedNixCertPath(raw string, isFile func(string) bool) (string, bool) {
+	v := strings.TrimSpace(raw)
+	if v == "" || hasTraversalSegment(v) {
+		return "", false
+	}
+	clean := filepath.Clean(v)
+	if (!strings.HasPrefix(clean, "/etc/ssl/") && !strings.HasPrefix(clean, "/nix/store/")) || strings.Contains(clean, "..") {
+		return "", false
+	}
+	if !isFile(clean) {
+		return "", false
+	}
+	return clean, true
+}
+
+func applyNixOSSSLCertEnv(envMap map[string]string, nixOS bool, getenv func(string) string, isFile func(string) bool) {
+	if !nixOS {
+		return
+	}
+	for _, k := range []string{"SSL_CERT_FILE", "NIX_SSL_CERT_FILE"} {
+		if clean, ok := allowedNixCertPath(getenv(k), isFile); ok {
+			envMap[k] = clean
+		}
+	}
+}
+
 func sanitizedEnv(extra []string, tmpDir string) []string {
 	envMap := map[string]string{
-		"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+		"PATH": defaultSandboxPath(),
 		"LANG": "C.UTF-8",
 	}
 	for _, pass := range []string{"HOME", "USER", "TERM"} {
@@ -359,6 +458,7 @@ func sanitizedEnv(extra []string, tmpDir string) []string {
 			envMap[pass] = v
 		}
 	}
+	applyNixOSSSLCertEnv(envMap, pathExists("/nix/store"), os.Getenv, regularFileExists)
 	if tmpDir != "" {
 		envMap["TMPDIR"] = filepath.Clean(tmpDir)
 	}

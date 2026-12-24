@@ -267,6 +267,195 @@ func TestBwrapRealIsolation(t *testing.T) {
 	}
 }
 
+func TestNixOSSandboxPathsAndBinds(t *testing.T) {
+	hasROBind := func(args []string, p string) bool {
+		for i := 0; i+2 < len(args); i++ {
+			if args[i] == "--ro-bind" && args[i+1] == p && args[i+2] == p {
+				return true
+			}
+		}
+		return false
+	}
+
+	nixBindPaths := []string{
+		"/nix/store",
+		"/nix/var/nix/profiles",
+		"/run/current-system",
+		"/etc/static",
+		"/etc/profiles",
+	}
+	candidates := systemROBindCandidates(false)
+	for _, want := range nixBindPaths {
+		if !slices.Contains(candidates, want) {
+			t.Fatalf("expected %q in systemROBindCandidates, got %v", want, candidates)
+		}
+	}
+
+	// Simulate NixOS host binds via appendExistingROBinds (works on non-NixOS CI).
+	nixPresent := map[string]bool{
+		"/nix/store":            true,
+		"/nix/var/nix/profiles": true,
+		"/run/current-system":   true,
+		"/etc/static":           true,
+		"/etc/profiles":         true,
+	}
+	simNixArgs := appendExistingROBinds(nil, candidates, make(map[string]bool), func(p string) bool {
+		return nixPresent[p]
+	})
+	for _, want := range nixBindPaths {
+		if !hasROBind(simNixArgs, want) {
+			t.Fatalf("expected --ro-bind %s %s when present, got %v", want, want, simNixArgs)
+		}
+	}
+	simNonNixArgs := appendExistingROBinds(nil, candidates, make(map[string]bool), func(p string) bool {
+		return p == "/usr"
+	})
+	for _, absent := range nixBindPaths {
+		if hasROBind(simNonNixArgs, absent) {
+			t.Fatalf("did not expect --ro-bind %s %s on non-NixOS host, got %v", absent, absent, simNonNixArgs)
+		}
+	}
+
+	// Non-NixOS PATH fallback.
+	if got := buildSandboxPath(false, "alice", "/nix/store/abc-bash/bin:/tmp/evil", func(string) bool { return true }); got != defaultFHSSandboxPath {
+		t.Fatalf("buildSandboxPath(false) = %q, want %q", got, defaultFHSSandboxPath)
+	}
+
+	// NixOS PATH filtering: allowlisted /nix/store/ entries pass; /tmp, home, traversal, and missing entries are rejected.
+	existingDirs := map[string]bool{
+		"/etc/profiles/per-user/alice/bin":  true,
+		"/etc/profiles/per-user/bin":        true, // would be hit if USER="." were accepted
+		"/etc/profiles/bin":                 true, // would be hit if USER=".." were accepted
+		"/nix/var/nix/profiles/default/bin": true,
+		"/run/current-system/sw/bin":        true,
+		"/nix/store/abc123-coreutils/bin":   true,
+		"/nix/store/def456-bash/bin":        true,
+		"/nix/store/other/bin":              true,
+		"/nix/store":                        true,
+		"/nix/store-fake/bin":               true,
+		"/tmp/untrusted-sandbox-bin":        true,
+		"/home/alice/bin":                   true,
+	}
+	hostPath := strings.Join([]string{
+		"/nix/store/abc123-coreutils/bin",
+		"/nix/store/abc123-coreutils/bin", // duplicate
+		"/nix/store/def456-bash/bin",
+		"/nix/store/missing-pkg/bin",                 // does not exist
+		"/nix/store",                                 // bare store root
+		"/nix/store-fake/bin",                        // prefix bypass attempt
+		"/nix/store/pkg/../other/bin",                // traversal inside /nix/store/
+		"/nix/store/../../tmp/untrusted-sandbox-bin", // traversal escaping /nix/store/
+		"/tmp/untrusted-sandbox-bin",
+		"/home/alice/bin",
+		"",
+	}, string(os.PathListSeparator))
+
+	gotNixPath := buildSandboxPath(true, "alice", hostPath, func(p string) bool { return existingDirs[p] })
+	entries := filepath.SplitList(gotNixPath)
+	for _, want := range []string{
+		"/etc/profiles/per-user/alice/bin",
+		"/nix/var/nix/profiles/default/bin",
+		"/run/current-system/sw/bin",
+		"/nix/store/abc123-coreutils/bin",
+		"/nix/store/def456-bash/bin",
+		"/usr/bin",
+		"/bin",
+	} {
+		if !slices.Contains(entries, want) {
+			t.Fatalf("expected %q in NixOS sandbox PATH %q", want, gotNixPath)
+		}
+	}
+	for _, forbidden := range []string{
+		"/nix/store/missing-pkg/bin",
+		"/nix/store",
+		"/nix/store-fake/bin",
+		"/nix/store/other/bin",
+		"/tmp/untrusted-sandbox-bin",
+		"/home/alice/bin",
+	} {
+		if slices.Contains(entries, forbidden) {
+			t.Fatalf("did not expect %q in NixOS sandbox PATH %q", forbidden, gotNixPath)
+		}
+	}
+
+	// Reject ".", "..", slash, backslash, and empty USER values.
+	for _, badUser := range []string{"", "   ", ".", "..", "../root", "alice/bob", `alice\bob`} {
+		got := buildSandboxPath(true, badUser, "", func(p string) bool { return existingDirs[p] })
+		gotEntries := filepath.SplitList(got)
+		for _, e := range gotEntries {
+			if strings.HasPrefix(e, "/etc/profiles") {
+				t.Fatalf("USER=%q unexpectedly added per-user profile dir %q in PATH %q", badUser, e, got)
+			}
+		}
+	}
+
+	// Host-level behavior check.
+	if _, err := os.Stat("/nix/store"); err != nil {
+		if got := defaultSandboxPath(); got != defaultFHSSandboxPath {
+			t.Fatalf("expected FHS defaultSandboxPath %q, got %q", defaultFHSSandboxPath, got)
+		}
+	} else {
+		workDir := t.TempDir()
+		args := BuildBwrapArgs(SandboxConfig{WorkingDir: workDir}, workDir)
+		for _, p := range nixBindPaths {
+			if _, err := os.Stat(p); err == nil && !hasROBind(args, p) {
+				t.Fatalf("expected --ro-bind %s %s in args: %v", p, p, args)
+			}
+		}
+	}
+}
+
+func TestNixOSSSLCertEnvAllowlist(t *testing.T) {
+	existingFiles := map[string]bool{
+		"/etc/ssl/certs/ca-bundle.crt":                      true,
+		"/nix/store/xyz789-nss-cacert/etc/ssl/certs/ca.crt": true,
+		"/nix/store/other/ca.crt":                           true,
+		"/etc/shadow":                                       true,
+		"/etc/ssl-evil/ca.crt":                              true,
+		"/tmp/evil-ca.crt":                                  true,
+	}
+	isFile := func(p string) bool { return existingFiles[p] }
+
+	// Valid /etc/ssl/ and /nix/store/ paths are allowlisted on NixOS.
+	envMap := map[string]string{}
+	envSrc := map[string]string{
+		"SSL_CERT_FILE":     " /etc/ssl/certs/ca-bundle.crt ",
+		"NIX_SSL_CERT_FILE": "/nix/store/xyz789-nss-cacert/etc/ssl/certs/ca.crt",
+	}
+	applyNixOSSSLCertEnv(envMap, true, func(k string) string { return envSrc[k] }, isFile)
+	if envMap["SSL_CERT_FILE"] != "/etc/ssl/certs/ca-bundle.crt" {
+		t.Fatalf("unexpected SSL_CERT_FILE = %q", envMap["SSL_CERT_FILE"])
+	}
+	if envMap["NIX_SSL_CERT_FILE"] != "/nix/store/xyz789-nss-cacert/etc/ssl/certs/ca.crt" {
+		t.Fatalf("unexpected NIX_SSL_CERT_FILE = %q", envMap["NIX_SSL_CERT_FILE"])
+	}
+
+	// Non-NixOS hosts do not inject cert env vars.
+	nonNixEnv := map[string]string{}
+	applyNixOSSSLCertEnv(nonNixEnv, false, func(k string) string { return envSrc[k] }, isFile)
+	if len(nonNixEnv) != 0 {
+		t.Fatalf("expected no cert env vars on non-NixOS host, got %#v", nonNixEnv)
+	}
+
+	// Untrusted, traversal, missing, and empty paths must all be rejected.
+	rejected := []string{
+		"",
+		"   ",
+		"/tmp/evil-ca.crt",
+		"/etc/ssl-evil/ca.crt",
+		"/etc/ssl/../shadow",
+		"/etc/ssl/certs/../../../tmp/evil-ca.crt",
+		"/nix/store/a/../other/ca.crt",
+		"/nix/store/missing/ca.crt",
+		"/etc/ssl/certs/nonexistent.crt",
+	}
+	for _, raw := range rejected {
+		if got, ok := allowedNixCertPath(raw, isFile); ok {
+			t.Fatalf("expected allowedNixCertPath(%q) rejected, got %q", raw, got)
+		}
+	}
+}
+
 func TestValidateConnectPathRejectsSensitiveAndGeminiDirs(t *testing.T) {
 	fakeHome := t.TempDir()
 	t.Setenv("HOME", fakeHome)
