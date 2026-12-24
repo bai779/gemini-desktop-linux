@@ -1249,15 +1249,24 @@ function decodeJwtPayload(jwt) {
   }
 }
 
+const FALLBACK_USERINFO_TIMEOUT_MS = 8_000;
+const FALLBACK_TOKEN_TIMEOUT_MS = 12_000;
+
+function fetchWithTimeout(url, options, timeoutMs = FALLBACK_TOKEN_TIMEOUT_MS) {
+  return require('./linux-auth.cjs').fetchWithTimeout(url, options, timeoutMs);
+}
+
 async function fetchAccountIdentity(accessToken, idToken) {
   const claims = decodeJwtPayload(idToken);
   if (claims && (claims.sub || claims.email)) {
     return {subject: String(claims.sub || claims.email), email: String(claims.email || '')};
   }
   try {
-    const resp = await fetch(OAUTH_USERINFO_ENDPOINT, {
-      headers: {Authorization: `Bearer ${accessToken}`},
-    });
+    const resp = await fetchWithTimeout(
+      OAUTH_USERINFO_ENDPOINT,
+      {headers: {Authorization: `Bearer ${accessToken}`}},
+      FALLBACK_USERINFO_TIMEOUT_MS,
+    );
     if (resp.ok) {
       const info = await resp.json();
       if (info && (info.id || info.email)) {
@@ -1294,11 +1303,15 @@ async function refreshConnectorToken(force = false) {
         client_secret: cachedAuth.clientSecret || oauthClientSecret(),
         refresh_token: cachedAuth.refreshToken,
       });
-      const resp = await fetch(OAUTH_TOKEN_ENDPOINT, {
-        method: 'POST',
-        headers: {'Content-Type': 'application/x-www-form-urlencoded'},
-        body: body.toString(),
-      });
+      const resp = await fetchWithTimeout(
+        OAUTH_TOKEN_ENDPOINT,
+        {
+          method: 'POST',
+          headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+          body: body.toString(),
+        },
+        FALLBACK_TOKEN_TIMEOUT_MS,
+      );
       const text = await resp.text();
       if (!resp.ok) {
         console.warn('[linux] Connector token refresh failed:', resp.status, text);
@@ -1687,11 +1700,15 @@ async function authorizeTasks() {
           code_verifier: verifier,
           redirect_uri: redirectUri,
         });
-        const resp = await fetch(OAUTH_TOKEN_ENDPOINT, {
-          method: 'POST',
-          headers: {'Content-Type': 'application/x-www-form-urlencoded'},
-          body: body.toString(),
-        });
+        const resp = await fetchWithTimeout(
+          OAUTH_TOKEN_ENDPOINT,
+          {
+            method: 'POST',
+            headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+            body: body.toString(),
+          },
+          FALLBACK_TOKEN_TIMEOUT_MS,
+        );
         const text = await resp.text();
         if (!resp.ok) {
           res.writeHead(500, {'Content-Type': 'text/html; charset=utf-8'});
