@@ -320,8 +320,15 @@ function attachMinichatContextMenu(win, buildItems, onPopupChange) {
 }
 
 function closeToTray(event) {
-  if (quitting || !emit || !tray || tray.isDestroyed()) return false;
-  event.preventDefault();
+  if (quitting || !emit) return false;
+  const minimizeToTray = typeof setting === 'function' ? setting('closeToTray', true) !== false : true;
+  if (!minimizeToTray) {
+    event?.preventDefault?.();
+    emit({cmd: 'QUIT'});
+    return true;
+  }
+  if (!tray || tray.isDestroyed()) return false;
+  event?.preventDefault?.();
   emit({cmd: 'HIDE'});
   return true;
 }
@@ -1290,6 +1297,8 @@ const LINUX_SETTINGS_MESSAGES = {
     linux_tray_stop_cua: 'Stop computer control',
     linux_download_failed_title: 'Download failed',
     linux_download_failed_body: 'Could not save "$1" ($2).',
+    linux_close_to_tray_label: 'Minimize to system tray on close',
+    linux_close_to_tray_desc: 'Hide the window to the system tray instead of quitting when clicking the close button.',
     linux_capture_entire_screen: 'Entire screen',
     linux_capture_shared_source: 'Shared screen or window',
   },
@@ -1326,6 +1335,8 @@ const LINUX_SETTINGS_MESSAGES = {
     linux_tray_stop_cua: '停止电脑控制',
     linux_download_failed_title: '下载失败',
     linux_download_failed_body: '无法保存文件“$1”（$2）。',
+    linux_close_to_tray_label: '关闭窗口时最小化到托盘',
+    linux_close_to_tray_desc: '点击窗口关闭按钮时隐藏到系统托盘；关闭后点击关闭按钮将直接退出应用。',
     settings_computer_use_label: '控制电脑',
     settings_computer_use_desc: '允许 Gemini 在任务期间查看你的屏幕、点击、输入和打开应用。',
     settings_computer_use_toggle_error: '无法更新电脑控制设置。请确认已登录且当前会话支持 X11 或 Wayland。',
@@ -1365,6 +1376,8 @@ const LINUX_SETTINGS_MESSAGES = {
     linux_tray_stop_cua: '停止電腦控制',
     linux_download_failed_title: '下載失敗',
     linux_download_failed_body: '無法儲存檔案「$1」（$2）。',
+    linux_close_to_tray_label: '關閉視窗時最小化到系統匣',
+    linux_close_to_tray_desc: '點擊視窗關閉按鈕時隱藏到系統匣；關閉後點擊關閉按鈕將直接結束應用程式。',
     settings_computer_use_label: '控制電腦',
     settings_computer_use_desc: '允許 Gemini 在任務期間檢視你的螢幕、點擊、輸入與開啟應用程式。',
     settings_computer_use_toggle_error: '無法更新電腦控制設定。請確認已登入且目前工作階段支援 X11 或 Wayland。',
@@ -1404,6 +1417,8 @@ const LINUX_SETTINGS_MESSAGES = {
     linux_tray_stop_cua: 'PC操作を停止',
     linux_download_failed_title: 'ダウンロードに失敗しました',
     linux_download_failed_body: '「$1」を保存できませんでした（$2）。',
+    linux_close_to_tray_label: 'ウィンドウを閉じたときにトレイに最小化',
+    linux_close_to_tray_desc: '閉じるボタンをクリックしたときに終了せずシステムトレイに隠します。オフにするとアプリを終了します。',
     linux_capture_entire_screen: '画面全体',
     linux_capture_shared_source: '共有画面またはウィンドウ',
   },
@@ -1440,6 +1455,8 @@ const LINUX_SETTINGS_MESSAGES = {
     linux_tray_stop_cua: '컴퓨터 제어 중지',
     linux_download_failed_title: '다운로드 실패',
     linux_download_failed_body: '"$1" 파일을 저장할 수 없습니다 ($2).',
+    linux_close_to_tray_label: '창을 닫을 때 시스템 트레이로 최소화',
+    linux_close_to_tray_desc: '닫기 버튼을 클릭할 때 종료하지 않고 시스템 트레이로 숨깁니다. 끄면 앱이 바로 종료됩니다.',
     linux_capture_entire_screen: '전체 화면',
     linux_capture_shared_source: '공유 화면 또는 창',
   },
@@ -1529,6 +1546,8 @@ function settingsMessages() {
     linux_tasks_file_backups_label: dict.linux_tasks_file_backups_label,
     linux_tasks_file_backups_desc: dict.linux_tasks_file_backups_desc,
     linux_tasks_connector_starting: dict.linux_tasks_connector_starting,
+    linux_close_to_tray_label: dict.linux_close_to_tray_label,
+    linux_close_to_tray_desc: dict.linux_close_to_tray_desc,
   };
 }
 

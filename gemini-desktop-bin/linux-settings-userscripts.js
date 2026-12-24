@@ -1567,13 +1567,65 @@
     }
   }
 
+  let closeToTraySeq = 0;
+
+  async function ensureGeneralCloseToTraySetting() {
+    const api = window.settingsApi;
+    if (!api || typeof api.getCloseToTray !== 'function' || typeof api.setCloseToTray !== 'function') return;
+    const list = document.querySelector('#pane-general .settings-list');
+    if (!list) return;
+
+    let item = document.getElementById('close-to-tray-setting-item');
+    if (!item) {
+      const toggle = createToggleSettingItem({
+        itemId: 'close-to-tray-setting-item',
+        labelId: 'label-close-to-tray',
+        descId: 'desc-close-to-tray',
+        switchId: 'toggle-close-to-tray',
+        async onToggle() {
+          const nextVal = this.checked;
+          this.disabled = true;
+          try {
+            const res = await api.setCloseToTray(nextVal);
+            if (res && typeof res.enabled === 'boolean') {
+              this.checked = res.enabled;
+            }
+          } catch {
+            this.checked = !nextVal;
+          } finally {
+            this.disabled = false;
+          }
+        },
+      });
+      toggle.input.setAttribute('aria-labelledby', 'label-close-to-tray');
+      toggle.input.setAttribute('aria-describedby', 'desc-close-to-tray');
+      item = toggle.item;
+      list.appendChild(item);
+    }
+
+    const seq = ++closeToTraySeq;
+    let state = null;
+    try { state = await api.getCloseToTray(); } catch {}
+    if (seq !== closeToTraySeq) return;
+    const lbl = document.getElementById('label-close-to-tray');
+    const desc = document.getElementById('desc-close-to-tray');
+    const chk = document.getElementById('toggle-close-to-tray');
+    if (lbl) lbl.textContent = state?.label || 'Minimize to system tray on close';
+    if (desc) desc.textContent = state?.desc || 'Hide the window to the system tray instead of quitting when clicking the close button.';
+    if (chk && !chk.disabled) {
+      chk.checked = state?.enabled !== false;
+    }
+  }
+
   function init() {
     ensureDomStructure();
+    ensureGeneralCloseToTraySetting();
     ensureAboutWhatsNewCard();
     if (window.settingsApi && typeof window.settingsApi.onOpened === 'function') {
       window.settingsApi.onOpened(() => {
         statusNotice = null;
         closeCodeViewer();
+        ensureGeneralCloseToTraySetting();
         ensureAboutWhatsNewCard();
         refresh();
         applyPendingNavigation();

@@ -531,3 +531,79 @@ test('handleWillDownload creates downloads dir, calls setSavePath synchronously,
   assert.match(shownNotifications[0].body, /interrupted/);
   assert.ok(logs.warn.some(args => args.join(' ').includes('Download failed')));
 });
+
+test('closeToTray hides when enabled, emits QUIT when disabled, and returns false while quitting', t => {
+  const xdgConfig = makeTempDir(t, 'test-close-to-tray-');
+  const {linux, appEmitter, mockTrayInstances} = loadLinuxWithMocks(t, {
+    extraEnv: {XDG_CONFIG_HOME: xdgConfig},
+  });
+
+  const events = [];
+  const settings = {openAtLogin: false};
+  const getSetting = (key, def) => (Object.prototype.hasOwnProperty.call(settings, key) ? settings[key] : def);
+  linux.start(msg => events.push(msg), getSetting, k => k);
+  events.length = 0;
+
+  const makeCloseEvent = () => {
+    const ev = {prevented: false, preventDefault() { this.prevented = true; }};
+    return ev;
+  };
+
+  // Default (unset) -> closeToTray defaults to true -> HIDE
+  const evDefault = makeCloseEvent();
+  assert.equal(linux.closeToTray(evDefault), true);
+  assert.equal(evDefault.prevented, true);
+  assert.deepEqual(events, [{cmd: 'HIDE'}]);
+
+  // Explicit closeToTray = true -> HIDE
+  events.length = 0;
+  settings.closeToTray = true;
+  const evTrue = makeCloseEvent();
+  assert.equal(linux.closeToTray(evTrue), true);
+  assert.equal(evTrue.prevented, true);
+  assert.deepEqual(events, [{cmd: 'HIDE'}]);
+
+  // Explicit closeToTray = false -> emits QUIT (critical so upstream MiniChat / !rw && EP() do not block exit)
+  events.length = 0;
+  settings.closeToTray = false;
+  const evFalse = makeCloseEvent();
+  assert.equal(linux.closeToTray(evFalse), true);
+  assert.equal(evFalse.prevented, true);
+  assert.deepEqual(events, [{cmd: 'QUIT'}]);
+
+  // Even when tray is destroyed, closeToTray = false still emits QUIT
+  events.length = 0;
+  mockTrayInstances[0].destroy();
+  const evFalseNoTray = makeCloseEvent();
+  assert.equal(linux.closeToTray(evFalseNoTray), true);
+  assert.equal(evFalseNoTray.prevented, true);
+  assert.deepEqual(events, [{cmd: 'QUIT'}]);
+
+  // When closeToTray = true and tray is destroyed -> returns false
+  events.length = 0;
+  settings.closeToTray = true;
+  const evTrueNoTray = makeCloseEvent();
+  assert.equal(linux.closeToTray(evTrueNoTray), false);
+  assert.equal(evTrueNoTray.prevented, false);
+  assert.deepEqual(events, []);
+
+  // Once app emits before-quit -> quitting=true -> returns false without preventing close
+  events.length = 0;
+  settings.closeToTray = false;
+  appEmitter.emit('before-quit');
+  const evQuitting = makeCloseEvent();
+  assert.equal(linux.closeToTray(evQuitting), false);
+  assert.equal(evQuitting.prevented, false);
+  assert.deepEqual(events, []);
+});
+
+test('settingsMessages exposes localized close-to-tray strings for all supported locales', t => {
+  for (const locale of ['en-US', 'zh-CN', 'zh-TW', 'ja-JP', 'ko-KR']) {
+    const {linux} = loadLinuxWithMocks(t, {
+      electronOverrides: {app: {getLocale: () => locale}},
+    });
+    const msgs = linux.settingsMessages();
+    assert.ok(typeof msgs.linux_close_to_tray_label === 'string' && msgs.linux_close_to_tray_label.length > 0, locale);
+    assert.ok(typeof msgs.linux_close_to_tray_desc === 'string' && msgs.linux_close_to_tray_desc.length > 0, locale);
+  }
+});
