@@ -1864,6 +1864,14 @@ function initConnectorAuth(hooks) {
 
 // --- Linux Wayland Screen & Window Capture (xdg-desktop-portal + PipeWire) ---
 
+const CAPTURE_KIND_LABELS = {
+  en: {screen: 'Screen', window: 'Window'},
+  zh_CN: {screen: '屏幕', window: '窗口'},
+  zh_TW: {screen: '螢幕', window: '視窗'},
+  ja: {screen: '画面', window: 'ウィンドウ'},
+  ko: {screen: '화면', window: '창'},
+};
+
 const WINDOW_THUMBNAIL_SIZE = {width: 320, height: 200};
 const WINDOW_CAPTURE_MAX_EDGE = 2560;
 const WINDOW_CAPTURE_FALLBACK_SIZE = {width: 1920, height: 1080};
@@ -1946,7 +1954,7 @@ function pruneCaptureRegistry(keepIds) {
   }
 }
 
-async function listWindowSources() {
+async function legacyListWindowSources() {
   const result = [];
   let sources;
   try {
@@ -1994,7 +2002,7 @@ async function listWindowSources() {
   return result;
 }
 
-async function captureWindowSource(exposedId) {
+async function legacyCaptureWindowSource(exposedId) {
   if (typeof exposedId !== 'string') throw new Error('Invalid window source.');
   const entry = captureSourceRegistry.get(exposedId);
   if (!entry) throw new Error('Invalid window source.');
@@ -2034,6 +2042,28 @@ async function captureWindowSource(exposedId) {
     windowCaptureInProgress = false;
   }
 }
+
+const {listWindowSources, captureWindowSource, stopAll: stopWaylandCapture} = require('./linux-capture.cjs').createCapture(
+  kind => {
+    const dict = CAPTURE_KIND_LABELS[resolveLocale()] || CAPTURE_KIND_LABELS.en;
+    return kind === 1 ? dict.screen : dict.window;
+  },
+  undefined,
+  {
+    fallback: {
+      listWindowSources: () => legacyListWindowSources(),
+      captureWindowSource: (_frame, exposedId) => legacyCaptureWindowSource(exposedId),
+    },
+    onFallback(missingDep) {
+      console.warn(
+        `[linux] window_capture: Wayland PipeWire capture helper unavailable (missing ${missingDep.dependency}: ${missingDep.reason}). ` +
+        `Install optional dependency ${missingDep.hint} for persistent PipeWire stream reuse; ` +
+        'falling back to Electron desktopCapturer.'
+      );
+    },
+  }
+);
+app.on('before-quit', stopWaylandCapture);
 
 module.exports = {
   start,
