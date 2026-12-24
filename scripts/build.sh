@@ -456,6 +456,7 @@ cmd_test() {
   node --check "${SRC_DIR}/linux.cjs"
   node --check "${SRC_DIR}/linux-capture.cjs"
   node --check "${SRC_DIR}/linux-capture.test.cjs"
+  node --check "${SRC_DIR}/linux-core.test.cjs"
   node --check "${SRC_DIR}/linux-auth.cjs"
   node --check "${SRC_DIR}/linux-userscripts.cjs"
   node --check "${SRC_DIR}/linux-settings-userscripts.js"
@@ -470,6 +471,7 @@ cmd_test() {
   done
   node --test "${SRC_DIR}/linux-userscripts.test.cjs"
   node --test "${SRC_DIR}/linux-capture.test.cjs"
+  node --test "${SRC_DIR}/linux-core.test.cjs"
   node --test "${SRC_DIR}/linux-render-throttle.test.cjs"
   node --test "${SRC_DIR}/linux-whats-new.test.cjs"
   if command -v uv >/dev/null 2>&1; then

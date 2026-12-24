@@ -475,14 +475,14 @@
       "items": [
         {
           "title": {
-            "zh_CN": "6 个内置增强脚本（独立开关）",
-            "zh_TW": "6 個內建增強腳本（獨立開關）",
-            "en": "6 Built-in Enhancement Scripts"
+            "zh_CN": "7 个内置增强脚本（独立开关）",
+            "zh_TW": "7 個內建增強腳本（獨立開關）",
+            "en": "7 Built-in Enhancement Scripts"
           },
           "desc": {
-            "zh_CN": "包含全宽聊天（wide-chat.js）、导出对话（export-chat.js，位于对话右上角 ⋮ 菜单）、自动允许操作（auto-allow-actions.js，位于输入框左下角工具栏，内置远程计算机防误触）、默认 Tasks 模式（default-tasks-mode.js）、任务模式思考程度（task-thinking-level.js，@run-at document-start）与带记录新开任务（continue-in-new-task.js，位于对话右上角 ⋮ 菜单）。",
-            "zh_TW": "包含全寬聊天（wide-chat.js）、匯出對話（export-chat.js，位於對話右上角 ⋮ 選單）、自動允許操作（auto-allow-actions.js，位於輸入框左下角工具列，內建遠端電腦防誤觸）、預設 Tasks 模式（default-tasks-mode.js）、任務模式思考程度（task-thinking-level.js，@run-at document-start）與帶紀錄新開任務（continue-in-new-task.js，位於對話右上角 ⋮ 選單）。",
-            "en": "Includes wide-chat.js (full-width layout), export-chat.js (conversation top-right ⋮ menu), auto-allow-actions.js (input bottom-left toolbar with remote computer guard), default-tasks-mode.js (auto-switch to Tasks), task-thinking-level.js (@run-at document-start), and continue-in-new-task.js (conversation top-right ⋮ menu)."
+            "zh_CN": "包含全宽聊天（wide-chat.js）、导出对话（export-chat.js，位于对话右上角 ⋮ 菜单）、自动允许操作（auto-allow-actions.js，位于输入框左下角工具栏，内置远程计算机防误触）、默认 Tasks 模式（default-tasks-mode.js）、任务模式思考程度（task-thinking-level.js，@run-at document-start）、带记录新开任务（continue-in-new-task.js，位于对话右上角 ⋮ 菜单）与语音输入后自动聚焦（focus-input-after-voice.js）。",
+            "zh_TW": "包含全寬聊天（wide-chat.js）、匯出對話（export-chat.js，位於對話右上角 ⋮ 選單）、自動允許操作（auto-allow-actions.js，位於輸入框左下角工具列，內建遠端電腦防誤觸）、預設 Tasks 模式（default-tasks-mode.js）、任務模式思考程度（task-thinking-level.js，@run-at document-start）、帶紀錄新開任務（continue-in-new-task.js，位於對話右上角 ⋮ 選單）與語音輸入後自動聚焦（focus-input-after-voice.js）。",
+            "en": "Includes wide-chat.js (full-width layout), export-chat.js (conversation top-right ⋮ menu), auto-allow-actions.js (input bottom-left toolbar with remote computer guard), default-tasks-mode.js (auto-switch to Tasks), task-thinking-level.js (@run-at document-start), continue-in-new-task.js (conversation top-right ⋮ menu), and focus-input-after-voice.js (Focus Input After Voice)."
           },
           "location": {
             "zh_CN": "设置 → 脚本 → 内置脚本",
@@ -560,14 +560,14 @@
         },
         {
           "title": {
-            "zh_CN": "全局快捷键、Mini Chat 与开机自启",
-            "zh_TW": "全域快捷鍵、Mini Chat 與開機自啟",
-            "en": "Global Shortcuts, Mini Chat & Autostart"
+            "zh_CN": "全局快捷键、Mini Chat、开机自启与托盘关闭行为",
+            "zh_TW": "全域快捷鍵、Mini Chat、開機自啟與系統匣關閉行為",
+            "en": "Global Shortcuts, Mini Chat, Autostart & Tray Close"
           },
           "desc": {
-            "zh_CN": "默认 Alt+G 显示或隐藏主窗口，支持配置 Mini Chat 悬浮窗快捷键与开机静默启动（--hide / --toggle / --toggle-minichat）。",
-            "zh_TW": "預設 Alt+G 顯示或隱藏主視窗，支援設定 Mini Chat 懸浮視窗快捷鍵與開機靜默啟動（--hide / --toggle / --toggle-minichat）。",
-            "en": "Alt+G toggles the main window by default. Configure Mini Chat hotkeys and launch on login (--hide / --toggle / --toggle-minichat)."
+            "zh_CN": "默认 Alt+G 显示或隐藏主窗口，支持配置 Mini Chat 悬浮窗快捷键、开机静默启动（--hide / --toggle / --toggle-minichat），以及「关闭窗口时最小化到托盘」开关（默认开启，关闭后点击关闭按钮将直接退出应用）。",
+            "zh_TW": "預設 Alt+G 顯示或隱藏主視窗，支援設定 Mini Chat 懸浮視窗快捷鍵、開機靜默啟動（--hide / --toggle / --toggle-minichat），以及「關閉視窗時最小化到系統匣」開關（預設開啟，關閉後點擊關閉按鈕將直接結束應用程式）。",
+            "en": "Alt+G toggles the main window by default. Configure Mini Chat hotkeys, launch on login (--hide / --toggle / --toggle-minichat), and the Minimize to tray on close toggle (enabled by default; disable to quit directly on close)."
           },
           "location": {
             "zh_CN": "设置 → 常规",
@@ -575,9 +575,9 @@
             "en": "Settings → General"
           },
           "defaultState": {
-            "zh_CN": "Alt+G 默认开启",
-            "zh_TW": "Alt+G 預設開啟",
-            "en": "Alt+G enabled"
+            "zh_CN": "Alt+G 与最小化到托盘默认开启",
+            "zh_TW": "Alt+G 與最小化到系統匣預設開啟",
+            "en": "Alt+G & minimize to tray on"
           },
           "target": {
             "tab": "general"
@@ -590,9 +590,9 @@
             "en": "Window Capture & Privacy Permissions"
           },
           "desc": {
-            "zh_CN": "单独控制麦克风、摄像头、位置以及 1.28.7 新增的「窗口捕获」权限（Wayland 通过 xdg-desktop-portal 与 PipeWire 授权）。",
-            "zh_TW": "單獨控制麥克風、攝影機、位置以及 1.28.7 新增的「視窗擷取」權限（Wayland 透過 xdg-desktop-portal 與 PipeWire 授權）。",
-            "en": "Manage microphone, camera, location, and the new 1.28.7 Window Capture permission (backed by xdg-desktop-portal and PipeWire on Wayland)."
+            "zh_CN": "单独控制麦克风、摄像头、位置以及 1.28.7 新增的「窗口捕获」权限。Wayland 支持通过持久化 ScreenCast Portal 会话在每次发送时捕获最新画面，可选依赖 python-gobject、gst-plugin-pipewire、gst-plugins-base 与 gst-plugins-good（缺少时自动回退至 desktopCapturer）。",
+            "zh_TW": "單獨控制麥克風、攝影機、位置以及 1.28.7 新增的「視窗擷取」權限。Wayland 支援透過持久化 ScreenCast Portal 工作階段於每次傳送時擷取最新畫面，選用相依 python-gobject、gst-plugin-pipewire、gst-plugins-base 與 gst-plugins-good（缺少時自動回退至 desktopCapturer）。",
+            "en": "Manage microphone, camera, location, and the 1.28.7 Window Capture permission. On Wayland, persistent ScreenCast Portal capture reuses the stream for fresh screenshots on send when optional deps python-gobject, gst-plugin-pipewire, gst-plugins-base, and gst-plugins-good are installed (falling back to desktopCapturer if absent)."
           },
           "location": {
             "zh_CN": "设置 → 隐私 → 窗口捕获",
