@@ -420,3 +420,114 @@ test('linux.cjs fallback refreshConnectorToken reuses electron.net.fetch via lin
   assert.equal(netCalls[0].opts.credentials, 'omit');
   assert.ok(netCalls[0].opts.signal instanceof AbortSignal);
 });
+
+test('sanitizeDownloadFilename strips path traversal, control chars, invalid chars, and clamps UTF-8 length', t => {
+  const {linux} = loadLinuxWithMocks(t);
+
+  assert.equal(linux.sanitizeDownloadFilename(''), 'download');
+  assert.equal(linux.sanitizeDownloadFilename('.'), 'download');
+  assert.equal(linux.sanitizeDownloadFilename('..'), 'download');
+  assert.equal(linux.sanitizeDownloadFilename('   ...   '), 'download');
+  assert.equal(linux.sanitizeDownloadFilename('../../../etc/passwd'), 'passwd');
+  assert.equal(linux.sanitizeDownloadFilename('C:\\Users\\alice\\Gemini_Image.webp'), 'Gemini_Image.webp');
+  assert.equal(linux.sanitizeDownloadFilename('bad\x00name\nwith:chars?.png'), 'badnamewith_chars_.png');
+
+  const longAscii = `${'a'.repeat(300)}.png`;
+  const cleanAscii = linux.sanitizeDownloadFilename(longAscii);
+  assert.ok(Buffer.byteLength(cleanAscii, 'utf8') <= 240);
+  assert.ok(cleanAscii.endsWith('.png'));
+
+  const longUtf8 = `${'图'.repeat(100)}.webp`;
+  const cleanUtf8 = linux.sanitizeDownloadFilename(longUtf8);
+  assert.ok(Buffer.byteLength(cleanUtf8, 'utf8') <= 240);
+  assert.ok(cleanUtf8.endsWith('.webp'));
+});
+
+test('resolveUniqueDownloadPath deduplicates existing files and broken symlinks', t => {
+  const dir = makeTempDir(t, 'test-dl-dedup-');
+  const {linux} = loadLinuxWithMocks(t);
+
+  const first = linux.resolveUniqueDownloadPath(dir, 'image.png');
+  assert.equal(first, path.join(dir, 'image.png'));
+
+  fs.writeFileSync(first, '1');
+  const second = linux.resolveUniqueDownloadPath(dir, 'image.png');
+  assert.equal(second, path.join(dir, 'image_1.png'));
+
+  // Broken symlink at image_1.png must also be avoided
+  fs.symlinkSync(path.join(dir, 'missing-target'), second);
+  const third = linux.resolveUniqueDownloadPath(dir, 'image.png');
+  assert.equal(third, path.join(dir, 'image_2.png'));
+});
+
+test('handleWillDownload creates downloads dir, calls setSavePath synchronously, and notifies only on real failure', t => {
+  const baseDir = makeTempDir(t, 'test-will-dl-');
+  const downloadsDir = path.join(baseDir, 'nested', 'Downloads');
+  const shownNotifications = [];
+
+  class TrackingNotification {
+    static isSupported() { return true; }
+    constructor(opts) { this.opts = opts; }
+    show() { shownNotifications.push(this.opts); }
+  }
+
+  const {linux} = loadLinuxWithMocks(t, {
+    electronOverrides: {
+      app: {getPath: name => (name === 'downloads' ? downloadsDir : baseDir)},
+      Notification: TrackingNotification,
+    },
+  });
+
+  const makeItem = (filename, url = 'blob:null/12345678-1234-1234-1234-1234567890ab') => {
+    const item = new EventEmitter();
+    let savedPath = '';
+    item.setSavePathCalls = [];
+    item.cancelled = false;
+    item.getURL = () => url;
+    item.getFilename = () => filename;
+    item.setSavePath = p => {
+      savedPath = p;
+      item.setSavePathCalls.push(p);
+    };
+    item.getSavePath = () => savedPath;
+    item.cancel = () => { item.cancelled = true; };
+    return item;
+  };
+
+  const logs = {info: [], warn: []};
+  const logger = {
+    info: (...args) => logs.info.push(args),
+    warn: (...args) => logs.warn.push(args),
+  };
+
+  // 1. Directory does not exist yet -> created synchronously, setSavePath called synchronously
+  assert.equal(fs.existsSync(downloadsDir), false);
+  const item1 = makeItem('generated.webp');
+  const savePath1 = linux.handleWillDownload({}, item1, {log: logger, formatUrl: u => u});
+  assert.equal(fs.existsSync(downloadsDir), true);
+  assert.equal(savePath1, path.join(downloadsDir, 'generated.webp'));
+  assert.deepEqual(item1.setSavePathCalls, [savePath1]);
+
+  // Simulate completed download -> no failure notification
+  fs.writeFileSync(savePath1, 'img-bytes');
+  item1.emit('done', {}, 'completed');
+  assert.equal(shownNotifications.length, 0);
+
+  // 2. Second download with same filename -> deduplicated to generated_1.webp; cancelled -> no notification
+  const item2 = makeItem('generated.webp');
+  const savePath2 = linux.handleWillDownload({}, item2, {log: logger});
+  assert.equal(savePath2, path.join(downloadsDir, 'generated_1.webp'));
+  assert.deepEqual(item2.setSavePathCalls, [savePath2]);
+  item2.emit('done', {}, 'cancelled');
+  assert.equal(shownNotifications.length, 0);
+
+  // 3. Interrupted failure -> warns and shows desktop notification
+  const item3 = makeItem('broken.png');
+  linux.handleWillDownload({}, item3, {log: logger});
+  item3.emit('done', {}, 'interrupted');
+  assert.equal(shownNotifications.length, 1);
+  assert.equal(shownNotifications[0].title, 'Download failed');
+  assert.match(shownNotifications[0].body, /broken\.png/);
+  assert.match(shownNotifications[0].body, /interrupted/);
+  assert.ok(logs.warn.some(args => args.join(' ').includes('Download failed')));
+});

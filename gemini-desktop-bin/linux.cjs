@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 'use strict';
 
-const {app, BaseWindow, Menu, Tray, desktopCapturer, globalShortcut, nativeImage, screen, shell, dialog, webContents} = require('electron');
+const {app, BaseWindow, Menu, Notification, Tray, desktopCapturer, globalShortcut, nativeImage, screen, shell, dialog, webContents} = require('electron');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -348,6 +348,154 @@ const minichatBoundsTracked = new WeakSet();
 // custom rAF/CSS blur throttling broke Angular NgZone and foreground animations.
 function attachWindowRenderThrottle() {
   return false;
+}
+
+const DOWNLOAD_DEDUP_LIMIT = 100;
+const DOWNLOAD_MAX_NAME_BYTES = 240;
+
+function truncateUtf8Bytes(value, maxBytes) {
+  if (Buffer.byteLength(value, 'utf8') <= maxBytes) return value;
+  let out = '';
+  let bytes = 0;
+  for (const ch of value) {
+    const chBytes = Buffer.byteLength(ch, 'utf8');
+    if (bytes + chBytes > maxBytes) break;
+    out += ch;
+    bytes += chBytes;
+  }
+  return out;
+}
+
+function sanitizeDownloadFilename(rawName) {
+  const raw = String(rawName ?? '').replace(/[\x00-\x1f\x7f]/g, '');
+  const base = path.win32.basename(raw);
+  let cleaned = base
+    .replace(/[/\\]/g, '_')
+    .replace(/[<>:"|?*]/g, '_')
+    .trim()
+    .replace(/^[.\s]+|[.\s]+$/g, '');
+  if (!cleaned || cleaned === '.' || cleaned === '..') {
+    return 'download';
+  }
+  if (Buffer.byteLength(cleaned, 'utf8') > DOWNLOAD_MAX_NAME_BYTES) {
+    const rawExt = path.extname(cleaned);
+    const ext = rawExt && Buffer.byteLength(rawExt, 'utf8') <= 32 ? rawExt : '';
+    const stem = ext ? cleaned.slice(0, -ext.length) : cleaned;
+    const maxStemBytes = Math.max(1, DOWNLOAD_MAX_NAME_BYTES - Buffer.byteLength(ext, 'utf8'));
+    const truncatedStem = truncateUtf8Bytes(stem, maxStemBytes).replace(/[.\s]+$/g, '');
+    cleaned = `${truncatedStem || 'download'}${ext}`;
+  }
+  return cleaned;
+}
+
+function pathExistsSync(targetPath) {
+  try {
+    fs.lstatSync(targetPath);
+    return true;
+  } catch (err) {
+    return err?.code !== 'ENOENT';
+  }
+}
+
+function resolveUniqueDownloadPath(downloadsDir, filename) {
+  const safeName = sanitizeDownloadFilename(filename);
+  const first = path.join(downloadsDir, safeName);
+  if (!pathExistsSync(first)) return first;
+  const ext = path.extname(safeName);
+  const stem = ext ? safeName.slice(0, -ext.length) : safeName;
+  for (let i = 1; i <= DOWNLOAD_DEDUP_LIMIT; i++) {
+    const candidate = path.join(downloadsDir, `${stem}_${i}${ext}`);
+    if (!pathExistsSync(candidate)) return candidate;
+  }
+  const ts = Date.now();
+  const stamped = path.join(downloadsDir, `${stem}_${ts}${ext}`);
+  if (!pathExistsSync(stamped)) return stamped;
+  return path.join(downloadsDir, `${stem}_${ts}_${crypto.randomBytes(3).toString('hex')}${ext}`);
+}
+
+function resolveDownloadsDir() {
+  let dir = '';
+  try {
+    dir = String(app.getPath('downloads') || '').trim();
+  } catch {}
+  if (!dir) {
+    dir = path.join(os.homedir(), 'Downloads');
+  }
+  fs.mkdirSync(dir, {recursive: true});
+  return dir;
+}
+
+function formatDownloadPathForLog(targetPath) {
+  const home = os.homedir();
+  const raw = String(targetPath || '');
+  if (home && raw.startsWith(home)) {
+    return `~${raw.slice(home.length)}`;
+  }
+  return raw;
+}
+
+function notifyDownloadFailed(filename, state) {
+  try {
+    if (!Notification || (typeof Notification.isSupported === 'function' && !Notification.isSupported())) {
+      return false;
+    }
+    const dict = LINUX_SETTINGS_MESSAGES[resolveLocale()] || LINUX_SETTINGS_MESSAGES.en;
+    const title = dict.linux_download_failed_title || 'Download failed';
+    const body = (dict.linux_download_failed_body || 'Could not save "$1" ($2).')
+      .replace('$1', filename)
+      .replace('$2', String(state || 'failed'));
+    const notification = new Notification({title, body});
+    notification.show();
+    return true;
+  } catch (err) {
+    console.warn('[linux] Failed to show download failure notification:', err?.message || err);
+    return false;
+  }
+}
+
+function handleWillDownload(_event, item, opts = {}) {
+  const log = opts.log || console;
+  const logInfo = typeof log.info === 'function'
+    ? (...args) => log.info('downloads', ...args)
+    : (...args) => console.info('[downloads]', ...args);
+  const logWarn = typeof log.warn === 'function'
+    ? (...args) => log.warn('downloads', ...args)
+    : (...args) => console.warn('[downloads]', ...args);
+  const rawUrl = typeof opts.url === 'string'
+    ? opts.url
+    : (typeof item?.getURL === 'function' ? item.getURL() : '');
+  const formattedUrl = typeof opts.formatUrl === 'function' ? opts.formatUrl(rawUrl) : rawUrl;
+  const filename = sanitizeDownloadFilename(typeof item?.getFilename === 'function' ? item.getFilename() : '');
+
+  let savePath = '';
+  try {
+    const downloadsDir = resolveDownloadsDir();
+    savePath = resolveUniqueDownloadPath(downloadsDir, filename);
+    item.setSavePath(savePath);
+  } catch (err) {
+    logWarn('Failed to prepare download save path:', err?.message || err, 'filename=', filename);
+    notifyDownloadFailed(filename, 'save_path_error');
+    try { item?.cancel?.(); } catch {}
+    return null;
+  }
+
+  logInfo('Download started: url=', formattedUrl, 'filename=', filename, 'path=', formatDownloadPathForLog(savePath));
+
+  if (typeof item?.on === 'function') {
+    item.on('done', (_doneEvent, state) => {
+      const finalPath = (typeof item.getSavePath === 'function' && item.getSavePath()) || savePath;
+      if (state === 'completed') {
+        logInfo('Download completed: state=', state, 'path=', formatDownloadPathForLog(finalPath));
+      } else if (state === 'cancelled') {
+        logInfo('Download cancelled: state=', state, 'filename=', filename);
+      } else {
+        logWarn('Download failed: state=', state, 'filename=', filename, 'path=', formatDownloadPathForLog(finalPath));
+        notifyDownloadFailed(filename, state);
+      }
+    });
+  }
+
+  return savePath;
 }
 
 function isWaylandSession() {
@@ -1140,6 +1288,8 @@ const LINUX_SETTINGS_MESSAGES = {
     linux_tray_devtools: 'Open DevTools',
     linux_tray_disable_all_scripts: 'Disable all scripts',
     linux_tray_stop_cua: 'Stop computer control',
+    linux_download_failed_title: 'Download failed',
+    linux_download_failed_body: 'Could not save "$1" ($2).',
     linux_capture_entire_screen: 'Entire screen',
     linux_capture_shared_source: 'Shared screen or window',
   },
@@ -1174,6 +1324,8 @@ const LINUX_SETTINGS_MESSAGES = {
     linux_tray_devtools: '打开开发者工具',
     linux_tray_disable_all_scripts: '禁用全部脚本',
     linux_tray_stop_cua: '停止电脑控制',
+    linux_download_failed_title: '下载失败',
+    linux_download_failed_body: '无法保存文件“$1”（$2）。',
     settings_computer_use_label: '控制电脑',
     settings_computer_use_desc: '允许 Gemini 在任务期间查看你的屏幕、点击、输入和打开应用。',
     settings_computer_use_toggle_error: '无法更新电脑控制设置。请确认已登录且当前会话支持 X11 或 Wayland。',
@@ -1211,6 +1363,8 @@ const LINUX_SETTINGS_MESSAGES = {
     linux_tray_devtools: '開啟開發人員工具',
     linux_tray_disable_all_scripts: '停用全部腳本',
     linux_tray_stop_cua: '停止電腦控制',
+    linux_download_failed_title: '下載失敗',
+    linux_download_failed_body: '無法儲存檔案「$1」（$2）。',
     settings_computer_use_label: '控制電腦',
     settings_computer_use_desc: '允許 Gemini 在任務期間檢視你的螢幕、點擊、輸入與開啟應用程式。',
     settings_computer_use_toggle_error: '無法更新電腦控制設定。請確認已登入且目前工作階段支援 X11 或 Wayland。',
@@ -1248,6 +1402,8 @@ const LINUX_SETTINGS_MESSAGES = {
     linux_tray_devtools: '開発者ツールを開く',
     linux_tray_disable_all_scripts: 'すべてのスクリプトを無効化',
     linux_tray_stop_cua: 'PC操作を停止',
+    linux_download_failed_title: 'ダウンロードに失敗しました',
+    linux_download_failed_body: '「$1」を保存できませんでした（$2）。',
     linux_capture_entire_screen: '画面全体',
     linux_capture_shared_source: '共有画面またはウィンドウ',
   },
@@ -1282,6 +1438,8 @@ const LINUX_SETTINGS_MESSAGES = {
     linux_tray_devtools: '개발자 도구 열기',
     linux_tray_disable_all_scripts: '모든 스크립트 비활성화',
     linux_tray_stop_cua: '컴퓨터 제어 중지',
+    linux_download_failed_title: '다운로드 실패',
+    linux_download_failed_body: '"$1" 파일을 저장할 수 없습니다 ($2).',
     linux_capture_entire_screen: '전체 화면',
     linux_capture_shared_source: '공유 화면 또는 창',
   },
@@ -1854,6 +2012,9 @@ module.exports = {
   autostartStatus,
   setAutostart,
   resolveAutostartExec,
+  sanitizeDownloadFilename,
+  resolveUniqueDownloadPath,
+  handleWillDownload,
   updates,
   openSettings,
   offlinePurgeAccount,

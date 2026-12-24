@@ -1336,5 +1336,16 @@
       "pattern": "$CMD === \"BACKUP_OUTCOME\" && $FN($MSG)"
     },
     "fix": "$CMD === \"BACKUP_OUTCOME\" ? $FN($MSG) : $CMD === \"CUA_STATUS\" && require(\"./linux.cjs\").onCuaStatus($MSG)"
+  },
+  {
+    "id": "linux-will-download-save-path",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {
+      "kind": "function_declaration",
+      "pattern": "function $FN($SESS) { $SESS.on(\"will-download\", ($EV, $ITEM) => { let $URL = typeof $ITEM.getURL == \"function\" ? $ITEM.getURL() : \"\", $CHAIN = typeof $ITEM.getURLChain == \"function\" ? $ITEM.getURLChain() : []; if (!$CHECK($URL) || !$CHAIN.every($CHECK)) { $LOG.warn(\"downloads\", \"Cancelled download from unsafe URL:\", $FMT_URL($URL)), $ITEM.cancel(); return } $$$REST }) }"
+    },
+    "fix": "function $FN($SESS) { $SESS.on(\"will-download\", ($EV, $ITEM) => { let $URL = typeof $ITEM.getURL == \"function\" ? $ITEM.getURL() : \"\", $CHAIN = typeof $ITEM.getURLChain == \"function\" ? $ITEM.getURLChain() : []; if (!$CHECK($URL) || !$CHAIN.every($CHECK)) { $LOG.warn(\"downloads\", \"Cancelled download from unsafe URL:\", $FMT_URL($URL)), $ITEM.cancel(); return; } require(\"./linux.cjs\").handleWillDownload($EV, $ITEM, {url: $URL, log: $LOG, formatUrl: $FMT_URL}); }); }"
   }
 ]
