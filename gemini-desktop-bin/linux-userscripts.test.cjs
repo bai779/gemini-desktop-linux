@@ -944,6 +944,7 @@ test('bundled built-in scripts have valid metadata, i18n, and syntax', () => {
     assert.ok(filenames.includes('default-tasks-mode.js'));
     assert.ok(filenames.includes('task-thinking-level.js'));
     assert.ok(filenames.includes('continue-in-new-task.js'));
+    assert.ok(filenames.includes('focus-input-after-voice.js'));
 
     const messages = mgr.getState().messages;
     assert.ok(messages.btn_wrap_on && messages.btn_wrap_on.length > 0, `${locale} should define btn_wrap_on`);
@@ -973,6 +974,10 @@ test('bundled built-in scripts have valid metadata, i18n, and syntax', () => {
         assert.equal(s.target, 'main');
         assert.equal(s.runAt, 'document-idle');
       }
+      if (s.filename === 'focus-input-after-voice.js') {
+        assert.equal(s.target, 'all');
+        assert.equal(s.runAt, 'document-idle');
+      }
       const source = fs.readFileSync(path.join(realBuiltinDir, s.filename), 'utf8');
       const wrapped = userscripts.buildScriptCode({...s, source}, 'main', locale);
       assert.doesNotThrow(() => new vm.Script(wrapped), `${s.filename} wrapped code should compile`);
@@ -991,8 +996,8 @@ function createMiniDomStub() {
     if (!rest) return false;
 
     const attrMatches = [];
-    rest = rest.replace(/\[([A-Za-z0-9_-]+)(?:([^*]?=)"([^"]*)")?\]/g, (_m, k, op, v) => {
-      attrMatches.push([k.trim(), op || '', v]);
+    rest = rest.replace(/\[([A-Za-z0-9_-]+)(?:([\^*]?=)"([^"]*)"(?:\s+([iIsS]))?)?\]/g, (_m, k, op, v, flag) => {
+      attrMatches.push([k.trim(), op || '', v, (flag || '').toLowerCase()]);
       return '';
     });
 
@@ -1015,25 +1020,51 @@ function createMiniDomStub() {
     for (const cls of classMatches) {
       if (!el.classList.contains(cls)) return false;
     }
-    for (const [k, op, v] of attrMatches) {
+    for (const [k, op, v, flag] of attrMatches) {
       const actual = el.getAttribute(k);
       if (!op) {
         if (actual === null) return false;
       } else if (actual === null) {
         return false;
-      } else if (op === '^=') {
-        if (!actual.startsWith(v)) return false;
-      } else if (op === '*=') {
-        if (!actual.includes(v)) return false;
-      } else if (actual !== v) {
-        return false;
+      } else {
+        const left = flag === 'i' ? actual.toLowerCase() : actual;
+        const right = flag === 'i' ? v.toLowerCase() : v;
+        if (op === '^=') {
+          if (!left.startsWith(right)) return false;
+        } else if (op === '*=') {
+          if (!left.includes(right)) return false;
+        } else if (left !== right) {
+          return false;
+        }
       }
     }
     return true;
   }
 
+  function splitDescendantTokens(selector) {
+    const tokens = [];
+    let cur = '';
+    let bracketDepth = 0;
+    const s = String(selector || '').trim();
+    for (let i = 0; i < s.length; i++) {
+      const ch = s[i];
+      if (ch === '[') bracketDepth++;
+      else if (ch === ']' && bracketDepth > 0) bracketDepth--;
+      if (bracketDepth === 0 && /\s/.test(ch)) {
+        if (cur) {
+          tokens.push(cur);
+          cur = '';
+        }
+      } else {
+        cur += ch;
+      }
+    }
+    if (cur) tokens.push(cur);
+    return tokens;
+  }
+
   function matchSingleSelector(el, selector) {
-    const tokens = selector.trim().split(/\s+/);
+    const tokens = splitDescendantTokens(selector);
     if (tokens.length === 0) return false;
     if (!matchSimple(el, tokens[tokens.length - 1])) return false;
     let cur = el.parentElement;
@@ -1056,6 +1087,9 @@ function createMiniDomStub() {
       this.nodeType = 3;
       this.nodeValue = String(text);
       this.parentNode = null;
+    }
+    get parentElement() {
+      return this.parentNode && this.parentNode.nodeType === 1 ? this.parentNode : null;
     }
     get textContent() {
       return this.nodeValue;
@@ -3306,5 +3340,654 @@ test('built-in continue-in-new-task.js orders above export-chat, loads full hist
     }
     assert.match(clipboardText, /Hello task/);
     assert.match(document.querySelector('#gdu-continue-task-toast')?.textContent || '', /copied 1 turns to clipboard/);
+  }
+});
+
+test('built-in focus-input-after-voice.js restores focus & Quill caret, supports click fallback/minichat, guards overlays/SPA/reflows, and cleans up', async t => {
+  t.mock.timers.enable({apis: ['setTimeout', 'Date']});
+  const realBuiltinDir = path.join(__dirname, '..', 'userscripts');
+
+  function setupVoiceEnv(url, opts = {}) {
+    const {env} = makeTempEnv(t);
+    const mgr = userscripts._createManagerForTests({
+      env,
+      builtinDir: realBuiltinDir,
+      console: {log() {}, warn() {}, error() {}},
+    });
+    mgr.saveConfig({enabled: false, autoReload: false, enabledBuiltins: ['focus-input-after-voice.js']});
+
+    const wc = makeVmWebContents(url);
+    t.after(() => { try { wc._window.__geminiUserscripts?.cleanupAll?.(); } catch {} });
+
+    const {document, MiniElement, MiniText} = createMiniDomStub();
+    const h = (tag, attrs = {}, children = []) => {
+      const el = new MiniElement(tag);
+      for (const [k, v] of Object.entries(attrs)) {
+        if (k === 'class') el.className = v;
+        else if (k === 'id') el.id = v;
+        else el.setAttribute(k, v);
+      }
+      for (const c of children) {
+        el.appendChild(typeof c === 'string' ? new MiniText(c) : c);
+      }
+      return el;
+    };
+
+    const observers = [];
+    class ScopedMutationObserver {
+      constructor(cb) {
+        this.cb = cb;
+        this.registrations = [];
+        this.disconnected = false;
+        observers.push(this);
+      }
+      observe(target, config = {}) {
+        this.disconnected = false;
+        this.registrations.push({target, config});
+      }
+      disconnect() {
+        this.registrations.length = 0;
+        this.disconnected = true;
+      }
+    }
+
+    function emitMutation(record) {
+      const normalized = {
+        type: record.type || 'childList',
+        target: record.target,
+        addedNodes: record.addedNodes || [],
+        attributeName: record.attributeName || null,
+      };
+      for (const obs of observers) {
+        if (obs.registrations.length === 0) continue;
+        const matched = obs.registrations.some(({target, config}) => {
+          if (!target) return false;
+          const within = target === normalized.target || (config.subtree && target.contains?.(normalized.target));
+          if (!within) return false;
+          if (normalized.type === 'childList') return Boolean(config.childList);
+          if (normalized.type === 'characterData') return Boolean(config.characterData);
+          if (normalized.type === 'attributes') {
+            if (!config.attributes) return false;
+            if (Array.isArray(config.attributeFilter) && normalized.attributeName) {
+              return config.attributeFilter.includes(normalized.attributeName);
+            }
+            return true;
+          }
+          return true;
+        });
+        if (matched) obs.cb([normalized]);
+      }
+    }
+
+    function simulateDocClick(target) {
+      for (const fn of [...(document._listeners.get('click') || [])]) {
+        fn({target});
+      }
+    }
+
+    const winListeners = new Map();
+    const locationObj = {href: url};
+    const selectionCalls = [];
+    const selectionStub = {
+      collapse(node, offset) {
+        selectionCalls.push({node, offset});
+      },
+    };
+
+    let resetMiniChatCb = null;
+    let unsubResetMiniChatCalls = 0;
+    const geminiNative = opts.withMiniChatHooks
+      ? {
+          onResetMiniChat(cb) {
+            resetMiniChatCb = cb;
+            return () => { unsubResetMiniChatCalls++; };
+          },
+        }
+      : undefined;
+
+    Object.assign(wc._ctx, {
+      document,
+      location: locationObj,
+      Date,
+      MutationObserver: ScopedMutationObserver,
+      getSelection: () => selectionStub,
+      addEventListener(type, fn) {
+        if (!winListeners.has(type)) winListeners.set(type, new Set());
+        winListeners.get(type).add(fn);
+      },
+      removeEventListener(type, fn) {
+        winListeners.get(type)?.delete(fn);
+      },
+      ...(geminiNative ? {geminiNative} : {}),
+    });
+
+    return {
+      mgr,
+      wc,
+      document,
+      MiniElement,
+      MiniText,
+      h,
+      locationObj,
+      observers,
+      winListeners,
+      selectionCalls,
+      emitMutation,
+      simulateDocClick,
+      triggerResetMiniChat: () => resetMiniChatCb?.(),
+      getUnsubResetCalls: () => unsubResetMiniChatCalls,
+    };
+  }
+
+  // 1. aria-pressed start -> stop focuses Quill editor and places caret accurately (text node, trailing <p><br></p>, empty)
+  {
+    const env = setupVoiceEnv('https://gemini.google.com/app/voice-1');
+    const {document, h, MiniText, selectionCalls, emitMutation} = env;
+
+    const editor = h('div', {class: 'ql-editor', contenteditable: 'true'});
+    let focusCount = 0;
+    editor.focus = () => {
+      focusCount++;
+      document.activeElement = editor;
+    };
+    const micLabelText = new MiniText('Mic');
+    const micBtn = h('button', {'aria-pressed': 'false', 'aria-label': 'Use microphone'}, [
+      h('span', {}, [micLabelText]),
+    ]);
+    const composer = h('input-container', {}, [
+      h('div', {class: 'input-area-container'}, [
+        h('rich-textarea', {}, [editor]),
+        h('speech-dictation-mic-button', {}, [micBtn]),
+      ]),
+    ]);
+    document.body.appendChild(composer);
+    document.activeElement = micBtn;
+
+    await env.mgr.injectIntoWebContents(env.wc);
+
+    // Start recording -> must NOT steal focus while recording
+    micBtn.setAttribute('aria-pressed', 'true');
+    emitMutation({type: 'attributes', target: micBtn, attributeName: 'aria-pressed'});
+    t.mock.timers.tick(40);
+    t.mock.timers.tick(500);
+    assert.equal(document.activeElement, micBtn);
+    assert.equal(focusCount, 0);
+
+    // Insert multi-paragraph Quill content & stop recording -> focuses editor and collapses at last text node end
+    const lastText = new MiniText('dictated text');
+    editor.appendChild(h('p', {}, ['First line']));
+    editor.appendChild(h('p', {}, [lastText]));
+    micBtn.setAttribute('aria-pressed', 'false');
+    emitMutation({type: 'attributes', target: micBtn, attributeName: 'aria-pressed'});
+    t.mock.timers.tick(40);
+    t.mock.timers.tick(30);
+
+    assert.equal(document.activeElement, editor);
+    assert.equal(focusCount, 1);
+    assert.equal(selectionCalls.length, 1);
+    assert.equal(selectionCalls[0].node, lastText);
+    assert.equal(selectionCalls[0].offset, 'dictated text'.length);
+
+    // Subsequent retry ticks while already focused must NOT re-focus or move selection
+    t.mock.timers.tick(500);
+    assert.equal(focusCount, 1);
+    assert.equal(selectionCalls.length, 1);
+
+    // Trailing <p><br></p> block element -> caret collapses inside last <p> at offset 0
+    const emptyP = h('p', {}, [h('br')]);
+    editor.appendChild(emptyP);
+    document.activeElement = micBtn;
+    micBtn.setAttribute('aria-pressed', 'true');
+    emitMutation({type: 'attributes', target: micBtn, attributeName: 'aria-pressed'});
+    t.mock.timers.tick(40);
+    micBtn.setAttribute('aria-pressed', 'false');
+    emitMutation({type: 'attributes', target: micBtn, attributeName: 'aria-pressed'});
+    t.mock.timers.tick(40);
+    t.mock.timers.tick(30);
+    assert.equal(document.activeElement, editor);
+    assert.equal(selectionCalls.at(-1).node, emptyP);
+    assert.equal(selectionCalls.at(-1).offset, 0);
+
+    // Empty editor fallback -> caret collapses at (editor, 0)
+    editor.childNodes = [];
+    document.activeElement = micBtn;
+    micBtn.setAttribute('aria-pressed', 'true');
+    emitMutation({type: 'attributes', target: micBtn, attributeName: 'aria-pressed'});
+    t.mock.timers.tick(40);
+    micBtn.setAttribute('aria-pressed', 'false');
+    emitMutation({type: 'attributes', target: micBtn, attributeName: 'aria-pressed'});
+    t.mock.timers.tick(40);
+    t.mock.timers.tick(30);
+    assert.equal(document.activeElement, editor);
+    assert.equal(selectionCalls.at(-1).node, editor);
+    assert.equal(selectionCalls.at(-1).offset, 0);
+
+    // Overlapping stopped batches clear previous retry timers before scheduling new batch
+    document.activeElement = micBtn;
+    micBtn.setAttribute('aria-pressed', 'true');
+    emitMutation({type: 'attributes', target: micBtn, attributeName: 'aria-pressed'});
+    t.mock.timers.tick(40);
+    micBtn.setAttribute('aria-pressed', 'false');
+    emitMutation({type: 'attributes', target: micBtn, attributeName: 'aria-pressed'});
+    t.mock.timers.tick(40); // batch 1 scheduled at +30/+180/+400
+    const beforeOverlap = focusCount;
+    // Immediately restart and stop again before batch 1's 30ms fires
+    micBtn.setAttribute('aria-pressed', 'true');
+    emitMutation({type: 'attributes', target: micBtn, attributeName: 'aria-pressed'});
+    t.mock.timers.tick(40);
+    assert.equal(focusCount, beforeOverlap, 'restarting recording must cancel pending retries');
+    micBtn.setAttribute('aria-pressed', 'false');
+    emitMutation({type: 'attributes', target: micBtn, attributeName: 'aria-pressed'});
+    t.mock.timers.tick(40);
+    t.mock.timers.tick(30);
+    assert.equal(focusCount, beforeOverlap + 1);
+
+    // 1b. Textarea composer + aria-label listening indicator -> calls setSelectionRange at value end
+    const taEnv = setupVoiceEnv('https://gemini.google.com/app/voice-textarea');
+    const ta = taEnv.h('textarea');
+    ta.value = '';
+    let selectionRange = null;
+    ta.focus = () => { taEnv.document.activeElement = ta; };
+    ta.setSelectionRange = (start, end) => { selectionRange = [start, end]; };
+    const taMic = taEnv.h('button', {'aria-label': 'Use microphone'});
+    taEnv.document.body.appendChild(taEnv.h('input-area', {}, [
+      taEnv.h('rich-textarea', {}, [ta]),
+      taMic,
+    ]));
+    taEnv.document.activeElement = taMic;
+    await taEnv.mgr.injectIntoWebContents(taEnv.wc);
+    taMic.setAttribute('aria-label', 'Stop dictation');
+    taEnv.emitMutation({type: 'attributes', target: taMic, attributeName: 'aria-label'});
+    t.mock.timers.tick(40);
+    ta.value = 'spoken textarea prompt';
+    taMic.setAttribute('aria-label', 'Use microphone');
+    taEnv.emitMutation({type: 'attributes', target: taMic, attributeName: 'aria-label'});
+    t.mock.timers.tick(40);
+    t.mock.timers.tick(30);
+    assert.equal(taEnv.document.activeElement, ta);
+    assert.deepEqual(selectionRange, [ta.value.length, ta.value.length]);
+  }
+
+  // 2. onClick with Text node inside aria-label mic button (micSelector) + delayed text insertion + expiry
+  {
+    const env = setupVoiceEnv('https://gemini.google.com/app/voice-click');
+    const {document, h, MiniText, selectionCalls, emitMutation, simulateDocClick} = env;
+
+    const editor = h('div', {class: 'ql-editor', contenteditable: 'true'});
+    editor.focus = () => { document.activeElement = editor; };
+    const textTarget = new MiniText('Voice');
+    // Matched ONLY by MIC_SELECTOR (`button[aria-label*="micro" i]`), not MIC_CONTROLS
+    const ariaMicBtn = h('button', {'aria-label': 'Start Microphone Dictation'}, [
+      h('span', {}, [textTarget]),
+    ]);
+    const composer = h('input-area', {}, [
+      h('rich-textarea', {}, [editor]),
+      ariaMicBtn,
+    ]);
+    document.body.appendChild(composer);
+    document.activeElement = document.body;
+
+    await env.mgr.injectIntoWebContents(env.wc);
+
+    // Without mic interaction, delayed text insertion must NOT steal focus
+    const nonMicText = new MiniText('background text');
+    editor.appendChild(h('p', {}, [nonMicText]));
+    emitMutation({type: 'childList', target: editor, addedNodes: [editor.childNodes[0]]});
+    t.mock.timers.tick(40);
+    t.mock.timers.tick(500);
+    assert.equal(document.activeElement, document.body, 'text change without recent mic interaction must not steal focus');
+
+    // Click Text node inside aria-label mic button -> baseline syncs existing text, opens recent mic window
+    simulateDocClick(textTarget);
+    t.mock.timers.tick(40);
+    t.mock.timers.tick(200);
+    assert.equal(document.activeElement, document.body, 'clicking mic alone must not immediately steal focus from baseline text');
+
+    // Delayed transcript arrives without any aria-pressed transition -> focuses after debounce + settle
+    const dictatedNode = new MiniText(' dictated words');
+    editor.childNodes[0].appendChild(dictatedNode);
+    emitMutation({type: 'childList', target: editor.childNodes[0], addedNodes: [dictatedNode]});
+    t.mock.timers.tick(40);
+    t.mock.timers.tick(150);
+    assert.equal(document.activeElement, editor);
+    assert.equal(selectionCalls.at(-1).node, dictatedNode);
+    assert.equal(selectionCalls.at(-1).offset, ' dictated words'.length);
+
+    // After recent-mic window expires (> 30s), subsequent text insertion without mic must NOT steal focus
+    document.activeElement = document.body;
+    t.mock.timers.tick(31000);
+    const lateNode = new MiniText(' late text');
+    editor.childNodes[0].appendChild(lateNode);
+    emitMutation({type: 'childList', target: editor.childNodes[0], addedNodes: [lateNode]});
+    t.mock.timers.tick(40);
+    t.mock.timers.tick(500);
+    assert.equal(document.activeElement, document.body, 'expired mic interaction window must not trigger fallback focus');
+  }
+
+  // 3. Mini Chat surface + onResetMiniChat guard & unsubscribe
+  {
+    const env = setupVoiceEnv('https://gemini.google.com/u/0/mini', {withMiniChatHooks: true});
+    const {document, h, MiniText, selectionCalls, emitMutation, simulateDocClick} = env;
+
+    const editor = h('div', {class: 'ql-editor', contenteditable: 'true'});
+    editor.focus = () => { document.activeElement = editor; };
+    const micBtn = h('button', {'data-test-id': 'mini-mic-button', 'aria-pressed': 'false'});
+    document.body.appendChild(h('input-area', {}, [
+      h('rich-textarea', {}, [editor]),
+      micBtn,
+    ]));
+    document.activeElement = micBtn;
+
+    await env.mgr.injectIntoWebContents(env.wc);
+
+    micBtn.setAttribute('aria-pressed', 'true');
+    emitMutation({type: 'attributes', target: micBtn, attributeName: 'aria-pressed'});
+    t.mock.timers.tick(40);
+
+    const miniText = new MiniText('mini chat prompt');
+    editor.appendChild(h('p', {}, [miniText]));
+    micBtn.setAttribute('aria-pressed', 'false');
+    emitMutation({type: 'attributes', target: micBtn, attributeName: 'aria-pressed'});
+    t.mock.timers.tick(40);
+    t.mock.timers.tick(30);
+
+    assert.equal(document.activeElement, editor);
+    assert.equal(selectionCalls.at(-1).node, miniText);
+    assert.equal(selectionCalls.at(-1).offset, 'mini chat prompt'.length);
+
+    // Mini Chat reset clears recent mic context so post-reset text does not steal focus
+    simulateDocClick(micBtn);
+    t.mock.timers.tick(40);
+    document.activeElement = document.body;
+    env.triggerResetMiniChat();
+    editor.appendChild(h('p', {}, ['reset draft']));
+    emitMutation({type: 'childList', target: editor, addedNodes: [editor.childNodes.at(-1)]});
+    t.mock.timers.tick(40);
+    t.mock.timers.tick(300);
+    assert.equal(document.activeElement, document.body);
+
+    env.wc._window.__geminiUserscripts.cleanupAll();
+    assert.equal(env.getUnsubResetCalls(), 1);
+  }
+
+  // 4. Focus guards: other inputs, dialog, mat-dialog-container, gdu-* overlay, [role="menu"], .cdk-overlay-pane
+  {
+    const env = setupVoiceEnv('https://gemini.google.com/app/voice-guards');
+    const {document, h, emitMutation} = env;
+
+    const editor = h('div', {class: 'ql-editor', contenteditable: 'true'});
+    editor.focus = () => { document.activeElement = editor; };
+    const micBtn = h('button', {'aria-pressed': 'false'});
+    document.body.appendChild(h('input-area', {}, [
+      h('rich-textarea', {}, [editor]),
+      h('speech-dictation-mic-button', {}, [micBtn]),
+    ]));
+
+    const otherInput = h('input');
+    const dialogBtn = h('button', {}, ['Confirm']);
+    const dialog = h('div', {role: 'dialog'}, [dialogBtn]);
+    const matDialogBtn = h('button', {}, ['Close']);
+    const matDialog = h('mat-dialog-container', {}, [matDialogBtn]);
+    const gduBtn = h('button', {}, ['Export']);
+    const gduModal = h('div', {id: 'gdu-export-modal'}, [gduBtn]);
+    const menuItemBtn = h('button', {role: 'menuitem'}, ['Rename']);
+    const menu = h('gem-menu', {role: 'menu'}, [menuItemBtn]);
+    const overlayBtn = h('button', {}, ['Overlay action']);
+    const overlayPane = h('div', {class: 'cdk-overlay-pane'}, [overlayBtn]);
+
+    for (const el of [otherInput, dialog, matDialog, gduModal, menu, overlayPane]) {
+      document.body.appendChild(el);
+    }
+
+    await env.mgr.injectIntoWebContents(env.wc);
+
+    for (const [label, blockedEl] of [
+      ['other input', otherInput],
+      ['role=dialog', dialogBtn],
+      ['mat-dialog-container', matDialogBtn],
+      ['gdu-* modal', gduBtn],
+      ['role=menu', menuItemBtn],
+      ['cdk-overlay-pane', overlayBtn],
+    ]) {
+      document.activeElement = blockedEl;
+      micBtn.setAttribute('aria-pressed', 'true');
+      emitMutation({type: 'attributes', target: micBtn, attributeName: 'aria-pressed'});
+      t.mock.timers.tick(40);
+      editor.textContent = `dictated while in ${label}`;
+      micBtn.setAttribute('aria-pressed', 'false');
+      emitMutation({type: 'attributes', target: micBtn, attributeName: 'aria-pressed'});
+      t.mock.timers.tick(40);
+      t.mock.timers.tick(500);
+      assert.equal(document.activeElement, blockedEl, `must not steal focus from ${label}`);
+    }
+
+    // Positive control: once focus returns to body, stop transition DOES focus editor
+    document.activeElement = document.body;
+    micBtn.setAttribute('aria-pressed', 'true');
+    emitMutation({type: 'attributes', target: micBtn, attributeName: 'aria-pressed'});
+    t.mock.timers.tick(40);
+    micBtn.setAttribute('aria-pressed', 'false');
+    emitMutation({type: 'attributes', target: micBtn, attributeName: 'aria-pressed'});
+    t.mock.timers.tick(40);
+    t.mock.timers.tick(30);
+    assert.equal(document.activeElement, editor, 'positive control: unblocked focus should move to editor');
+  }
+
+  // 5. SPA conversation-switch draft non-stealing guard (reused rich-textarea DOM)
+  {
+    const env = setupVoiceEnv('https://gemini.google.com/app/chat-a');
+    const {document, h, MiniText, locationObj, emitMutation, simulateDocClick} = env;
+
+    const editor = h('div', {class: 'ql-editor', contenteditable: 'true'});
+    editor.focus = () => { document.activeElement = editor; };
+    const micBtn = h('button', {'aria-label': 'Use microphone'});
+    const composer = h('input-area', {}, [
+      h('rich-textarea', {}, [editor]),
+      h('speech-dictation-mic-button', {}, [micBtn]),
+    ]);
+    const chatBLink = h('a', {href: '/app/chat-b'}, ['Chat B with draft']);
+    const sidebar = h('bard-sidenav', {}, [chatBLink]);
+    document.body.appendChild(sidebar);
+    document.body.appendChild(composer);
+
+    await env.mgr.injectIntoWebContents(env.wc);
+
+    // Even if user recently clicked mic on Chat A, switching to Chat B via sidebar must NOT steal focus
+    simulateDocClick(micBtn);
+    t.mock.timers.tick(40);
+
+    document.activeElement = chatBLink;
+    simulateDocClick(chatBLink);
+    locationObj.href = 'https://gemini.google.com/app/chat-b';
+
+    // Gemini reuses the same editor DOM node and hydrates Chat B's saved draft
+    const draftP = h('p', {}, ['Saved draft from chat B']);
+    editor.appendChild(draftP);
+    emitMutation({type: 'childList', target: editor, addedNodes: [draftP]});
+    t.mock.timers.tick(40);
+    t.mock.timers.tick(500);
+    assert.equal(document.activeElement, chatBLink, 'switching to conversation with existing draft must not steal sidebar focus');
+
+    // Switching again to Chat C (without clicking sidebar link, e.g. pushState/popstate) + late draft hydration
+    const chatCLink = h('a', {href: '/app/chat-c'}, ['Chat C']);
+    sidebar.appendChild(chatCLink);
+    document.activeElement = chatCLink;
+    locationObj.href = 'https://gemini.google.com/app/chat-c';
+    const draftC = h('p', {}, ['Chat C longer existing draft content']);
+    editor.appendChild(draftC);
+    emitMutation({type: 'childList', target: editor, addedNodes: [draftC]});
+    t.mock.timers.tick(40);
+    t.mock.timers.tick(500);
+    assert.equal(document.activeElement, chatCLink, 'route-change draft hydration must not steal focus');
+
+    // Clicking mic AFTER arriving on Chat C still enables fallback focus on Chat C
+    simulateDocClick(micBtn);
+    t.mock.timers.tick(40);
+    document.activeElement = document.body;
+    const newSpeech = new MiniText(' new speech on chat C');
+    draftC.appendChild(newSpeech);
+    emitMutation({type: 'childList', target: draftC, addedNodes: [newSpeech]});
+    t.mock.timers.tick(40);
+    t.mock.timers.tick(150);
+    assert.equal(document.activeElement, editor, 'mic click after route change should still focus on dictated text');
+  }
+
+  // 6. Performance guard: zero querySelectorAll / getBoundingClientRect / innerText during streaming & typing
+  {
+    const env = setupVoiceEnv('https://gemini.google.com/app/voice-perf');
+    const {document, h, MiniText, emitMutation} = env;
+
+    const pNode = h('p', {}, [new MiniText('initial')]);
+    const editor = h('div', {class: 'ql-editor', contenteditable: 'true'}, [pNode]);
+    editor.focus = () => { document.activeElement = editor; };
+
+    let innerTextReads = 0;
+    Object.defineProperty(editor, 'innerText', {
+      configurable: true,
+      get() {
+        innerTextReads++;
+        return editor.textContent;
+      },
+    });
+
+    let rectCalls = 0;
+    const origEditorRect = editor.getBoundingClientRect.bind(editor);
+    editor.getBoundingClientRect = () => {
+      rectCalls++;
+      return origEditorRect();
+    };
+
+    const micBtn = h('button', {'aria-pressed': 'false', 'aria-label': 'Use microphone'});
+    const origMicRect = micBtn.getBoundingClientRect.bind(micBtn);
+    micBtn.getBoundingClientRect = () => {
+      rectCalls++;
+      return origMicRect();
+    };
+
+    const sendBtn = h('button', {class: 'send-button'}, ['Send']);
+    const composer = h('input-container', {}, [
+      h('div', {class: 'input-area-container'}, [
+        h('rich-textarea', {}, [editor]),
+        h('speech-dictation-mic-button', {}, [micBtn]),
+        sendBtn,
+      ]),
+    ]);
+    const streamMarkdown = h('div', {class: 'markdown'}, [h('p', {}, ['Thinking...'])]);
+    const modelResponse = h('model-response', {}, [h('message-content', {}, [streamMarkdown])]);
+    document.body.appendChild(modelResponse);
+    document.body.appendChild(composer);
+    document.activeElement = document.body;
+
+    let docQsaCalls = 0;
+    const origDocQsa = document.querySelectorAll.bind(document);
+    document.querySelectorAll = sel => {
+      docQsaCalls++;
+      return origDocQsa(sel);
+    };
+    let composerQsaCalls = 0;
+    const origComposerQsa = composer.querySelectorAll.bind(composer);
+    composer.querySelectorAll = sel => {
+      composerQsaCalls++;
+      return origComposerQsa(sel);
+    };
+
+    await env.mgr.injectIntoWebContents(env.wc);
+    assert.equal(innerTextReads, 0, 'script must never read layout-forcing innerText');
+
+    // Reset counters after one-time initialization
+    docQsaCalls = 0;
+    composerQsaCalls = 0;
+    rectCalls = 0;
+
+    // 6a. Simulate 30 streaming response mutations outside composer (childList, characterData, class attr)
+    for (let i = 0; i < 30; i++) {
+      const chunk = h('span', {class: `chunk-${i}`}, [`tok-${i} `]);
+      streamMarkdown.appendChild(chunk);
+      emitMutation({type: 'childList', target: streamMarkdown, addedNodes: [chunk]});
+      emitMutation({type: 'characterData', target: chunk.childNodes[0]});
+      emitMutation({type: 'attributes', target: chunk, attributeName: 'class'});
+    }
+    t.mock.timers.tick(40);
+    t.mock.timers.tick(500);
+    assert.equal(docQsaCalls, 0, 'streaming mutations must not call document.querySelectorAll');
+    assert.equal(composerQsaCalls, 0, 'streaming mutations must not scan composer');
+    assert.equal(rectCalls, 0, 'streaming mutations must not call getBoundingClientRect');
+    assert.equal(innerTextReads, 0, 'streaming mutations must not read innerText');
+
+    // 6b. Simulate normal user typing inside focused editor (plus Send button class toggle)
+    document.activeElement = editor;
+    const textNode = pNode.childNodes[0];
+    for (let i = 0; i < 20; i++) {
+      textNode.nodeValue += 'a';
+      emitMutation({type: 'characterData', target: textNode});
+      sendBtn.className = i % 2 === 0 ? 'send-button active' : 'send-button';
+      emitMutation({type: 'attributes', target: sendBtn, attributeName: 'class'});
+    }
+    t.mock.timers.tick(40);
+    t.mock.timers.tick(500);
+    assert.equal(docQsaCalls, 0, 'typing in focused editor must not call document.querySelectorAll');
+    assert.equal(composerQsaCalls, 0, 'typing in focused editor must not call composer.querySelectorAll');
+    assert.equal(rectCalls, 0, 'typing in focused editor must not call getBoundingClientRect');
+    assert.equal(innerTextReads, 0, 'typing in focused editor must not read innerText');
+
+    // 6c. Typing inside focused editor right after a mic click STILL causes zero reflows
+    env.simulateDocClick(micBtn);
+    t.mock.timers.tick(40);
+    docQsaCalls = 0;
+    composerQsaCalls = 0;
+    rectCalls = 0;
+    document.activeElement = editor;
+    for (let i = 0; i < 10; i++) {
+      textNode.nodeValue += 'b';
+      emitMutation({type: 'characterData', target: textNode});
+    }
+    t.mock.timers.tick(40);
+    t.mock.timers.tick(500);
+    assert.equal(docQsaCalls, 0, 'post-mic typing in focused editor must not call document.querySelectorAll');
+    assert.equal(composerQsaCalls, 0, 'post-mic typing in focused editor must not call composer.querySelectorAll');
+    assert.equal(rectCalls, 0, 'post-mic typing in focused editor must not call getBoundingClientRect');
+    assert.equal(innerTextReads, 0, 'post-mic typing in focused editor must not read innerText');
+  }
+
+  // 7. Full cleanup disconnects all observers, removes listeners, and cancels pending retries
+  {
+    const env = setupVoiceEnv('https://gemini.google.com/app/voice-cleanup', {withMiniChatHooks: true});
+    const {document, h, observers, winListeners, emitMutation, simulateDocClick} = env;
+
+    const editor = h('div', {class: 'ql-editor', contenteditable: 'true'});
+    editor.focus = () => { document.activeElement = editor; };
+    const micBtn = h('button', {'aria-pressed': 'false'});
+    document.body.appendChild(h('input-area', {}, [
+      h('rich-textarea', {}, [editor]),
+      h('speech-dictation-mic-button', {}, [micBtn]),
+    ]));
+    document.activeElement = micBtn;
+
+    await env.mgr.injectIntoWebContents(env.wc);
+    assert.ok(observers.length >= 1);
+    assert.equal(document._listeners.get('click')?.size || 0, 1);
+    assert.equal(winListeners.get('popstate')?.size || 0, 1);
+
+    // Trigger pending retry batch, then cleanup before retries fire
+    micBtn.setAttribute('aria-pressed', 'true');
+    emitMutation({type: 'attributes', target: micBtn, attributeName: 'aria-pressed'});
+    t.mock.timers.tick(40);
+    micBtn.setAttribute('aria-pressed', 'false');
+    emitMutation({type: 'attributes', target: micBtn, attributeName: 'aria-pressed'});
+    t.mock.timers.tick(40);
+
+    env.wc._window.__geminiUserscripts.cleanupAll();
+    t.mock.timers.tick(1000);
+
+    assert.equal(document.activeElement, micBtn, 'cleanup must cancel pending retry timers');
+    assert.ok(observers.every(o => o.disconnected), 'cleanup must disconnect all MutationObservers');
+    assert.equal(document._listeners.get('click')?.size || 0, 0, 'cleanup must remove click listener');
+    assert.equal(winListeners.get('popstate')?.size || 0, 0, 'cleanup must remove popstate listener');
+    assert.equal(env.getUnsubResetCalls(), 1, 'cleanup must unsubscribe onResetMiniChat');
+
+    // Post-cleanup click / mutation must be a safe no-op
+    simulateDocClick(micBtn);
+    t.mock.timers.tick(500);
+    assert.equal(document.activeElement, micBtn);
   }
 });
