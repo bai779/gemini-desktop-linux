@@ -15,6 +15,7 @@ optdepends=(
   'xdg-desktop-portal: global shortcuts, screen sharing, and Wayland computer control'
   'pipewire: screen sharing and Wayland computer control'
   'gstreamer: Wayland screen sharing and computer control'
+  'python: Wayland screen sharing and Tasks Python tool'
   'python-gobject: Wayland screen sharing'
   'gst-plugin-pipewire: Wayland screen sharing'
   'gst-plugins-base: Wayland screen sharing'

@@ -25,6 +25,7 @@ pkgbase = gemini-desktop-linux
 	optdepends = xdg-desktop-portal: global shortcuts, screen sharing, and Wayland computer control
 	optdepends = pipewire: screen sharing and Wayland computer control
 	optdepends = gstreamer: Wayland screen sharing and computer control
+	optdepends = python: Wayland screen sharing and Tasks Python tool
 	optdepends = python-gobject: Wayland screen sharing
 	optdepends = gst-plugin-pipewire: Wayland screen sharing
 	optdepends = gst-plugins-base: Wayland screen sharing
