@@ -1582,3 +1582,113 @@ func TestAppCuaProbeRetryAndMultiCancelStop(t *testing.T) {
 		t.Fatalf("expected cuaCancels cleared, got %d", len(app.cuaCancels))
 	}
 }
+
+func TestIsImmediateReconnectErr(t *testing.T) {
+	cases := []struct {
+		err  error
+		want bool
+	}{
+		{nil, true},
+		{fmt.Errorf("send tool result: %w", io.ErrClosedPipe), true},
+		{fmt.Errorf("recv: %w", &rpc.StatusError{Code: rpc.CodeUnavailable}), true},
+		{fmt.Errorf("recv: %w", &rpc.StatusError{Code: rpc.CodeInternal}), true},
+		{fmt.Errorf("recv: %w", &rpc.StatusError{Code: rpc.CodeUnauthenticated}), false},
+		{errors.New("dial error"), false},
+	}
+	for _, tc := range cases {
+		if got := isImmediateReconnectErr(tc.err); got != tc.want {
+			t.Fatalf("isImmediateReconnectErr(%v) = %v, want %v", tc.err, got, tc.want)
+		}
+	}
+}
+
+func TestSessionManagerImmediateReconnect(t *testing.T) {
+	var mu sync.Mutex
+	fakeNow := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	var attempts atomic.Int32
+	secondOpened := make(chan time.Time, 1)
+	thirdOpened := make(chan struct{}, 1)
+
+	ackBytes, err := proto.Marshal(&proto.ExecuteRemoteToolsResponse{
+		ConnectAck: &proto.RemoteToolConnectResponse{Connected: true},
+	})
+	if err != nil {
+		t.Fatalf("marshal ConnectAck: %v", err)
+	}
+
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, err := rpc.ReadFrame(r.Body); err != nil {
+			return
+		}
+		n := attempts.Add(1)
+		w.Header().Set("Content-Type", "application/grpc")
+		w.Header().Set("Trailer", "Grpc-Status, Grpc-Message")
+		w.WriteHeader(http.StatusOK)
+		_ = rpc.WriteFrame(w, ackBytes)
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		switch n {
+		case 1:
+			mu.Lock()
+			fakeNow = fakeNow.Add(10 * time.Minute)
+			mu.Unlock()
+			w.Header().Set("Grpc-Status", "14")
+		case 2:
+			secondOpened <- time.Now()
+			w.Header().Set("Grpc-Status", "14")
+		default:
+			thirdOpened <- struct{}{}
+			<-r.Context().Done()
+		}
+	}))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	defer srv.Close()
+
+	client, err := rpc.NewClient(rpc.ClientConfig{
+		Endpoint:      srv.URL,
+		TLSConfig:     srv.Client().Transport.(*http.Transport).TLSClientConfig,
+		TokenProvider: rpc.StaticTokenProvider("test-token"),
+	})
+	if err != nil {
+		t.Fatalf("rpc.NewClient: %v", err)
+	}
+	defer client.Close()
+
+	sm := NewSessionManager(SessionManagerConfig{
+		DeviceID:  func() string { return "dev-1" },
+		AuthState: func() (string, uint64, bool) { return "acct-1", 1, true },
+		Opener:    client.ExecuteRemoteTools,
+		Now: func() time.Time {
+			mu.Lock()
+			defer mu.Unlock()
+			return fakeNow
+		},
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer func() {
+		cancel()
+		sm.Wait()
+	}()
+
+	start := time.Now()
+	sm.SetDesired(ctx, []string{"c_test1234"})
+
+	select {
+	case t2 := <-secondOpened:
+		if d := t2.Sub(start); d >= time.Second {
+			t.Fatalf("expected immediate reconnect, took %s", d)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for immediate reconnect")
+	}
+
+	// Short-lived stream (< immediateReconnectMinUptime) must still back off.
+	select {
+	case <-thirdOpened:
+		t.Fatal("reconnected immediately after short-lived stream")
+	case <-time.After(400 * time.Millisecond):
+	}
+}
