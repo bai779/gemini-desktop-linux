@@ -233,7 +233,12 @@ stage_app() {
 
   echo "Building Rust N-API module (${profile})..."
   cargo "${cargo_args[@]}"
-  install -Dm755 "${cargo_target}/${native_profile_dir}/libgemini_native.so" "${app_dir}/src/gemini_native.node"
+  local native_so="${cargo_target}/${native_profile_dir}/libgemini_native.so"
+  local fallback_so="${SRC_DIR}/target/${native_profile_dir}/libgemini_native.so"
+  if [[ -f "$fallback_so" && ( ! -f "$native_so" || "$fallback_so" -nt "$native_so" ) ]]; then
+    native_so="$fallback_so"
+  fi
+  install -Dm755 "$native_so" "${app_dir}/src/gemini_native.node"
 
   echo "Building Go connector (${profile})..."
   (
@@ -546,6 +551,9 @@ const addon = require(process.argv[1]);
 const ping = addon.ping();
 if (ping !== "gemini-native-linux") {
   throw new Error("Unexpected gemini_native.node ping: " + ping);
+}
+if (typeof addon.getForegroundWindowBounds !== "function") {
+  throw new Error("Missing expected 1.30.5 N-API export: getForegroundWindowBounds");
 }
 console.log("Dev N-API check OK:", ping, "electron=" + process.versions.electron);
 ' "${dev_dir}/app/src/gemini_native.node"

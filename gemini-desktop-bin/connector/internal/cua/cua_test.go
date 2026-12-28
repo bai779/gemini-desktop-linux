@@ -824,14 +824,27 @@ func TestDispatcher1305Tools(t *testing.T) {
 	fb := newFakeBackend(1280, 720)
 	d := NewDispatcher(fb, log.New(io.Discard, "", 0))
 	d.SetSettleDelay(0)
+	defer d.Close()
 
-	// mouse_down / mouse_up + ReleaseHeldKeys releasing held mouse buttons.
+	// mouse_down / mouse_up + rejects repeats + ReleaseHeldKeys releasing held mouse buttons.
 	res := d.Execute(context.Background(), "mouse_down", map[string]any{"x": 100, "y": 200, "button": "right"})
 	if res["success"] != "true" || res["button"] != "right" {
 		t.Fatalf("mouse_down failed: %#v", res)
 	}
-	d.ReleaseHeldKeys(context.Background())
+	res = d.Execute(context.Background(), "mouse_down", map[string]any{"x": 100, "y": 200, "repeats": 2})
+	if res["success"] != "false" || res["error_code"] != ErrCodeInvalidParams {
+		t.Fatalf("mouse_down repeats should fail with INVALID_PARAMS: %#v", res)
+	}
+	// Error path in Execute must also release held buttons.
 	if len(fb.mouseEvents) != 2 || fb.mouseEvents[0] != "right:down@100,200" || fb.mouseEvents[1] != "right:up@-1,-1" {
+		t.Fatalf("unexpected mouseEvents after error cleanup: %#v", fb.mouseEvents)
+	}
+	res = d.Execute(context.Background(), "mouse_down", map[string]any{"x": 100, "y": 200, "button": "middle"})
+	if res["success"] != "true" || res["button"] != "middle" {
+		t.Fatalf("mouse_down middle failed: %#v", res)
+	}
+	d.ReleaseHeldKeys(context.Background())
+	if len(fb.mouseEvents) != 4 || fb.mouseEvents[2] != "middle:down@100,200" || fb.mouseEvents[3] != "middle:up@-1,-1" {
 		t.Fatalf("unexpected mouseEvents after ReleaseHeldKeys: %#v", fb.mouseEvents)
 	}
 	res = d.Execute(context.Background(), "mouse_up", map[string]any{"x": 150, "y": 250})
@@ -839,25 +852,40 @@ func TestDispatcher1305Tools(t *testing.T) {
 		t.Fatalf("mouse_up failed: %#v", res)
 	}
 
-	// set_clipboard / get_clipboard + size & safety checks.
+	// set_clipboard / get_clipboard + size, empty & safety checks.
+	res = d.Execute(context.Background(), "set_clipboard", map[string]any{"text": ""})
+	if res["success"] != "false" || res["error_code"] != ErrCodeInvalidParams {
+		t.Fatalf("expected INVALID_PARAMS for empty set_clipboard, got %#v", res)
+	}
 	res = d.Execute(context.Background(), "set_clipboard", map[string]any{"text": "hello 你好"})
-	if res["success"] != "true" || res["characters_set"] != "8" {
+	if res["success"] != "true" || res["characters_set"] != "8" || res["length"] != "8" {
 		t.Fatalf("set_clipboard failed: %#v", res)
 	}
 	res = d.Execute(context.Background(), "get_clipboard", nil)
-	if res["success"] != "true" || res["text"] != "hello 你好" || res["length"] != "8" || res["truncated"] != "false" {
+	if res["success"] != "true" || res["text"] != "hello 你好" || res["length"] != "8" {
 		t.Fatalf("get_clipboard failed: %#v", res)
+	}
+	if _, hasTrunc := res["truncated"]; hasTrunc {
+		t.Fatalf("get_clipboard must omit truncated when not truncated: %#v", res)
+	}
+	// Oversized clipboard read sets truncated="true".
+	fb.clipboardText = strings.Repeat("a", MaxClipboardBytes+10)
+	res = d.Execute(context.Background(), "get_clipboard", nil)
+	if res["success"] != "true" || res["truncated"] != "true" || res["length"] != "65536" {
+		t.Fatalf("get_clipboard truncated failed: %#v", res)
 	}
 	res = d.Execute(context.Background(), "set_clipboard", map[string]any{"text": strings.Repeat("a", MaxClipboardBytes+1)})
 	if res["success"] != "false" || res["error_code"] != ErrCodeInvalidParams {
 		t.Fatalf("expected INVALID_PARAMS for oversized clipboard, got %#v", res)
 	}
-	res = d.Execute(context.Background(), "set_clipboard", map[string]any{"text": "javascript:alert(1)"})
-	if res["success"] != "false" || res["error_code"] != ErrCodeSecurityBlocked {
-		t.Fatalf("expected SECURITY_BLOCKED for script URI clipboard, got %#v", res)
+	for _, blockedURI := range []string{"javascript:alert(1)", "chrome-untrusted://settings"} {
+		res = d.Execute(context.Background(), "set_clipboard", map[string]any{"text": blockedURI})
+		if res["success"] != "false" || res["error_code"] != ErrCodeSecurityBlocked {
+			t.Fatalf("expected SECURITY_BLOCKED for %q clipboard, got %#v", blockedURI, res)
+		}
 	}
 
-	// open_file allowed vs blocked paths.
+	// open_file allowed vs blocked paths, extensions, relative/no-ext.
 	dir := t.TempDir()
 	okFile := filepath.Join(dir, "notes.txt")
 	if err := os.WriteFile(okFile, []byte("hi"), 0o600); err != nil {
@@ -867,25 +895,53 @@ func TestDispatcher1305Tools(t *testing.T) {
 	if res["success"] != "true" || len(fb.openedFiles) != 1 {
 		t.Fatalf("open_file failed: %#v (opened=%#v)", res, fb.openedFiles)
 	}
-	envFile := filepath.Join(dir, ".env")
-	if err := os.WriteFile(envFile, []byte("SECRET=1"), 0o600); err != nil {
-		t.Fatalf("write envFile: %v", err)
+	if _, hasPath := res["path"]; hasPath {
+		t.Fatalf("open_file should not return path field per upstream 1.30.5: %#v", res)
 	}
-	for _, blocked := range []string{"/etc/passwd", envFile, dir + "/../notes.txt", "file:///etc/passwd"} {
+	noExtFile := filepath.Join(dir, "README")
+	_ = os.WriteFile(noExtFile, []byte("hi"), 0o600)
+	res = d.Execute(context.Background(), "open_file", map[string]any{"path": noExtFile})
+	if res["success"] != "false" || res["error_code"] != ErrCodeInvalidParams {
+		t.Fatalf("open_file without extension = %#v, want INVALID_PARAMS", res)
+	}
+	res = d.Execute(context.Background(), "open_file", map[string]any{"path": "relative/notes.txt"})
+	if res["success"] != "false" || res["error_code"] != ErrCodeInvalidParams {
+		t.Fatalf("open_file relative path = %#v, want INVALID_PARAMS", res)
+	}
+	for _, badExt := range []string{"run.sh", "evil.exe", "macro.docm", "page.html", "pic.svg", "launch.desktop", "tool.AppImage"} {
+		p := filepath.Join(dir, badExt)
+		_ = os.WriteFile(p, []byte("x"), 0o600)
+		res = d.Execute(context.Background(), "open_file", map[string]any{"path": p})
+		if res["success"] != "false" || res["error_code"] != ErrCodeSecurityBlocked {
+			t.Fatalf("open_file(%q) = %#v, want SECURITY_BLOCKED", badExt, res)
+		}
+	}
+	envFile := filepath.Join(dir, ".env")
+	_ = os.WriteFile(envFile, []byte("SECRET=1"), 0o600)
+	geminiCfg := filepath.Join(dir, ".gemini", "secret.txt")
+	_ = os.MkdirAll(filepath.Dir(geminiCfg), 0o700)
+	_ = os.WriteFile(geminiCfg, []byte("x"), 0o600)
+	for _, blocked := range []string{"/etc/passwd", envFile, geminiCfg, dir + "/../notes.txt", "file:///etc/passwd"} {
 		res = d.Execute(context.Background(), "open_file", map[string]any{"path": blocked})
 		if res["success"] != "false" || res["error_code"] != ErrCodeSecurityBlocked {
 			t.Fatalf("open_file(%q) = %#v, want SECURITY_BLOCKED", blocked, res)
 		}
 	}
 
-	// read_screen / read_som / click_element recognized with UNSUPPORTED_PLATFORM.
+	// type blocks Alt+Tab bypass when Alt is held.
+	res = d.Execute(context.Background(), "key_down", map[string]any{"key": "alt"})
+	if res["success"] != "true" {
+		t.Fatalf("key_down alt failed: %#v", res)
+	}
+	res = d.Execute(context.Background(), "type", map[string]any{"text": "a\tb"})
+	if res["success"] != "false" || res["error_code"] != ErrCodeSecurityBlocked {
+		t.Fatalf("expected SECURITY_BLOCKED for typing tab with Alt held, got %#v", res)
+	}
+
+	// All 24 tool names recognized.
 	for _, tool := range []string{"read_screen", "read_som", "click_element"} {
 		if !IsToolName(tool) {
 			t.Fatalf("IsToolName(%q) = false, want true", tool)
-		}
-		res = d.Execute(context.Background(), tool, nil)
-		if res["success"] != "false" || res["error_code"] != ErrCodeUnsupportedPlatform {
-			t.Fatalf("%s = %#v, want UNSUPPORTED_PLATFORM", tool, res)
 		}
 	}
 }

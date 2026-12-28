@@ -304,6 +304,7 @@
       btnEl.classList.add('active');
       btnEl.setAttribute('aria-selected', 'true');
       btnEl.setAttribute('tabindex', '0');
+      btnEl.scrollIntoView?.({block: 'nearest', inline: 'nearest'});
     }
     paneEl?.focus?.();
     refresh();

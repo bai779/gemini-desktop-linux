@@ -89,9 +89,18 @@ type Dispatcher struct {
 	log         *log.Logger
 	settleDelay time.Duration
 
+	// Overridable type-settle timings (zero values use upstream 1.30.5 defaults).
+	typeSettleMax          time.Duration
+	typeSettleHeadroom     time.Duration
+	typeSettlePollInterval time.Duration
+	typeSettleConfirmQuiet time.Duration
+
 	mu          sync.Mutex
 	heldKeys    []KeySpec
 	heldButtons []MouseButton
+	som         somStore
+	a11y        a11yBackend
+	ownA11y     *linuxA11yClient
 }
 
 // NewDispatcher creates a CUA Dispatcher backed by backend.
@@ -99,10 +108,36 @@ func NewDispatcher(backend Backend, logger *log.Logger) *Dispatcher {
 	if logger == nil {
 		logger = log.Default()
 	}
-	return &Dispatcher{
+	d := &Dispatcher{
 		backend:     backend,
 		log:         logger,
 		settleDelay: defaultActionSettleDelay,
+	}
+	if ab, ok := backend.(a11yBackend); ok {
+		d.a11y = ab
+	} else {
+		client := &linuxA11yClient{}
+		d.ownA11y = client
+		d.a11y = client
+	}
+	return d
+}
+
+// SetA11yBackend overrides the accessibility provider (useful in tests).
+func (d *Dispatcher) SetA11yBackend(ab a11yBackend) {
+	d.mu.Lock()
+	d.a11y = ab
+	d.mu.Unlock()
+}
+
+// Close releases any resources owned by the Dispatcher (such as the AT-SPI2 D-Bus connection).
+func (d *Dispatcher) Close() {
+	d.mu.Lock()
+	own := d.ownA11y
+	d.ownA11y = nil
+	d.mu.Unlock()
+	if own != nil {
+		own.Close()
 	}
 }
 
@@ -229,16 +264,27 @@ func (d *Dispatcher) Execute(ctx context.Context, toolName string, args map[stri
 		return errResult(action, err)
 	}
 
+	// Upstream 1.30.5: invalidate cached SoM snapshot on any action except move, take_screenshot, click_element.
+	if action != "move" && action != "take_screenshot" && action != "click_element" {
+		d.som.Invalidate()
+	}
+
+	if action == "read_screen" || action == "read_som" {
+		return d.executeReadA11yLocked(ctx, action)
+	}
+
 	result := map[string]any{
 		"success": "true",
 		"action":  action,
 	}
-	mutated, err := d.runOpLocked(ctx, action, args, result)
+	mutated, settle, err := d.runOpLocked(ctx, action, args, result)
 	if err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			d.releaseHeldKeysLocked(context.Background())
-		}
+		d.releaseHeldKeysLocked(context.Background())
 		return errResult(action, err)
+	}
+
+	if settle != nil {
+		return d.captureSettledResult(ctx, action, result, settle)
 	}
 
 	if mutated && d.settleDelay > 0 {
@@ -257,6 +303,7 @@ func (d *Dispatcher) Execute(ctx context.Context, toolName string, args map[stri
 
 func (d *Dispatcher) executeWait(ctx context.Context, args map[string]any) map[string]any {
 	d.mu.Lock()
+	d.som.Invalidate()
 	if err := ctxError(ctx); err != nil {
 		d.releaseHeldKeysLocked(context.Background())
 		d.mu.Unlock()
@@ -398,12 +445,236 @@ func (d *Dispatcher) desktopBounds(ctx context.Context) (image.Rectangle, error)
 	return image.Rectangle{}, errors.New("invalid capture bounds")
 }
 
-func (d *Dispatcher) runOpLocked(ctx context.Context, action string, args map[string]any, result map[string]any) (bool, error) {
+func (d *Dispatcher) verifiedActiveWindow(ctx context.Context) (WindowInfo, bool, error) {
+	win, err := d.backend.ActiveWindow(ctx)
+	if err != nil {
+		if errors.Is(err, ErrWindowInfoUnavailable) {
+			return WindowInfo{}, false, nil
+		}
+		return WindowInfo{}, false, &PolicyError{
+			Code:    ErrCodeSecurityBlocked,
+			Message: fmt.Sprintf("verifying active window: %v", err),
+		}
+	}
+	if err := CheckWindowAllowed(win, d.backend.SelfPIDs()); err != nil {
+		d.log.Printf("[cua] blocked active window app=%q class=%q title=%q pid=%d: %v", win.AppName, win.Class, win.Title, win.PID, err)
+		return WindowInfo{}, false, err
+	}
+	return win, true, nil
+}
+
+func (d *Dispatcher) executeReadA11yLocked(ctx context.Context, action string) map[string]any {
+	if d.a11y == nil {
+		return MakeErrorStruct(action, ErrCodeUnsupportedPlatform, "UI Automation is not available on this host")
+	}
+	winBefore, hasWinBefore, err := d.verifiedActiveWindow(ctx)
+	if err != nil {
+		return errResult(action, err)
+	}
+	if err := ctxError(ctx); err != nil {
+		return errResult(action, err)
+	}
+	if err := d.checkPreconditions(ctx); err != nil {
+		return errResult(action, err)
+	}
+	nodes, err := d.a11y.WalkWindowA11y(ctx, winBefore)
+	if err != nil {
+		return errResult(action, err)
+	}
+	capData, err := d.backend.Capture(ctx)
+	if err != nil {
+		return errResult(action, err)
+	}
+	encoded, err := EncodeScreenCapture(capData.Image, DefaultMaxScreenshotWidth)
+	if err != nil {
+		return errResult(action, err)
+	}
+	if err := ctxError(ctx); err != nil {
+		return errResult(action, err)
+	}
+	if err := d.checkPreconditions(ctx); err != nil {
+		return errResult(action, err)
+	}
+	winAfter, hasWinAfter, err := d.verifiedActiveWindow(ctx)
+	if err != nil {
+		return errResult(action, err)
+	}
+	if hasWinBefore && hasWinAfter && !sameWindowIdentity(winBefore, winAfter) {
+		return MakeErrorStruct(action, ErrCodeStaleState, fmt.Sprintf("active window changed during %s; call %s again", action, action))
+	}
+
+	appName := winAfter.AppName
+	if appName == "" {
+		appName = capData.ActiveApp
+	}
+	windowTitle := winAfter.Title
+	if windowTitle == "" {
+		windowTitle = capData.ActiveTitle
+	}
+	displayBounds := capData.Bounds
+	if displayBounds.Empty() && capData.Image != nil {
+		displayBounds = capData.Image.Bounds()
+	}
+
+	result := map[string]any{
+		"success":       "true",
+		"action":        action,
+		"platform":      "linux",
+		"screen_width":  strconv.Itoa(encoded.Width),
+		"screen_height": strconv.Itoa(encoded.Height),
+		"screenshot": &proto.RobinImage{
+			WidthPx:  int32(encoded.Width),
+			HeightPx: int32(encoded.Height),
+			Value: &proto.RobinBlob{
+				Content: encoded.JPEG,
+			},
+		},
+	}
+	if appName != "" {
+		result["app_name"] = appName
+	}
+	if windowTitle != "" {
+		result["window_title"] = windowTitle
+	}
+
+	if action == "read_screen" {
+		treeBody, count := formatAccessibilityTree(nodes)
+		result["accessibility_tree"] = wrapWithSpotlighting(appName, treeBody)
+		result["element_count"] = strconv.Itoa(count)
+		return result
+	}
+
+	elems := buildSoMElements(nodes, displayBounds, maxSoMElements)
+	fitted, elemMap := formatAndFitElementMap(elems, appName, maxA11yTextBudgetRunes)
+	annotatedJPEG, err := annotateSoMJPEG(encoded.JPEG, displayBounds, fitted)
+	if err != nil {
+		return errResult(action, err)
+	}
+	d.som.Set(winAfter, displayBounds, fitted)
+	result["element_count"] = strconv.Itoa(len(fitted))
+	result["element_map"] = elemMap
+	result["screenshot_som"] = &proto.RobinImage{
+		WidthPx:  int32(encoded.Width),
+		HeightPx: int32(encoded.Height),
+		Value: &proto.RobinBlob{
+			Content: annotatedJPEG,
+		},
+	}
+	return result
+}
+
+func (d *Dispatcher) runClickElementLocked(ctx context.Context, args map[string]any, result map[string]any) (bool, error) {
+	defer d.som.Invalidate()
+
+	idx, err := parseElementIndexArg(args)
+	if err != nil {
+		return false, err
+	}
+	activeWin, hasActive, err := d.verifiedActiveWindow(ctx)
+	if err != nil {
+		return false, err
+	}
+	elem, snap, err := d.som.Resolve(idx, activeWin)
+	if err != nil {
+		return false, err
+	}
+	px, py := Denormalize(elem.CenterX, elem.CenterY, snap.displayBounds)
+	if winAt, werr := d.backend.WindowAt(ctx, px, py); werr == nil {
+		if hasActive && !sameWindowIdentity(snap.window, winAt) {
+			return false, &PolicyError{
+				Code:    ErrCodeStaleState,
+				Message: fmt.Sprintf("element_index %d is occluded or moved; call read_som again", idx),
+			}
+		}
+		if err := CheckWindowAllowed(winAt, d.backend.SelfPIDs()); err != nil {
+			return false, err
+		}
+	} else if !errors.Is(werr, ErrWindowInfoUnavailable) {
+		return false, &PolicyError{
+			Code:    ErrCodeSecurityBlocked,
+			Message: fmt.Sprintf("verifying target window at (%d, %d): %v", px, py, werr),
+		}
+	}
+	if d.a11y != nil {
+		if isPwd, perr := d.a11y.IsPasswordAt(ctx, px, py); perr == nil && isPwd {
+			return false, &PolicyError{
+				Code:    ErrCodeSecurityBlocked,
+				Message: fmt.Sprintf("refusing to click password or secure field at element_index %d", idx),
+			}
+		}
+	}
+	if activeWin2, hasActive2, err := d.verifiedActiveWindow(ctx); err != nil {
+		return false, err
+	} else if hasActive && hasActive2 && !sameWindowIdentity(snap.window, activeWin2) {
+		return false, &PolicyError{
+			Code:    ErrCodeStaleState,
+			Message: "active window changed since read_som; call read_som again",
+		}
+	}
+	if err := d.backend.Click(ctx, elem.CenterX, elem.CenterY, ButtonLeft, 1); err != nil {
+		return false, err
+	}
+	d.untrackHeldButtonLocked(ButtonLeft)
+	result["element_index"] = strconv.Itoa(elem.Index)
+	result["element_role"] = elem.Role
+	result["element_label"] = elem.Label
+	result["x"] = strconv.Itoa(elem.CenterX)
+	result["y"] = strconv.Itoa(elem.CenterY)
+	return true, nil
+}
+
+func parseElementIndexArg(args map[string]any) (int, error) {
+	var raw any
+	var exists bool
+	if v, ok := args["element_index"]; ok && v != nil {
+		raw, exists = v, true
+	} else if v, ok := args["ElementIndex"]; ok && v != nil {
+		raw, exists = v, true
+	}
+	if !exists {
+		return 0, &PolicyError{
+			Code:    ErrCodeInvalidParams,
+			Message: "missing required argument element_index",
+		}
+	}
+	switch v := raw.(type) {
+	case int:
+		if v < 0 {
+			return 0, &PolicyError{Code: ErrCodeInvalidParams, Message: "element_index must be a non-negative integer"}
+		}
+		return v, nil
+	case int32:
+		if v < 0 {
+			return 0, &PolicyError{Code: ErrCodeInvalidParams, Message: "element_index must be a non-negative integer"}
+		}
+		return int(v), nil
+	case int64:
+		if v < 0 {
+			return 0, &PolicyError{Code: ErrCodeInvalidParams, Message: "element_index must be a non-negative integer"}
+		}
+		return int(v), nil
+	case float64:
+		if math.IsNaN(v) || math.IsInf(v, 0) || math.Trunc(v) != v || v < 0 {
+			return 0, &PolicyError{Code: ErrCodeInvalidParams, Message: "element_index must be a non-negative integer"}
+		}
+		return int(v), nil
+	case string:
+		n, err := strconv.Atoi(strings.TrimSpace(v))
+		if err != nil || n < 0 {
+			return 0, &PolicyError{Code: ErrCodeInvalidParams, Message: "element_index must be a non-negative integer"}
+		}
+		return n, nil
+	default:
+		return 0, &PolicyError{Code: ErrCodeInvalidParams, Message: "element_index must be a non-negative integer"}
+	}
+}
+
+func (d *Dispatcher) runOpLocked(ctx context.Context, action string, args map[string]any, result map[string]any) (bool, *typeSettle, error) {
 	switch action {
 	case "click", "double_click", "triple_click", "right_click", "middle_click":
 		x, y, ok := coordArgs(args, "x", "y")
 		if !ok {
-			return false, &PolicyError{Code: ErrCodeInvalidParams, Message: "missing required coordinates x and y (0-999)"}
+			return false, nil, &PolicyError{Code: ErrCodeInvalidParams, Message: "missing required coordinates x and y (0-999)"}
 		}
 		btn := ButtonLeft
 		repeats := defaultClickRepeats
@@ -419,10 +690,10 @@ func (d *Dispatcher) runOpLocked(ctx context.Context, action string, args map[st
 		}
 		if action != "click" {
 			if hasNonNullArg(args, "button") {
-				return false, &PolicyError{Code: ErrCodeInvalidParams, Message: fmt.Sprintf("%s does not accept a button override", action)}
+				return false, nil, &PolicyError{Code: ErrCodeInvalidParams, Message: fmt.Sprintf("%s does not accept a button override", action)}
 			}
 			if hasNonNullArg(args, "repeats") {
-				return false, &PolicyError{Code: ErrCodeInvalidParams, Message: fmt.Sprintf("%s does not accept a repeats override", action)}
+				return false, nil, &PolicyError{Code: ErrCodeInvalidParams, Message: fmt.Sprintf("%s does not accept a repeats override", action)}
 			}
 		} else {
 			if rawBtn, ok := firstStringArg(args, "button"); ok && strings.TrimSpace(rawBtn) != "" {
@@ -434,13 +705,13 @@ func (d *Dispatcher) runOpLocked(ctx context.Context, action string, args map[st
 				case "middle":
 					btn = ButtonMiddle
 				default:
-					return false, &PolicyError{Code: ErrCodeInvalidParams, Message: "invalid mouse button"}
+					return false, nil, &PolicyError{Code: ErrCodeInvalidParams, Message: "invalid mouse button"}
 				}
 			}
 			if hasNonNullArg(args, "repeats") {
 				rv, ok := floatArg(args, "repeats")
 				if !ok {
-					return false, &PolicyError{Code: ErrCodeInvalidParams, Message: "invalid repeats value"}
+					return false, nil, &PolicyError{Code: ErrCodeInvalidParams, Message: "invalid repeats value"}
 				}
 				repeats = int(rv)
 				if repeats < 1 {
@@ -452,19 +723,23 @@ func (d *Dispatcher) runOpLocked(ctx context.Context, action string, args map[st
 			}
 		}
 		if err := d.checkPointerTarget(ctx, x, y); err != nil {
-			return false, err
+			return false, nil, err
 		}
 		if err := d.backend.Click(ctx, x, y, btn, repeats); err != nil {
-			return false, err
+			return false, nil, err
 		}
+		d.untrackHeldButtonLocked(btn)
 		result["x"] = strconv.Itoa(ClampCoord(x))
 		result["y"] = strconv.Itoa(ClampCoord(y))
-		return true, nil
+		return true, nil, nil
 
 	case "mouse_down", "mouse_up":
 		x, y, ok := coordArgs(args, "x", "y")
 		if !ok {
-			return false, &PolicyError{Code: ErrCodeInvalidParams, Message: "missing required coordinates x and y (0-999)"}
+			return false, nil, &PolicyError{Code: ErrCodeInvalidParams, Message: "missing required coordinates x and y (0-999)"}
+		}
+		if hasNonNullArg(args, "repeats") {
+			return false, nil, &PolicyError{Code: ErrCodeInvalidParams, Message: fmt.Sprintf("%s does not accept a repeats override", action)}
 		}
 		btn := ButtonLeft
 		if rawBtn, ok := firstStringArg(args, "button"); ok && strings.TrimSpace(rawBtn) != "" {
@@ -476,19 +751,19 @@ func (d *Dispatcher) runOpLocked(ctx context.Context, action string, args map[st
 			case "middle":
 				btn = ButtonMiddle
 			default:
-				return false, &PolicyError{Code: ErrCodeInvalidParams, Message: "invalid mouse button"}
+				return false, nil, &PolicyError{Code: ErrCodeInvalidParams, Message: "invalid mouse button"}
 			}
 		}
 		pb, ok := d.backend.(pointerButtonBackend)
 		if !ok {
-			return false, &PolicyError{Code: ErrCodeUnsupportedPlatform, Message: fmt.Sprintf("%s is not supported by backend %s", action, d.backend.Name())}
+			return false, nil, &PolicyError{Code: ErrCodeUnsupportedPlatform, Message: fmt.Sprintf("%s is not supported by backend %s", action, d.backend.Name())}
 		}
 		if err := d.checkPointerTarget(ctx, x, y); err != nil {
-			return false, err
+			return false, nil, err
 		}
 		down := action == "mouse_down"
 		if err := pb.MouseButton(ctx, x, y, btn, down); err != nil {
-			return false, err
+			return false, nil, err
 		}
 		if down {
 			d.trackHeldButtonLocked(btn)
@@ -498,57 +773,58 @@ func (d *Dispatcher) runOpLocked(ctx context.Context, action string, args map[st
 		result["x"] = strconv.Itoa(ClampCoord(x))
 		result["y"] = strconv.Itoa(ClampCoord(y))
 		result["button"] = string(btn)
-		return true, nil
+		return true, nil, nil
 
 	case "move":
 		x, y, ok := coordArgs(args, "x", "y")
 		if !ok {
-			return false, &PolicyError{Code: ErrCodeInvalidParams, Message: "missing required coordinates x and y (0-999)"}
+			return false, nil, &PolicyError{Code: ErrCodeInvalidParams, Message: "missing required coordinates x and y (0-999)"}
 		}
 		if err := d.checkPointerTarget(ctx, x, y); err != nil {
-			return false, err
+			return false, nil, err
 		}
 		if err := d.backend.Move(ctx, x, y); err != nil {
-			return false, err
+			return false, nil, err
 		}
 		result["x"] = strconv.Itoa(ClampCoord(x))
 		result["y"] = strconv.Itoa(ClampCoord(y))
-		return true, nil
+		return true, nil, nil
 
 	case "drag_and_drop":
 		sx, sy, ok1 := coordArgs(args, "start_x", "start_y")
 		ex, ey, ok2 := coordArgs(args, "end_x", "end_y")
 		if !ok1 || !ok2 {
-			return false, &PolicyError{Code: ErrCodeInvalidParams, Message: "missing required start_x/start_y/end_x/end_y coordinates"}
+			return false, nil, &PolicyError{Code: ErrCodeInvalidParams, Message: "missing required start_x/start_y/end_x/end_y coordinates"}
 		}
 		if err := d.checkPointerTarget(ctx, sx, sy); err != nil {
-			return false, err
+			return false, nil, err
 		}
 		if err := d.checkPointerTarget(ctx, ex, ey); err != nil {
-			return false, err
+			return false, nil, err
 		}
 		if err := d.backend.Drag(ctx, sx, sy, ex, ey); err != nil {
-			return false, err
+			return false, nil, err
 		}
-		return true, nil
+		d.untrackHeldButtonLocked(ButtonLeft)
+		return true, nil, nil
 
 	case "scroll":
 		x, y, ok := coordArgs(args, "x", "y")
 		if !ok {
-			return false, &PolicyError{Code: ErrCodeInvalidParams, Message: "missing required scroll coordinates x and y"}
+			return false, nil, &PolicyError{Code: ErrCodeInvalidParams, Message: "missing required scroll coordinates x and y"}
 		}
 		rawDir, _ := firstStringArg(args, "direction")
 		dir := ScrollDirection(strings.ToLower(strings.TrimSpace(rawDir)))
 		switch dir {
 		case ScrollUp, ScrollDown, ScrollLeft, ScrollRight:
 		default:
-			return false, &PolicyError{Code: ErrCodeInvalidParams, Message: fmt.Sprintf("invalid scroll direction %q", rawDir)}
+			return false, nil, &PolicyError{Code: ErrCodeInvalidParams, Message: fmt.Sprintf("invalid scroll direction %q", rawDir)}
 		}
 		clicks := defaultScrollClicks
 		if hasNonNullArg(args, "magnitude_in_wheel_clicks") {
 			mag, ok := floatArg(args, "magnitude_in_wheel_clicks")
 			if !ok {
-				return false, &PolicyError{Code: ErrCodeInvalidParams, Message: "magnitude_in_wheel_clicks must be a finite number"}
+				return false, nil, &PolicyError{Code: ErrCodeInvalidParams, Message: "magnitude_in_wheel_clicks must be a finite number"}
 			}
 			if mag < minScrollClicks {
 				mag = minScrollClicks
@@ -559,91 +835,120 @@ func (d *Dispatcher) runOpLocked(ctx context.Context, action string, args map[st
 			clicks = int(mag)
 		}
 		if err := d.checkPointerTarget(ctx, x, y); err != nil {
-			return false, err
+			return false, nil, err
 		}
 		if err := d.backend.Scroll(ctx, x, y, dir, clicks); err != nil {
-			return false, err
+			return false, nil, err
 		}
 		result["direction"] = string(dir)
-		return true, nil
+		return true, nil, nil
 
 	case "type":
 		text, ok := firstStringArg(args, "text")
 		if !ok || text == "" {
-			return false, &PolicyError{Code: ErrCodeInvalidParams, Message: "missing required argument text"}
+			return false, nil, &PolicyError{Code: ErrCodeInvalidParams, Message: "missing required argument text"}
 		}
 		text = strings.ReplaceAll(text, "\r\n", "\n")
 		if err := CheckTypedTextAllowed(text); err != nil {
-			return false, err
+			return false, nil, err
 		}
-		if err := d.checkKeyboardTarget(ctx); err != nil {
-			return false, err
+		pressEnter := boolArg(args, "press_enter")
+		if strings.ContainsRune(text, '\t') {
+			tabSpec, _, _ := LookupKey("tab")
+			if err := CheckHotkeyAllowed(d.chordWithHeldLocked([]KeySpec{tabSpec})); err != nil {
+				return false, nil, err
+			}
+		}
+		if pressEnter || strings.ContainsAny(text, "\r\n") {
+			enterSpec, _, _ := LookupKey("return")
+			if err := CheckHotkeyAllowed(d.chordWithHeldLocked([]KeySpec{enterSpec})); err != nil {
+				return false, nil, err
+			}
+		}
+		winBefore, hasWinBefore, err := d.verifiedActiveWindow(ctx)
+		if err != nil {
+			return false, nil, err
+		}
+		var settle *typeSettle
+		if hasWinBefore && !winBefore.Rect.Empty() {
+			settle = d.captureTypeArea(ctx, winBefore.Rect)
 		}
 		if err := d.backend.TypeText(ctx, text); err != nil {
-			return false, err
+			return false, nil, err
 		}
-		if boolArg(args, "press_enter") {
+		if pressEnter {
+			if hasWinBefore {
+				if winNow, hasWinNow, werr := d.verifiedActiveWindow(ctx); werr != nil {
+					return false, nil, werr
+				} else if hasWinNow && !sameWindowIdentity(winBefore, winNow) {
+					return false, nil, &PolicyError{
+						Code:    ErrCodeSecurityBlocked,
+						Message: "active window changed while typing",
+					}
+				}
+			}
 			enterSpec, _, _ := LookupKey("return")
 			if err := d.backend.KeyEvent(ctx, enterSpec, true, true); err != nil {
-				return false, err
+				return false, nil, err
 			}
 		}
 		result["length"] = strconv.Itoa(len([]rune(text)))
-		return true, nil
+		return true, settle, nil
 
 	case "press_key", "key_down", "key_up":
 		rawKey, ok := firstStringArg(args, "key")
 		if !ok || strings.TrimSpace(rawKey) == "" {
-			return false, &PolicyError{Code: ErrCodeInvalidParams, Message: "missing required argument key"}
+			return false, nil, &PolicyError{Code: ErrCodeInvalidParams, Message: "missing required argument key"}
 		}
 		spec, mappedCmd, err := LookupKey(rawKey)
 		if err != nil {
-			return false, err
+			return false, nil, err
 		}
 		if err := d.checkKeyboardTarget(ctx); err != nil {
-			return false, err
+			return false, nil, err
 		}
 		if mappedCmd {
 			result["key_mapping_note"] = "mapped macOS cmd key to Linux ctrl"
 		}
 		if action == "key_down" {
 			if err := CheckHotkeyAllowed(d.chordWithHeldLocked([]KeySpec{spec})); err != nil {
-				return false, err
+				return false, nil, err
 			}
 			if err := d.backend.KeyEvent(ctx, spec, true, false); err != nil {
-				return false, err
+				return false, nil, err
 			}
 			d.trackHeldKeyLocked(spec)
 		} else if action == "key_up" {
 			if err := d.backend.KeyEvent(ctx, spec, false, true); err != nil {
-				return false, err
+				return false, nil, err
 			}
 			d.untrackHeldKeyLocked(spec)
 		} else {
 			if err := CheckHotkeyAllowed(d.chordWithHeldLocked([]KeySpec{spec})); err != nil {
-				return false, err
+				return false, nil, err
 			}
 			if err := d.backend.KeyEvent(ctx, spec, true, true); err != nil {
-				return false, err
+				return false, nil, err
 			}
+			d.untrackHeldKeyLocked(spec)
 		}
 		result["key"] = spec.Canonical
-		return true, nil
+		return true, nil, nil
 
 	case "hotkey":
 		names := stringListArg(args, "keys")
 		specs, mappedCmd, err := ParseKeyList(names)
 		if err != nil {
-			return false, err
+			return false, nil, err
 		}
 		if err := CheckHotkeyAllowed(d.chordWithHeldLocked(specs)); err != nil {
-			return false, err
+			return false, nil, err
 		}
 		if err := d.checkKeyboardTarget(ctx); err != nil {
-			return false, err
+			return false, nil, err
 		}
 		if err := d.backend.Hotkey(ctx, specs); err != nil {
-			return false, err
+			return false, nil, err
 		}
 		for _, spec := range specs {
 			d.untrackHeldKeyLocked(spec)
@@ -656,11 +961,11 @@ func (d *Dispatcher) runOpLocked(ctx context.Context, action string, args map[st
 		if mappedCmd {
 			result["key_mapping_note"] = "mapped macOS cmd modifier to Linux ctrl"
 		}
-		return true, nil
+		return true, nil, nil
 
 	case "take_screenshot":
 		if savePath, ok := firstStringArg(args, "save_path"); ok && strings.TrimSpace(savePath) != "" {
-			return false, &PolicyError{
+			return false, nil, &PolicyError{
 				Code:    ErrCodeUnknownOperation,
 				Message: "take_screenshot save_path is not yet supported on Linux",
 			}
@@ -668,19 +973,19 @@ func (d *Dispatcher) runOpLocked(ctx context.Context, action string, args map[st
 		if boolArg(args, "deliverable") {
 			result["deliverable"] = "true"
 		}
-		return false, nil
+		return false, nil, nil
 
 	case "open_app":
 		appName, ok := firstStringArg(args, "app_name", "AppName")
 		if !ok || strings.TrimSpace(appName) == "" {
-			return false, &PolicyError{Code: ErrCodeInvalidParams, Message: "missing required argument AppName"}
+			return false, nil, &PolicyError{Code: ErrCodeInvalidParams, Message: "missing required argument AppName"}
 		}
 		if err := CheckWindowQueryAllowed(appName); err != nil {
-			return false, err
+			return false, nil, err
 		}
 		win, err := d.backend.LaunchApp(ctx, strings.TrimSpace(appName))
 		if err != nil {
-			return false, err
+			return false, nil, err
 		}
 		result["app_name"] = strings.TrimSpace(appName)
 		if win.AppName != "" {
@@ -689,26 +994,25 @@ func (d *Dispatcher) runOpLocked(ctx context.Context, action string, args map[st
 		if win.Title != "" {
 			result["window_title"] = win.Title
 		}
-		return true, nil
+		return true, nil, nil
 
 	case "open_file":
 		rawPath, ok := firstStringArg(args, "path", "Path")
 		if !ok || strings.TrimSpace(rawPath) == "" {
-			return false, &PolicyError{Code: ErrCodeInvalidParams, Message: "missing required argument path"}
+			return false, nil, &PolicyError{Code: ErrCodeInvalidParams, Message: "missing required argument path"}
 		}
 		resolvedPath, err := CheckOpenFilePathAllowed(rawPath)
 		if err != nil {
-			return false, err
+			return false, nil, err
 		}
 		if opener, ok := d.backend.(fileOpenerBackend); ok {
 			if err := opener.OpenFile(ctx, resolvedPath); err != nil {
-				return false, err
+				return false, nil, err
 			}
 		} else if err := openLinuxLocalFile(ctx, resolvedPath); err != nil {
-			return false, err
+			return false, nil, err
 		}
-		result["path"] = resolvedPath
-		return true, nil
+		return true, nil, nil
 
 	case "get_clipboard":
 		var text string
@@ -719,38 +1023,42 @@ func (d *Dispatcher) runOpLocked(ctx context.Context, action string, args map[st
 			text, err = readLinuxClipboard(ctx)
 		}
 		if err != nil {
-			return false, err
+			return false, nil, err
 		}
 		text, truncated := truncateUTF8Bytes(text, MaxClipboardBytes)
 		result["text"] = text
 		result["length"] = strconv.Itoa(len([]rune(text)))
-		result["truncated"] = strconv.FormatBool(truncated)
-		return false, nil
+		if truncated {
+			result["truncated"] = "true"
+		}
+		return false, nil, nil
 
 	case "set_clipboard":
 		text, ok := firstStringArg(args, "text")
-		if !ok {
-			return false, &PolicyError{Code: ErrCodeInvalidParams, Message: "missing required argument text"}
+		if !ok || text == "" {
+			return false, nil, &PolicyError{Code: ErrCodeInvalidParams, Message: "missing required argument text"}
 		}
 		if err := CheckClipboardWriteAllowed(text); err != nil {
-			return false, err
+			return false, nil, err
 		}
 		if cb, ok := d.backend.(clipboardBackend); ok {
 			if err := cb.SetClipboard(ctx, text); err != nil {
-				return false, err
+				return false, nil, err
 			}
 		} else if err := writeLinuxClipboard(ctx, text); err != nil {
-			return false, err
+			return false, nil, err
 		}
-		result["characters_set"] = strconv.Itoa(len([]rune(text)))
-		return false, nil
+		runeCount := strconv.Itoa(len([]rune(text)))
+		result["length"] = runeCount
+		result["characters_set"] = runeCount
+		return false, nil, nil
 
-	case "read_screen", "read_som", "click_element":
-		// shortcut: AT-SPI2 accessibility tree / Set-of-Mark indexing not yet ported to Go connector; upgrade when adding Linux a11y CUA backend.
-		return false, &PolicyError{Code: ErrCodeUnsupportedPlatform, Message: fmt.Sprintf("%s is not yet supported on Linux", action)}
+	case "click_element":
+		mutated, err := d.runClickElementLocked(ctx, args, result)
+		return mutated, nil, err
 
 	default:
-		return false, &PolicyError{Code: ErrCodeUnknownOperation, Message: fmt.Sprintf("%s is not yet supported on Linux", action)}
+		return false, nil, &PolicyError{Code: ErrCodeUnknownOperation, Message: fmt.Sprintf("%s is not yet supported on Linux", action)}
 	}
 }
 

@@ -134,6 +134,7 @@ var (
 		"javascript:",
 		"data:",
 		"chrome:",
+		"chrome-untrusted:",
 		"edge:",
 		"chrome-extension:",
 		"moz-extension:",
@@ -544,8 +545,14 @@ func CheckAppNameAllowed(raw string) error {
 	return checkBlockedAppCandidates(trimmed)
 }
 
-// CheckClipboardWriteAllowed validates text written via set_clipboard (1.30.5 parity: <=64 KiB, valid UTF-8, safe text).
+// CheckClipboardWriteAllowed validates text written via set_clipboard (1.30.5 parity: non-empty, <=64 KiB, valid UTF-8, safe text).
 func CheckClipboardWriteAllowed(text string) error {
+	if text == "" {
+		return &PolicyError{
+			Code:    ErrCodeInvalidParams,
+			Message: "missing required argument text",
+		}
+	}
 	if len(text) > MaxClipboardBytes {
 		return &PolicyError{
 			Code:    ErrCodeInvalidParams,
@@ -574,42 +581,135 @@ var restrictedOpenFileDirs = []string{
 }
 
 var restrictedOpenFilePathSegments = map[string]bool{
-	".ssh":   true,
-	".gnupg": true,
-	".aws":   true,
-	".kube":  true,
+	".ssh":    true,
+	".gnupg":  true,
+	".aws":    true,
+	".kube":   true,
+	".azure":  true,
+	".gemini": true,
+	"appdata": true,
+}
+
+var restrictedOpenFileSubpaths = []string{
+	"/.config/gcloud",
+	"/.docker/config.json",
+	"/.git/hooks",
+	"/.git/config",
 }
 
 var restrictedOpenFileNames = map[string]bool{
-	".env":            true,
-	".netrc":          true,
-	".npmrc":          true,
-	".pypirc":         true,
-	"id_rsa":          true,
-	"id_ed25519":      true,
-	"id_ecdsa":        true,
-	"id_dsa":          true,
-	"authorized_keys": true,
-	"known_hosts":     true,
+	".env":                          true,
+	".envrc":                        true,
+	".netrc":                        true,
+	"_netrc":                        true,
+	".npmrc":                        true,
+	".pypirc":                       true,
+	".gitcookies":                   true,
+	".git-credentials":              true,
+	".bashrc":                       true,
+	".bash_profile":                 true,
+	".zshrc":                        true,
+	".zprofile":                     true,
+	".profile":                      true,
+	"microsoft.powershell_profile.ps1": true,
+	"microsoft.vscode_profile.ps1":     true,
+	"profile.ps1":                   true,
+	"id_rsa":                        true,
+	"id_ed25519":                    true,
+	"id_ecdsa":                      true,
+	"id_dsa":                        true,
+	"authorized_keys":               true,
+	"known_hosts":                   true,
+}
+
+// blockedOpenFileExtensions matches upstream 1.30.5 open_file 105-extension denylist
+// plus Linux executable/launcher extensions (.desktop, .appimage).
+var blockedOpenFileExtensions = map[string]bool{
+	".exe": true, ".dll": true, ".sys": true, ".ocx": true, ".drv": true,
+	".scr": true, ".com": true, ".pif": true, ".msi": true, ".msp": true,
+	".mst": true, ".msix": true, ".msixbundle": true, ".appx": true, ".appxbundle": true,
+	".cab": true, ".bat": true, ".cmd": true, ".ps1": true, ".psm1": true,
+	".psd1": true, ".ps1xml": true, ".pssc": true, ".cdxml": true, ".vbs": true,
+	".vbe": true, ".js": true, ".jse": true, ".wsf": true, ".wsh": true,
+	".wsc": true, ".sct": true, ".hta": true, ".msh": true, ".msh1": true,
+	".msh2": true, ".mshxml": true, ".sh": true, ".bash": true, ".zsh": true,
+	".py": true, ".pyw": true, ".pyc": true, ".rb": true, ".pl": true,
+	".jar": true, ".jnlp": true, ".lnk": true, ".url": true, ".website": true,
+	".scf": true, ".inf": true, ".ins": true, ".isp": true, ".job": true,
+	".reg": true, ".msc": true, ".cpl": true, ".chm": true, ".hlp": true,
+	".shs": true, ".shb": true, ".appref-ms": true, ".application": true, ".diagcab": true,
+	".gadget": true, ".settingcontent-ms": true, ".library-ms": true, ".searchconnector-ms": true,
+	".theme": true, ".themepack": true, ".deskthemepack": true, ".iso": true, ".img": true,
+	".vhd": true, ".vhdx": true, ".cer": true, ".crt": true, ".der": true,
+	".pfx": true, ".p12": true, ".ade": true, ".adp": true, ".bas": true,
+	".mdb": true, ".mde": true, ".ops": true, ".pcd": true, ".prg": true,
+	".vxd": true, ".docm": true, ".xlsm": true, ".pptm": true, ".dotm": true,
+	".xltm": true, ".potm": true, ".xlam": true, ".ppam": true, ".docb": true,
+	".html": true, ".htm": true, ".mht": true, ".mhtml": true, ".xhtml": true,
+	".svg": true,
+	// Linux desktop launchers / bundles.
+	".desktop": true, ".appimage": true,
 }
 
 func isRestrictedOpenFilePath(p string) string {
 	clean := filepath.Clean(p)
+	cleanLower := strings.ToLower(filepath.ToSlash(clean))
 	for _, dir := range restrictedOpenFileDirs {
 		if clean == dir || strings.HasPrefix(clean, dir+"/") {
 			return fmt.Sprintf("opening files in restricted directory %q is blocked", dir)
+		}
+	}
+	for _, sub := range restrictedOpenFileSubpaths {
+		if strings.HasSuffix(cleanLower, sub) || strings.Contains(cleanLower, sub+"/") {
+			return fmt.Sprintf("opening sensitive path %q is blocked", strings.TrimPrefix(sub, "/"))
 		}
 	}
 	base := strings.ToLower(filepath.Base(clean))
 	if restrictedOpenFileNames[base] || strings.HasPrefix(base, ".env.") {
 		return fmt.Sprintf("opening sensitive file %q is blocked", filepath.Base(clean))
 	}
-	for seg := range strings.SplitSeq(clean, "/") {
-		if restrictedOpenFilePathSegments[strings.ToLower(seg)] {
+	for seg := range strings.SplitSeq(cleanLower, "/") {
+		if restrictedOpenFilePathSegments[seg] {
 			return fmt.Sprintf("opening files inside sensitive directory %q is blocked", seg)
 		}
 	}
 	return ""
+}
+
+func checkOpenFileExtensionAllowed(p string) error {
+	base := filepath.Base(p)
+	ext := strings.ToLower(filepath.Ext(base))
+	// Leading dot on a hidden file without another dot (e.g. ".foo") is not a file extension.
+	if ext == "" || ext == base {
+		return &PolicyError{
+			Code:    ErrCodeInvalidParams,
+			Message: "file path must include a file extension",
+		}
+	}
+	if blockedOpenFileExtensions[ext] {
+		return &PolicyError{
+			Code:    ErrCodeSecurityBlocked,
+			Message: fmt.Sprintf("open_file is blocked for %q files", ext),
+		}
+	}
+	return nil
+}
+
+func expandOpenFileHome(p string) (string, error) {
+	if p == "~" || strings.HasPrefix(p, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil || strings.TrimSpace(home) == "" {
+			return "", &PolicyError{
+				Code:    ErrCodeInvalidParams,
+				Message: "unable to resolve home directory for path",
+			}
+		}
+		if p == "~" {
+			return home, nil
+		}
+		return filepath.Join(home, p[2:]), nil
+	}
+	return p, nil
 }
 
 // CheckOpenFilePathAllowed validates a local path for open_file and returns the resolved path.
@@ -629,6 +729,12 @@ func CheckOpenFilePathAllowed(raw string) (string, error) {
 			Message: "missing required argument path",
 		}
 	}
+	if strings.ContainsAny(trimmed, `<>|?*"`) {
+		return "", &PolicyError{
+			Code:    ErrCodeInvalidParams,
+			Message: "path contains invalid characters",
+		}
+	}
 	if strings.Contains(trimmed, "://") {
 		return "", &PolicyError{
 			Code:    ErrCodeSecurityBlocked,
@@ -644,15 +750,22 @@ func CheckOpenFilePathAllowed(raw string) (string, error) {
 			}
 		}
 	}
-	absPath, err := filepath.Abs(trimmed)
+	expanded, err := expandOpenFileHome(trimmed)
 	if err != nil {
+		return "", err
+	}
+	if !filepath.IsAbs(expanded) {
 		return "", &PolicyError{
 			Code:    ErrCodeInvalidParams,
-			Message: fmt.Sprintf("invalid file path: %v", err),
+			Message: "open_file requires an absolute file path or ~/ path",
 		}
 	}
+	absPath := filepath.Clean(expanded)
 	if reason := isRestrictedOpenFilePath(absPath); reason != "" {
 		return "", &PolicyError{Code: ErrCodeSecurityBlocked, Message: reason}
+	}
+	if err := checkOpenFileExtensionAllowed(absPath); err != nil {
+		return "", err
 	}
 	resolved, err := filepath.EvalSymlinks(absPath)
 	if err != nil {
@@ -663,7 +776,7 @@ func CheckOpenFilePathAllowed(raw string) (string, error) {
 			}
 		}
 		return "", &PolicyError{
-			Code:    ErrCodeExecutionFailed,
+			Code:    ErrCodeOther,
 			Message: fmt.Sprintf("resolving path %q: %v", trimmed, err),
 		}
 	}
@@ -673,7 +786,7 @@ func CheckOpenFilePathAllowed(raw string) (string, error) {
 	info, err := os.Stat(resolved)
 	if err != nil {
 		return "", &PolicyError{
-			Code:    ErrCodeExecutionFailed,
+			Code:    ErrCodeOther,
 			Message: fmt.Sprintf("stat %q: %v", trimmed, err),
 		}
 	}
@@ -682,6 +795,9 @@ func CheckOpenFilePathAllowed(raw string) (string, error) {
 			Code:    ErrCodeInvalidParams,
 			Message: "open_file requires a file path, not a directory",
 		}
+	}
+	if err := checkOpenFileExtensionAllowed(resolved); err != nil {
+		return "", err
 	}
 	return resolved, nil
 }

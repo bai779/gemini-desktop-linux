@@ -323,6 +323,61 @@ func (b *X11Backend) Capture(_ context.Context) (CaptureData, error) {
 	}, nil
 }
 
+// CaptureArea captures a sub-rectangle of the X11 root window for post-type settle checks.
+func (b *X11Backend) CaptureArea(ctx context.Context, rect image.Rectangle) (*image.RGBA, error) {
+	if err := ctxError(ctx); err != nil {
+		return nil, err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return nil, errors.New("x11 backend closed")
+	}
+	captureOnce := func() (image.Rectangle, *xproto.GetImageReply, error) {
+		bounds, err := b.rootBoundsLocked()
+		if err != nil {
+			return image.Rectangle{}, nil, err
+		}
+		clipped := rect.Intersect(bounds)
+		if clipped.Empty() {
+			return image.Rectangle{}, nil, errors.New("capture area outside screen bounds")
+		}
+		rep, err := xproto.GetImage(
+			b.conn,
+			xproto.ImageFormatZPixmap,
+			xproto.Drawable(b.root),
+			int16(clipped.Min.X),
+			int16(clipped.Min.Y),
+			uint16(clipped.Dx()),
+			uint16(clipped.Dy()),
+			0xffffffff,
+		).Reply()
+		if err != nil {
+			return image.Rectangle{}, nil, err
+		}
+		return clipped, rep, nil
+	}
+	clipped, rep, err := captureOnce()
+	if err != nil && isBrokenX11Conn(err) {
+		if rerr := b.reconnectLocked(); rerr == nil {
+			clipped, rep, err = captureOnce()
+		}
+	}
+	if err != nil {
+		return nil, fmt.Errorf("x11 GetImage area failed: %w", err)
+	}
+	return x11ZPixmapToRGBA(
+		rep.Data,
+		clipped.Dx(),
+		clipped.Dy(),
+		int(rep.Depth),
+		b.visual.RedMask,
+		b.visual.GreenMask,
+		b.visual.BlueMask,
+		xproto.Setup(b.conn).ImageByteOrder,
+	), nil
+}
+
 func x11ZPixmapToRGBA(data []byte, width, height, depth int, rMask, gMask, bMask uint32, byteOrder byte) *image.RGBA {
 	img := image.NewRGBA(image.Rect(0, 0, width, height))
 	if width <= 0 || height <= 0 {

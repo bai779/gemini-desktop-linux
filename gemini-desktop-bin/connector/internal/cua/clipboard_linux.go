@@ -12,24 +12,75 @@ import (
 	"unicode/utf8"
 )
 
+func checkClipboardTargetsAllowed(targets []string) error {
+	for _, raw := range targets {
+		t := strings.ToLower(strings.TrimSpace(raw))
+		if t == "" {
+			continue
+		}
+		switch t {
+		case "text/uri-list",
+			"x-special/gnome-copied-files",
+			"application/x-kde-cutselection":
+			return &PolicyError{
+				Code:    ErrCodeSecurityBlocked,
+				Message: "reading file-drop clipboard entries is blocked by safety policy",
+			}
+		case "x-kde-passwordmanagerhint",
+			"application/x-nspasteboard-concealed-type",
+			"application/x-nspasteboard-transient-type",
+			"application/x-keepass",
+			"excludeclipboardcontentfrommonitorprocessing",
+			"clipboard viewer ignore":
+			return &PolicyError{
+				Code:    ErrCodeSecurityBlocked,
+				Message: "reading sensitive or password-manager clipboard content is blocked by safety policy",
+			}
+		}
+		if strings.Contains(t, "passwordmanager") || strings.Contains(t, "concealed") {
+			return &PolicyError{
+				Code:    ErrCodeSecurityBlocked,
+				Message: "reading sensitive or password-manager clipboard content is blocked by safety policy",
+			}
+		}
+	}
+	return nil
+}
+
 func readLinuxClipboard(ctx context.Context) (string, error) {
 	isWayland := strings.TrimSpace(os.Getenv("WAYLAND_DISPLAY")) != ""
 	type tool struct {
-		bin  string
-		args []string
+		bin        string
+		listArgs   []string
+		readArgs   []string
 	}
 	var candidates []tool
 	if isWayland {
-		candidates = append(candidates, tool{"wl-paste", []string{"--no-newline"}})
+		candidates = append(candidates, tool{
+			bin:      "wl-paste",
+			listArgs: []string{"--list-types"},
+			readArgs: []string{"--no-newline"},
+		})
 	}
 	if strings.TrimSpace(os.Getenv("DISPLAY")) != "" {
 		candidates = append(candidates,
-			tool{"xclip", []string{"-o", "-selection", "clipboard"}},
-			tool{"xsel", []string{"--clipboard", "--output"}},
+			tool{
+				bin:      "xclip",
+				listArgs: []string{"-o", "-selection", "clipboard", "-t", "TARGETS"},
+				readArgs: []string{"-o", "-selection", "clipboard"},
+			},
+			tool{
+				bin:      "xsel",
+				readArgs: []string{"--clipboard", "--output"},
+			},
 		)
 	}
 	if !isWayland {
-		candidates = append(candidates, tool{"wl-paste", []string{"--no-newline"}})
+		candidates = append(candidates, tool{
+			bin:      "wl-paste",
+			listArgs: []string{"--list-types"},
+			readArgs: []string{"--no-newline"},
+		})
 	}
 
 	var lastErr error
@@ -40,8 +91,19 @@ func readLinuxClipboard(ctx context.Context) (string, error) {
 			continue
 		}
 		foundAny = true
+		if len(cand.listArgs) > 0 {
+			var listOut bytes.Buffer
+			listCmd := exec.CommandContext(ctx, path, cand.listArgs...)
+			listCmd.Stdout = &listOut
+			if err := listCmd.Run(); err == nil {
+				lines := strings.Split(listOut.String(), "\n")
+				if perr := checkClipboardTargetsAllowed(lines); perr != nil {
+					return "", perr
+				}
+			}
+		}
 		var stdout, stderr bytes.Buffer
-		cmd := exec.CommandContext(ctx, path, cand.args...)
+		cmd := exec.CommandContext(ctx, path, cand.readArgs...)
 		cmd.Stdout = &stdout
 		cmd.Stderr = &stderr
 		if err := cmd.Run(); err != nil {

@@ -56,6 +56,19 @@ func TestX11BackendLive(t *testing.T) {
 	if err := b.Click(ctx, 500, 500, ButtonLeft, 2); err != nil {
 		t.Fatalf("Click: %v", err)
 	}
+	if err := b.MouseButton(ctx, 400, 400, ButtonLeft, true); err != nil {
+		t.Fatalf("MouseButton down: %v", err)
+	}
+	if err := b.MouseButton(ctx, 400, 400, ButtonLeft, false); err != nil {
+		t.Fatalf("MouseButton up: %v", err)
+	}
+	area, err := b.CaptureArea(ctx, shot.Bounds.Inset(100))
+	if err != nil {
+		t.Fatalf("CaptureArea: %v", err)
+	}
+	if area.Bounds().Dx() != 1080 || area.Bounds().Dy() != 520 {
+		t.Fatalf("unexpected CaptureArea size: %v", area.Bounds())
+	}
 	if err := b.Drag(ctx, 200, 200, 600, 400); err != nil {
 		t.Fatalf("Drag: %v", err)
 	}

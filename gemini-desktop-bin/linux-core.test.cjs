@@ -846,3 +846,86 @@ test('syncProxyEnvFromSystem propagates Chromium system proxy to env without ove
     assert.deepEqual(envErr, {});
   });
 });
+
+test('1.30.5 multi-account switch enters NEEDS_COOKIE_EXCHANGE and validates userAlias on completion', async t => {
+  const xdgConfig = makeTempDir(t, 'test-auth-switch-');
+  const authDir = path.join(xdgConfig, 'gemini-desktop');
+  fs.mkdirSync(authDir, {recursive: true});
+  const futureExp = Date.now() + 3600_000;
+  const requiredScopes = [
+    'openid',
+    'https://www.googleapis.com/auth/userinfo.email',
+    'https://www.googleapis.com/auth/userinfo.profile',
+    'https://www.googleapis.com/auth/assistant',
+    'https://www.googleapis.com/auth/experimentsandconfigs',
+    'https://www.googleapis.com/auth/cclog',
+    'https://www.googleapis.com/auth/supportcontent',
+    'https://www.googleapis.com/auth/drive',
+  ];
+  fs.writeFileSync(path.join(authDir, 'accounts.json'), JSON.stringify({
+    version: 1,
+    activeUserAlias: 'user1',
+    accounts: [
+      {
+        userAlias: 'user1',
+        credentialContext: 1,
+        gaiaId: 'gaia-1',
+        email: 'one@example.test',
+        refreshToken: 'rt-1',
+        accessToken: 'at-1',
+        accessTokenExpirationTimeMs: futureExp,
+        hasSigninCookies: true,
+        signinCookiesExpirationTimeMs: futureExp,
+        scopes: requiredScopes,
+      },
+      {
+        userAlias: 'user2',
+        credentialContext: 1,
+        gaiaId: 'gaia-2',
+        email: 'two@example.test',
+        refreshToken: 'rt-2',
+        accessToken: 'at-2',
+        accessTokenExpirationTimeMs: futureExp,
+        hasSigninCookies: false,
+        signinCookiesExpirationTimeMs: 0,
+        scopes: requiredScopes,
+      },
+    ],
+  }));
+
+  const savedXdg = process.env.XDG_CONFIG_HOME;
+  process.env.XDG_CONFIG_HOME = xdgConfig;
+  t.after(() => {
+    if (savedXdg === undefined) delete process.env.XDG_CONFIG_HOME;
+    else process.env.XDG_CONFIG_HOME = savedXdg;
+  });
+
+  const auth = loadAuthWithMocks(t, {electronMock: null});
+  await new Promise(resolve => auth.argoLib.initialize(() => resolve()));
+  assert.equal(auth.argoLib.getRuntimeAuthInfo().signinStatus, auth.SigninStatus.SIGNIN_STATUS_SIGNED_IN);
+
+  // Switching to an account with a valid accessToken but cleared cookies must require cookie exchange.
+  assert.equal(auth.argoLib.setActiveAccount('user2'), true);
+  assert.equal(auth.argoLib.getRuntimeAuthInfo().signinStatus, auth.SigninStatus.SIGNIN_STATUS_NEEDS_COOKIE_EXCHANGE);
+
+  // Completing cookie exchange for a stale userAlias must be ignored.
+  auth.argoLib.reportCookieExchangeComplete(futureExp, 'user1');
+  assert.equal(auth.argoLib.getRuntimeAuthInfo().signinStatus, auth.SigninStatus.SIGNIN_STATUS_NEEDS_COOKIE_EXCHANGE);
+
+  // Completing cookie exchange for the active userAlias transitions back to SIGNED_IN.
+  auth.argoLib.reportCookieExchangeComplete(futureExp, 'user2');
+  assert.equal(auth.argoLib.getRuntimeAuthInfo().signinStatus, auth.SigninStatus.SIGNIN_STATUS_SIGNED_IN);
+});
+
+test('1.30.5 linux-patches.json preserves narrow settings sidebar width and wires CUA/Wayland fixes', () => {
+  const rules = JSON.parse(fs.readFileSync(path.join(__dirname, 'linux-patches.json'), 'utf8'));
+  const byId = new Map(rules.map(r => [r.id, r]));
+
+  const narrowRule = byId.get('linux-narrow-settings-layout');
+  assert.ok(narrowRule, 'missing linux-narrow-settings-layout');
+  assert.match(narrowRule.fix, /@media \(max-width:560px\)\{.*\.sidebar\{width:100%;/);
+  assert.doesNotMatch(narrowRule.fix, /max-width:760px/);
+
+  assert.ok(byId.get('linux-connector-disconnect-cua-reset'), 'missing linux-connector-disconnect-cua-reset');
+  assert.ok(byId.get('linux-minichat-wayland-plain-shape'), 'missing linux-minichat-wayland-plain-shape');
+});

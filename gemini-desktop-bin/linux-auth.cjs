@@ -197,7 +197,11 @@ function getAppVersion() {
     const ver = getElectron()?.app?.getVersion?.();
     if (ver && typeof ver === 'string' && ver.trim()) return ver.trim();
   } catch {}
-  return '1.25.1';
+  try {
+    const pkg = require('../package.json');
+    if (pkg && typeof pkg.version === 'string' && pkg.version.trim()) return pkg.version.trim();
+  } catch {}
+  return '1.30.5';
 }
 
 function isTruthyEnv(name) {
@@ -1786,7 +1790,7 @@ const argoLib = {
       }
       signinStatus = SigninStatus.SIGNIN_STATUS_NEEDS_BROWSER_OAUTH;
     } else if (target.accessToken && Number(target.accessTokenExpirationTimeMs) > now + TOKEN_VALID_MARGIN_MS) {
-      signinStatus = SigninStatus.SIGNIN_STATUS_SIGNED_IN;
+      signinStatus = SigninStatus.SIGNIN_STATUS_NEEDS_COOKIE_EXCHANGE;
       scheduleProactiveTimers();
     } else if (target.refreshToken) {
       signinStatus = SigninStatus.SIGNIN_STATUS_NEEDS_ACCESS_TOKEN_REFRESH;

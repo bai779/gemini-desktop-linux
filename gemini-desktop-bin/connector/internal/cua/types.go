@@ -17,7 +17,10 @@ const (
 	ErrCodeUserStopped         = "USER_STOPPED"
 	ErrCodeClientTimeout       = "CLIENT_TIMEOUT"
 	ErrCodeUnknownOperation    = "UNKNOWN_OPERATION"
-	ErrCodeExecutionFailed     = "EXECUTION_FAILED"
+	ErrCodeStaleState          = "STALE_STATE"
+	ErrCodeAppNotRunning       = "APP_NOT_RUNNING"
+	ErrCodeOther               = "OTHER"
+	ErrCodeExecutionFailed     = ErrCodeOther
 )
 
 // ErrWindowInfoUnavailable indicates the active display backend or compositor
@@ -74,6 +77,10 @@ type boundsProvider interface {
 	ScreenBounds(ctx context.Context) (image.Rectangle, error)
 }
 
+type areaCaptureBackend interface {
+	CaptureArea(ctx context.Context, rect image.Rectangle) (*image.RGBA, error)
+}
+
 type pointerButtonBackend interface {
 	MouseButton(ctx context.Context, normX, normY int, btn MouseButton, down bool) error
 }
@@ -85,6 +92,23 @@ type clipboardBackend interface {
 
 type fileOpenerBackend interface {
 	OpenFile(ctx context.Context, path string) error
+}
+
+// A11yNode represents a single accessibility tree node collected for read_screen / read_som.
+type A11yNode struct {
+	Depth     int
+	Role      string
+	Name      string
+	Value     string
+	Rect      image.Rectangle
+	Offscreen bool
+	Password  bool
+	Enabled   bool
+}
+
+type a11yBackend interface {
+	WalkWindowA11y(ctx context.Context, win WindowInfo) ([]A11yNode, error)
+	IsPasswordAt(ctx context.Context, px, py int) (bool, error)
 }
 
 // CaptureData holds a raw RGBA desktop screenshot and its logical coordinate bounds.
