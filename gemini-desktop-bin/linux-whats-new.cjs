@@ -124,7 +124,7 @@ function resolveCurrentReleaseKey(notesData = loadReleaseNotes(), currentVersion
   return tag || curVer;
 }
 
-function readState(stateFile) {
+function readState(stateFile = defaultStateFile()) {
   try {
     const raw = fs.readFileSync(stateFile, 'utf8');
     const parsed = JSON.parse(raw);
