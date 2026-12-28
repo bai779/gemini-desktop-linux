@@ -3,6 +3,115 @@
   "repoUrl": "https://github.com/xxnuo/gemini-desktop-linux",
   "releases": [
     {
+      "tag": "v1.28.7-4",
+      "version": "1.28.7",
+      "pkgrel": 4,
+      "previousTag": "v1.28.7-3",
+      "date": "2026-12-28",
+      "title": {
+        "zh_CN": "原生 ARM64 发行包、连接器系统代理同步、Wayland CUA 串流与更新弹窗修复",
+        "zh_TW": "原生 ARM64 發行套件、連接器系統代理同步、Wayland CUA 串流與更新彈窗修復",
+        "en": "Native ARM64 Packages, Connector System Proxy, Wayland CUA Stream & What's New Fix"
+      },
+      "summary": {
+        "zh_CN": "新增原生 ARM64（aarch64）.deb/.rpm/AppImage 构建与发布；自动将 Chromium 系统代理同步给 gemini-connector 子进程；修复 Wayland RemoteDesktop + ScreenCast 组合会话因无效参数导致无法获取串流的问题；修复更新日志弹窗每次启动都重复弹出的问题，并补全 Arch PKGBUILD 可选依赖。",
+        "zh_TW": "新增原生 ARM64（aarch64）.deb/.rpm/AppImage 建置與發布；自動將 Chromium 系統代理同步給 gemini-connector 子程序；修復 Wayland RemoteDesktop + ScreenCast 組合工作階段因無效參數導致無法取得串流的問題；修復更新日誌彈窗每次啟動都重複彈出的問題，並補全 Arch PKGBUILD 選用相依。",
+        "en": "Adds native ARM64 (aarch64) .deb/.rpm/AppImage builds to releases, propagates Chromium system proxy settings to gemini-connector, fixes Wayland RemoteDesktop + ScreenCast SelectSources InvalidArgument errors, fixes the What's New dialog reappearing on every launch, and lists python in Arch PKGBUILD optdepends."
+      },
+      "highlights": [
+        {
+          "title": {
+            "zh_CN": "修复更新日志窗口每次启动重复弹出",
+            "zh_TW": "修復更新日誌視窗每次啟動重複彈出",
+            "en": "Fix What's New Dialog Reappearing on Every Launch"
+          },
+          "desc": {
+            "zh_CN": "修正 linux-whats-new.cjs 中 readState() 缺少默认路径参数的问题，现在已读版本会被正确读取，仅在更新至新版本后自动弹出一次。",
+            "zh_TW": "修正 linux-whats-new.cjs 中 readState() 缺少預設路徑參數的問題，現在已讀版本會被正確讀取，僅在更新至新版本後自動彈出一次。",
+            "en": "Defaults readState() in linux-whats-new.cjs to defaultStateFile() so seen release tags are loaded properly and the dialog only auto-opens once after upgrading to a newer version."
+          },
+          "location": {
+            "zh_CN": "设置 → 关于 → 更新内容与功能指南",
+            "zh_TW": "設定 → 關於 → 更新內容與功能指南",
+            "en": "Settings → About → What's New & Feature Guide"
+          },
+          "target": {
+            "tab": "about",
+            "elementId": "linux-about-whats-new-item"
+          }
+        },
+        {
+          "title": {
+            "zh_CN": "将桌面系统代理自动同步至 gemini-connector",
+            "zh_TW": "將桌面系統代理自動同步至 gemini-connector",
+            "en": "Propagate Chromium System Proxy to gemini-connector"
+          },
+          "desc": {
+            "zh_CN": "从桌面图标启动且未设置 shell 代理环境变量时，通过 session.defaultSession.resolveProxy() 读取 GNOME/KDE 系统代理、PAC 或 --proxy-server 并注入 HTTPS_PROXY/HTTP_PROXY 与默认本地 NO_PROXY，不覆盖显式环境变量（PR #18）。",
+            "zh_TW": "從桌面圖示啟動且未設定 shell 代理環境變數時，透過 session.defaultSession.resolveProxy() 讀取 GNOME/KDE 系統代理、PAC 或 --proxy-server 並注入 HTTPS_PROXY/HTTP_PROXY 與預設本機 NO_PROXY，不覆蓋顯式環境變數（PR #18）。",
+            "en": "Queries session.defaultSession.resolveProxy() on startup when no explicit proxy env vars are set, populating HTTPS_PROXY/HTTP_PROXY and loopback NO_PROXY so desktop-launched gemini-connector honors GNOME/KDE/PAC/--proxy-server proxies (PR #18)."
+          },
+          "location": {
+            "zh_CN": "设置 → Tasks（后台连接器网络）",
+            "zh_TW": "設定 → Tasks（背景連接器網路）",
+            "en": "Settings → Tasks (connector networking)"
+          },
+          "target": {
+            "tab": "tasks"
+          }
+        },
+        {
+          "title": {
+            "zh_CN": "修复 Wayland Computer Use 组合会话 ScreenCast 串流失败",
+            "zh_TW": "修復 Wayland Computer Use 組合工作階段 ScreenCast 串流失敗",
+            "en": "Fix Wayland Computer Use ScreenCast Stream Attachment"
+          },
+          "desc": {
+            "zh_CN": "在 RemoteDesktop + ScreenCast 组合会话中移除 ScreenCast.SelectSources 的 persist_mode 与 restore_token（仅保留在 RemoteDesktop.SelectDevices），避免 xdg-desktop-portal 返回 InvalidArgument 导致指针操作无串流可用（PR #15）。",
+            "zh_TW": "在 RemoteDesktop + ScreenCast 組合工作階段中移除 ScreenCast.SelectSources 的 persist_mode 與 restore_token（僅保留在 RemoteDesktop.SelectDevices），避免 xdg-desktop-portal 回傳 InvalidArgument 導致指標操作無串流可用（PR #15）。",
+            "en": "Omits persist_mode and restore_token from ScreenCast.SelectSources on combined RemoteDesktop sessions (keeping them on SelectDevices), preventing xdg-desktop-portal InvalidArgument rejections that broke pointer actions (PR #15)."
+          },
+          "location": {
+            "zh_CN": "设置 → Tasks → 控制电脑",
+            "zh_TW": "設定 → Tasks → 控制電腦",
+            "en": "Settings → Tasks → Control computer"
+          },
+          "target": {
+            "tab": "tasks",
+            "elementId": "computer-use-setting-item"
+          }
+        },
+        {
+          "title": {
+            "zh_CN": "新增原生 ARM64（aarch64）Linux 发行包",
+            "zh_TW": "新增原生 ARM64（aarch64）Linux 發行套件",
+            "en": "Native ARM64 (aarch64) Linux Release Packages"
+          },
+          "desc": {
+            "zh_CN": "参数化 scripts/build.sh 以支持 x86_64 与 aarch64，并在 GitHub Release 工作流中并行构建 arm64 .deb、aarch64 .rpm 与 aarch64 AppImage（PR #17）。",
+            "zh_TW": "參數化 scripts/build.sh 以支援 x86_64 與 aarch64，並在 GitHub Release 工作流程中平行建置 arm64 .deb、aarch64 .rpm 與 aarch64 AppImage（PR #17）。",
+            "en": "Parameterizes scripts/build.sh for x86_64 and aarch64 and adds an ubuntu-24.04-arm matrix job to publish native arm64 .deb, aarch64 .rpm, and aarch64 AppImage assets in GitHub Releases (PR #17)."
+          },
+          "location": {
+            "zh_CN": "GitHub Releases（aarch64 / arm64 资产）",
+            "zh_TW": "GitHub Releases（aarch64 / arm64 資產）",
+            "en": "GitHub Releases (aarch64 / arm64 assets)"
+          }
+        }
+      ],
+      "notes": {
+        "zh_CN": [
+          "Arch Linux PKGBUILD 已在 optdepends 中补充 python 以通过 namcap 检查。"
+        ],
+        "zh_TW": [
+          "Arch Linux PKGBUILD 已在 optdepends 中補充 python 以通過 namcap 檢查。"
+        ],
+        "en": [
+          "Arch Linux PKGBUILD now lists python in optdepends for clean namcap verification."
+        ]
+      }
+    },
+    {
       "tag": "v1.28.7-3",
       "version": "1.28.7",
       "pkgrel": 3,

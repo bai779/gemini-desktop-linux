@@ -435,6 +435,14 @@ make test
 | `db73f65` | 2026-12-24 | Speak to Window | 遵循 `speakToWindowEnabled` 快捷键门控并使用 Wayland `data-control` 剪贴板回退（Issue #8） |
 | `10403b6` | 2026-12-24 | Wayland 共享 | 复用持久化 ScreenCast Portal 流按需截帧，支持 Python 路径解析与 `desktopCapturer` 回退（PR #9） |
 | `53c8e4a` | 2026-12-24 | 集成 / 文档 | 同步 `build.sh` 测试列表、`.SRCINFO`、功能指南与 README |
+| `8c43c10` | 2026-12-24 | 发布准备 | 更新 README 变更记录并准备 `v1.28.7-3` 更新说明 |
+| `51e77fb` | 2026-12-24 | 版本发布 | 发布版本更新至 `v1.28.7-3` |
+| `a4c8658` | 2026-12-24 | 打包 | 在 `PKGBUILD` `optdepends` 中列出 `python` 以通过 `namcap` 检查 |
+| `69f72a6` | 2026-12-28 | Wayland CUA | 组合 RemoteDesktop 会话中移除 `ScreenCast.SelectSources` 的 `persist_mode` 与 `restore_token`（PR #15） |
+| `c3f98af` | 2026-12-28 | 构建 | 参数化 `scripts/build.sh` 支持 `x86_64` 与 `aarch64`（PR #17） |
+| `41f70b7` | 2026-12-28 | CI / 发布 | 在 `release.yml` 中增加原生 `aarch64` 打包矩阵（PR #17） |
+| `133455f` | 2026-12-28 | 连接器 | 将 Chromium 系统代理环境变量同步至 `gemini-connector`（PR #18） |
+| `e5e94aa` | 2026-12-28 | 应用内指南 | 修复 `readState()` 缺少默认路径导致更新日志窗口每次启动都弹出的问题 |
 
 </details>
 

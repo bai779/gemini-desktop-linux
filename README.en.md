@@ -435,6 +435,14 @@ The notes below summarize the Linux porting work and feature changes since `7595
 | `db73f65` | 2026-12-24 | Speak to Window | Honor `speakToWindowEnabled` shortcut gate and use Wayland `data-control` clipboard fallback (Issue #8) |
 | `10403b6` | 2026-12-24 | Wayland Capture | Reuse persistent ScreenCast Portal stream with Python resolution and `desktopCapturer` fallback (PR #9) |
 | `53c8e4a` | 2026-12-24 | Integration / Docs | Sync `build.sh` test list, `.SRCINFO`, feature guide, and READMEs |
+| `8c43c10` | 2026-12-24 | Release Prep | Update README change history and prepare `v1.28.7-3` notes |
+| `51e77fb` | 2026-12-24 | Release | Bump release to `v1.28.7-3` |
+| `a4c8658` | 2026-12-24 | Packaging | List `python` in `PKGBUILD` `optdepends` for `namcap` |
+| `69f72a6` | 2026-12-28 | Wayland CUA | Omit `persist_mode` and `restore_token` from `ScreenCast.SelectSources` on combined RemoteDesktop sessions (PR #15) |
+| `c3f98af` | 2026-12-28 | Build | Parameterize `scripts/build.sh` for `x86_64` and `aarch64` (PR #17) |
+| `41f70b7` | 2026-12-28 | CI / Release | Add native `aarch64` build matrix to `release.yml` (PR #17) |
+| `133455f` | 2026-12-28 | Connector | Propagate Chromium system proxy env to `gemini-connector` (PR #18) |
+| `e5e94aa` | 2026-12-28 | In-App Guide | Default `readState()` path so What's New only auto-opens after updates |
 
 </details>
 

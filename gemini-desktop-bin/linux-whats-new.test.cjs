@@ -82,8 +82,8 @@ test('buildLocalizedPayload localizes release-notes.json for zh_CN, zh_TW, and e
 
   assert.equal(zh.locale, 'zh_CN');
   assert.equal(zh.mode, 'upgrade');
-  assert.equal(zh.currentRelease.tag, 'v1.28.7-3');
-  assert.equal(wn.resolveCurrentReleaseKey(data, '1.28.7'), 'v1.28.7-3');
+  assert.equal(zh.currentRelease.tag, 'v1.28.7-4');
+  assert.equal(wn.resolveCurrentReleaseKey(data, '1.28.7'), 'v1.28.7-4');
   assert.match(zh.labels.dialog_title_upgrade, /已更新/);
   assert.equal(zh.labels.tab_whats_new, '本次更新');
   assert.equal(zh.labels.tab_guide, 'Linux 专属功能');
