@@ -1727,6 +1727,7 @@ const argoLib = {
             result = {
               status: {ok: true, code: 0},
               data: {
+                userAlias: targetAlias,
                 signinUrl: parsed.cookie_url,
                 expirationTimeMs: Date.now() + ttlMs,
               },
@@ -1743,7 +1744,10 @@ const argoLib = {
     })();
   },
 
-  reportCookieExchangeComplete(expirationTimeMs) {
+  reportCookieExchangeComplete(expirationTimeMs, userAlias) {
+    if (typeof userAlias === 'string' && userAlias && userAlias !== activeUserAlias) {
+      return;
+    }
     cookieRetryAttempt = 0;
     clearCookieRetryTimer();
     setProactiveCookieRefresh(false);

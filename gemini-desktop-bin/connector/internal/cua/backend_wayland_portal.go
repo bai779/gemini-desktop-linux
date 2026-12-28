@@ -884,6 +884,25 @@ func (b *WaylandPortalBackend) Click(ctx context.Context, normX, normY int, btn 
 	return nil
 }
 
+func (b *WaylandPortalBackend) MouseButton(ctx context.Context, normX, normY int, btn MouseButton, down bool) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if err := b.ensureSessionLocked(ctx); err != nil {
+		return err
+	}
+	if normX >= 0 && normY >= 0 {
+		if err := b.moveLocked(normX, normY); err != nil {
+			return err
+		}
+	}
+	state := uint32(0)
+	if down {
+		state = 1
+	}
+	obj := b.conn.Object(portalBusName, portalObjPath)
+	return obj.Call(portalRemoteDesktop+".NotifyPointerButton", 0, b.sessionPath, map[string]dbus.Variant{}, evdevMouseButton(btn), state).Err
+}
+
 func (b *WaylandPortalBackend) Drag(ctx context.Context, startX, startY, endX, endY int) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()

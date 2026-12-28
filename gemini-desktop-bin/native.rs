@@ -25,6 +25,16 @@ pub struct Bounds {
 }
 
 #[napi(object)]
+#[derive(Default, Clone)]
+pub struct WindowBounds {
+    pub hwnd: String,
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+#[napi(object)]
 #[derive(Default)]
 pub struct AppInfo {
     pub app_name: String,
@@ -498,6 +508,21 @@ pub fn get_gemini_local_app_data_directory() -> String {
 #[napi]
 pub fn get_foreground_window_hwnd() -> String {
     get_foreground_app_info().hwnd
+}
+
+#[napi]
+pub fn get_foreground_window_bounds() -> Option<WindowBounds> {
+    let info = get_foreground_app_info();
+    if info.hwnd.is_empty() && info.bounds.width <= 0 && info.bounds.height <= 0 {
+        return None;
+    }
+    Some(WindowBounds {
+        hwnd: info.hwnd,
+        x: info.bounds.x,
+        y: info.bounds.y,
+        width: info.bounds.width,
+        height: info.bounds.height,
+    })
 }
 
 #[napi]

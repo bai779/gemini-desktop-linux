@@ -3,6 +3,80 @@
   "repoUrl": "https://github.com/xxnuo/gemini-desktop-linux",
   "releases": [
     {
+      "tag": "v1.30.5-1",
+      "version": "1.30.5",
+      "pkgrel": 1,
+      "previousTag": "v1.28.7-4",
+      "date": "2026-12-28",
+      "title": {
+        "zh_CN": "跟进上游 1.30.5：CUA 工具扩展、多账号 Cookie 校验与设置页响应式优化",
+        "zh_TW": "跟進上游 1.30.5：CUA 工具擴充、多帳號 Cookie 驗證與設定頁響應式最佳化",
+        "en": "Upstream 1.30.5: Expanded CUA Tools, Multi-Account Cookie Guard & Responsive Settings"
+      },
+      "summary": {
+        "zh_CN": "同步上游 Gemini Desktop 1.30.5，重新适配全部 Linux 主进程与设置补丁；扩展 Linux CUA 连接器以支持 mouse_down/mouse_up、get_clipboard/set_clipboard 与 open_file 并兼容 Live CUA IPC 指令；同步多账号 Cookie 交换 userAlias 校验与原生 getForegroundWindowBounds 导出。",
+        "zh_TW": "同步上游 Gemini Desktop 1.30.5，重新適配全部 Linux 主程序與設定補丁；擴充 Linux CUA 連接器以支援 mouse_down/mouse_up、get_clipboard/set_clipboard 與 open_file 並相容 Live CUA IPC 指令；同步多帳號 Cookie 交換 userAlias 驗證與原生 getForegroundWindowBounds 匯出。",
+        "en": "Upgrades the upstream base to Gemini Desktop 1.30.5 with updated ast-grep patches, extends Linux CUA with mouse_down/mouse_up, get_clipboard/set_clipboard, and open_file plus Live CUA IPC compatibility, adds userAlias validation to multi-account cookie exchange, and exports getForegroundWindowBounds in the native addon."
+      },
+      "highlights": [
+        {
+          "title": {
+            "zh_CN": "适配上游 1.30.5（MiniChat 形状感知、设置页窄屏响应与多账号 Cookie 校验）",
+            "zh_TW": "適配上游 1.30.5（MiniChat 形狀感知、設定頁窄螢幕響應與多帳號 Cookie 驗證）",
+            "en": "Upstream 1.30.5 Base (MiniChat Shape Awareness, Responsive Settings & Cookie Guard)"
+          },
+          "desc": {
+            "zh_CN": "完整重适配 104 条 ast-grep 补丁规则与压缩符号映射，并在 linux-auth.cjs 中为 startCookieExchange / reportCookieExchangeComplete 补齐 userAlias 校验，防止切换账号时的过期 Cookie 竞态。",
+            "zh_TW": "完整重適配 104 條 ast-grep 補丁規則與壓縮符號對應，並在 linux-auth.cjs 中為 startCookieExchange / reportCookieExchangeComplete 補齊 userAlias 驗證，防止切換帳號時的過期 Cookie 競態。",
+            "en": "Re-targets all 104 ast-grep patches and minified bindings to 1.30.5, and adds userAlias tracking to startCookieExchange and reportCookieExchangeComplete in linux-auth.cjs to prevent stale cookie races across account switches."
+          },
+          "location": {
+            "zh_CN": "主窗口、MiniChat 与设置页",
+            "zh_TW": "主視窗、MiniChat 與設定頁",
+            "en": "Main window, MiniChat & Settings"
+          },
+          "target": {
+            "tab": "general"
+          }
+        },
+        {
+          "title": {
+            "zh_CN": "Linux CUA 扩展新工具与 Live CUA 协议兼容",
+            "zh_TW": "Linux CUA 擴充新工具與 Live CUA 協定相容",
+            "en": "Expanded Linux CUA Tools & Live CUA IPC Compatibility"
+          },
+          "desc": {
+            "zh_CN": "在 gemini-connector 中新增 mouse_down、mouse_up（支持中断自动释放按住的鼠标键）、get_clipboard、set_clipboard（64 KiB 与安全文本校验）及 open_file（路径穿越与敏感路径拦截），同时识别 Live CUA IPC 命令与 read_screen/read_som/click_element 结构化降级响应。",
+            "zh_TW": "在 gemini-connector 中新增 mouse_down、mouse_up（支援中斷自動釋放按住的滑鼠鍵）、get_clipboard、set_clipboard（64 KiB 與安全文字檢查）及 open_file（路徑穿越與敏感路徑攔截），同時識別 Live CUA IPC 指令與 read_screen/read_som/click_element 結構化降級回應。",
+            "en": "Adds mouse_down, mouse_up (with held-button release on cancel), get_clipboard, set_clipboard (64 KiB & safe-text checks), and open_file (traversal & sensitive-path blocking) to gemini-connector, plus Live CUA IPC compatibility and structured UNSUPPORTED_PLATFORM replies for read_screen/read_som/click_element."
+          },
+          "location": {
+            "zh_CN": "设置 → Tasks → 控制电脑",
+            "zh_TW": "設定 → Tasks → 控制電腦",
+            "en": "Settings → Tasks → Control computer"
+          },
+          "target": {
+            "tab": "tasks",
+            "elementId": "computer-use-setting-item"
+          }
+        }
+      ],
+      "notes": {
+        "zh_CN": [
+          "原生插件 native.rs 新增 getForegroundWindowBounds 导出，对齐上游 1.30.5 全部 56 项 N-API 符号。",
+          "read_screen / read_som / click_element（AT-SPI2 无障碍树与 Set-of-Mark 标注）暂返回 UNSUPPORTED_PLATFORM，后续按需补齐。"
+        ],
+        "zh_TW": [
+          "原生外掛 native.rs 新增 getForegroundWindowBounds 匯出，對齊上游 1.30.5 全部 56 項 N-API 符號。",
+          "read_screen / read_som / click_element（AT-SPI2 無障礙樹與 Set-of-Mark 標註）暫回傳 UNSUPPORTED_PLATFORM，後續按需補齊。"
+        ],
+        "en": [
+          "native.rs now exports getForegroundWindowBounds for full 56-symbol N-API parity with upstream 1.30.5.",
+          "read_screen, read_som, and click_element currently return structured UNSUPPORTED_PLATFORM responses until an AT-SPI2/SoM backend is added."
+        ]
+      }
+    },
+    {
       "tag": "v1.28.7-4",
       "version": "1.28.7",
       "pkgrel": 4,

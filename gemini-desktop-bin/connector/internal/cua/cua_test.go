@@ -5,9 +5,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"image/jpeg"
+	"io"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -40,9 +43,12 @@ type fakeBackend struct {
 	launchErr    error
 	lastScroll   ScrollDirection
 	lastClicks   int
-	lastClickBtn MouseButton
-	lastRepeats  int
-	lastCoords   [4]int
+	lastClickBtn  MouseButton
+	lastRepeats   int
+	lastCoords    [4]int
+	clipboardText string
+	openedFiles   []string
+	mouseEvents   []string
 }
 
 func newFakeBackend(w, h int) *fakeBackend {
@@ -780,5 +786,106 @@ func TestKeyLookupAndUnicodeKeysym(t *testing.T) {
 	wantScript := "type hello\nkey enter\ntype click left\nkey enter\ntype world"
 	if gotScript != wantScript {
 		t.Fatalf("formatDotoolTypeScript = %q, want %q", gotScript, wantScript)
+	}
+}
+
+func (f *fakeBackend) MouseButton(_ context.Context, normX, normY int, btn MouseButton, down bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	state := "up"
+	if down {
+		state = "down"
+	}
+	f.mouseEvents = append(f.mouseEvents, fmt.Sprintf("%s:%s@%d,%d", btn, state, normX, normY))
+	return nil
+}
+
+func (f *fakeBackend) GetClipboard(_ context.Context) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.clipboardText, nil
+}
+
+func (f *fakeBackend) SetClipboard(_ context.Context, text string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.clipboardText = text
+	return nil
+}
+
+func (f *fakeBackend) OpenFile(_ context.Context, path string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.openedFiles = append(f.openedFiles, path)
+	return nil
+}
+
+func TestDispatcher1305Tools(t *testing.T) {
+	fb := newFakeBackend(1280, 720)
+	d := NewDispatcher(fb, log.New(io.Discard, "", 0))
+	d.SetSettleDelay(0)
+
+	// mouse_down / mouse_up + ReleaseHeldKeys releasing held mouse buttons.
+	res := d.Execute(context.Background(), "mouse_down", map[string]any{"x": 100, "y": 200, "button": "right"})
+	if res["success"] != "true" || res["button"] != "right" {
+		t.Fatalf("mouse_down failed: %#v", res)
+	}
+	d.ReleaseHeldKeys(context.Background())
+	if len(fb.mouseEvents) != 2 || fb.mouseEvents[0] != "right:down@100,200" || fb.mouseEvents[1] != "right:up@-1,-1" {
+		t.Fatalf("unexpected mouseEvents after ReleaseHeldKeys: %#v", fb.mouseEvents)
+	}
+	res = d.Execute(context.Background(), "mouse_up", map[string]any{"x": 150, "y": 250})
+	if res["success"] != "true" || res["button"] != "left" {
+		t.Fatalf("mouse_up failed: %#v", res)
+	}
+
+	// set_clipboard / get_clipboard + size & safety checks.
+	res = d.Execute(context.Background(), "set_clipboard", map[string]any{"text": "hello 你好"})
+	if res["success"] != "true" || res["characters_set"] != "8" {
+		t.Fatalf("set_clipboard failed: %#v", res)
+	}
+	res = d.Execute(context.Background(), "get_clipboard", nil)
+	if res["success"] != "true" || res["text"] != "hello 你好" || res["length"] != "8" || res["truncated"] != "false" {
+		t.Fatalf("get_clipboard failed: %#v", res)
+	}
+	res = d.Execute(context.Background(), "set_clipboard", map[string]any{"text": strings.Repeat("a", MaxClipboardBytes+1)})
+	if res["success"] != "false" || res["error_code"] != ErrCodeInvalidParams {
+		t.Fatalf("expected INVALID_PARAMS for oversized clipboard, got %#v", res)
+	}
+	res = d.Execute(context.Background(), "set_clipboard", map[string]any{"text": "javascript:alert(1)"})
+	if res["success"] != "false" || res["error_code"] != ErrCodeSecurityBlocked {
+		t.Fatalf("expected SECURITY_BLOCKED for script URI clipboard, got %#v", res)
+	}
+
+	// open_file allowed vs blocked paths.
+	dir := t.TempDir()
+	okFile := filepath.Join(dir, "notes.txt")
+	if err := os.WriteFile(okFile, []byte("hi"), 0o600); err != nil {
+		t.Fatalf("write okFile: %v", err)
+	}
+	res = d.Execute(context.Background(), "open_file", map[string]any{"path": okFile})
+	if res["success"] != "true" || len(fb.openedFiles) != 1 {
+		t.Fatalf("open_file failed: %#v (opened=%#v)", res, fb.openedFiles)
+	}
+	envFile := filepath.Join(dir, ".env")
+	if err := os.WriteFile(envFile, []byte("SECRET=1"), 0o600); err != nil {
+		t.Fatalf("write envFile: %v", err)
+	}
+	for _, blocked := range []string{"/etc/passwd", envFile, dir + "/../notes.txt", "file:///etc/passwd"} {
+		res = d.Execute(context.Background(), "open_file", map[string]any{"path": blocked})
+		if res["success"] != "false" || res["error_code"] != ErrCodeSecurityBlocked {
+			t.Fatalf("open_file(%q) = %#v, want SECURITY_BLOCKED", blocked, res)
+		}
+	}
+
+	// read_screen / read_som / click_element recognized with UNSUPPORTED_PLATFORM.
+	for _, tool := range []string{"read_screen", "read_som", "click_element"} {
+		if !IsToolName(tool) {
+			t.Fatalf("IsToolName(%q) = false, want true", tool)
+		}
+		res = d.Execute(context.Background(), tool, nil)
+		if res["success"] != "false" || res["error_code"] != ErrCodeUnsupportedPlatform {
+			t.Fatalf("%s = %#v, want UNSUPPORTED_PLATFORM", tool, res)
+		}
 	}
 }

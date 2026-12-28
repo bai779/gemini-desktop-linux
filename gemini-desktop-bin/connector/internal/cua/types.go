@@ -1,5 +1,5 @@
 // Package cua implements the Linux Computer Use Agent (CAPABILITY_CLIENT_CUA_VISUAL_TOOLS = 492)
-// with pure-Go X11 and Wayland backends aligned with Gemini Desktop 1.28.7.
+// with pure-Go X11 and Wayland backends aligned with Gemini Desktop 1.30.5.
 package cua
 
 import (
@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// Error codes matching upstream 1.28.7 GeminiConnector.exe.
+// Error codes matching upstream 1.30.5 GeminiConnector.exe.
 const (
 	ErrCodeInvalidParams       = "INVALID_PARAMS"
 	ErrCodeSecurityBlocked     = "SECURITY_BLOCKED"
@@ -72,6 +72,19 @@ type WindowInfo struct {
 
 type boundsProvider interface {
 	ScreenBounds(ctx context.Context) (image.Rectangle, error)
+}
+
+type pointerButtonBackend interface {
+	MouseButton(ctx context.Context, normX, normY int, btn MouseButton, down bool) error
+}
+
+type clipboardBackend interface {
+	GetClipboard(ctx context.Context) (string, error)
+	SetClipboard(ctx context.Context, text string) error
+}
+
+type fileOpenerBackend interface {
+	OpenFile(ctx context.Context, path string) error
 }
 
 // CaptureData holds a raw RGBA desktop screenshot and its logical coordinate bounds.

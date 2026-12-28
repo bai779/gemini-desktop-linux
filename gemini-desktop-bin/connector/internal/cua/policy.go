@@ -5,7 +5,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 )
+
+// MaxClipboardBytes matches upstream 1.30.5 64 KiB clipboard limit.
+const MaxClipboardBytes = 64 * 1024
 
 var (
 	blockedPasswordManagers = []string{
@@ -538,4 +542,146 @@ func CheckAppNameAllowed(raw string) error {
 		}
 	}
 	return checkBlockedAppCandidates(trimmed)
+}
+
+// CheckClipboardWriteAllowed validates text written via set_clipboard (1.30.5 parity: <=64 KiB, valid UTF-8, safe text).
+func CheckClipboardWriteAllowed(text string) error {
+	if len(text) > MaxClipboardBytes {
+		return &PolicyError{
+			Code:    ErrCodeInvalidParams,
+			Message: fmt.Sprintf("clipboard text exceeds maximum size of %d bytes", MaxClipboardBytes),
+		}
+	}
+	if !utf8.ValidString(text) {
+		return &PolicyError{
+			Code:    ErrCodeInvalidParams,
+			Message: "clipboard text must be valid UTF-8",
+		}
+	}
+	return CheckTypedTextAllowed(text)
+}
+
+var restrictedOpenFileDirs = []string{
+	"/etc",
+	"/proc",
+	"/sys",
+	"/dev",
+	"/boot",
+	"/root",
+	"/sbin",
+	"/usr/sbin",
+	"/var/lib",
+}
+
+var restrictedOpenFilePathSegments = map[string]bool{
+	".ssh":   true,
+	".gnupg": true,
+	".aws":   true,
+	".kube":  true,
+}
+
+var restrictedOpenFileNames = map[string]bool{
+	".env":            true,
+	".netrc":          true,
+	".npmrc":          true,
+	".pypirc":         true,
+	"id_rsa":          true,
+	"id_ed25519":      true,
+	"id_ecdsa":        true,
+	"id_dsa":          true,
+	"authorized_keys": true,
+	"known_hosts":     true,
+}
+
+func isRestrictedOpenFilePath(p string) string {
+	clean := filepath.Clean(p)
+	for _, dir := range restrictedOpenFileDirs {
+		if clean == dir || strings.HasPrefix(clean, dir+"/") {
+			return fmt.Sprintf("opening files in restricted directory %q is blocked", dir)
+		}
+	}
+	base := strings.ToLower(filepath.Base(clean))
+	if restrictedOpenFileNames[base] || strings.HasPrefix(base, ".env.") {
+		return fmt.Sprintf("opening sensitive file %q is blocked", filepath.Base(clean))
+	}
+	for seg := range strings.SplitSeq(clean, "/") {
+		if restrictedOpenFilePathSegments[strings.ToLower(seg)] {
+			return fmt.Sprintf("opening files inside sensitive directory %q is blocked", seg)
+		}
+	}
+	return ""
+}
+
+// CheckOpenFilePathAllowed validates a local path for open_file and returns the resolved path.
+func CheckOpenFilePathAllowed(raw string) (string, error) {
+	for _, r := range raw {
+		if r < 0x20 || r == 0x7f {
+			return "", &PolicyError{
+				Code:    ErrCodeInvalidParams,
+				Message: "path must not contain NUL or control characters",
+			}
+		}
+	}
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", &PolicyError{
+			Code:    ErrCodeInvalidParams,
+			Message: "missing required argument path",
+		}
+	}
+	if strings.Contains(trimmed, "://") {
+		return "", &PolicyError{
+			Code:    ErrCodeSecurityBlocked,
+			Message: "open_file requires a local file path, not a URI",
+		}
+	}
+	normSlash := strings.ReplaceAll(trimmed, `\`, "/")
+	for seg := range strings.SplitSeq(normSlash, "/") {
+		if seg == ".." {
+			return "", &PolicyError{
+				Code:    ErrCodeSecurityBlocked,
+				Message: "open_file path must not contain path traversal segments",
+			}
+		}
+	}
+	absPath, err := filepath.Abs(trimmed)
+	if err != nil {
+		return "", &PolicyError{
+			Code:    ErrCodeInvalidParams,
+			Message: fmt.Sprintf("invalid file path: %v", err),
+		}
+	}
+	if reason := isRestrictedOpenFilePath(absPath); reason != "" {
+		return "", &PolicyError{Code: ErrCodeSecurityBlocked, Message: reason}
+	}
+	resolved, err := filepath.EvalSymlinks(absPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", &PolicyError{
+				Code:    ErrCodeInvalidParams,
+				Message: fmt.Sprintf("file does not exist: %s", trimmed),
+			}
+		}
+		return "", &PolicyError{
+			Code:    ErrCodeExecutionFailed,
+			Message: fmt.Sprintf("resolving path %q: %v", trimmed, err),
+		}
+	}
+	if reason := isRestrictedOpenFilePath(resolved); reason != "" {
+		return "", &PolicyError{Code: ErrCodeSecurityBlocked, Message: reason}
+	}
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return "", &PolicyError{
+			Code:    ErrCodeExecutionFailed,
+			Message: fmt.Sprintf("stat %q: %v", trimmed, err),
+		}
+	}
+	if info.IsDir() {
+		return "", &PolicyError{
+			Code:    ErrCodeInvalidParams,
+			Message: "open_file requires a file path, not a directory",
+		}
+	}
+	return resolved, nil
 }

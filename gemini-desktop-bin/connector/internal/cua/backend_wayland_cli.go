@@ -206,6 +206,43 @@ func formatDotoolTypeScript(text string) string {
 	return strings.Join(out, "\n")
 }
 
+func (b *WaylandCLIBackend) MouseButton(ctx context.Context, normX, normY int, btn MouseButton, down bool) error {
+	if normX >= 0 && normY >= 0 {
+		if err := b.Move(ctx, normX, normY); err != nil {
+			return err
+		}
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.dotool != "" {
+		name := "left"
+		if btn == ButtonRight {
+			name = "right"
+		} else if btn == ButtonMiddle {
+			name = "middle"
+		}
+		verb := "buttonup"
+		if down {
+			verb = "buttondown"
+		}
+		return b.runDotool(ctx, fmt.Sprintf("%s %s", verb, name))
+	}
+	if b.ydotool != "" {
+		base := 0x80
+		if down {
+			base = 0x40
+		}
+		offset := 0
+		if btn == ButtonRight {
+			offset = 1
+		} else if btn == ButtonMiddle {
+			offset = 2
+		}
+		return exec.CommandContext(ctx, b.ydotool, "click", fmt.Sprintf("0x%X", base+offset)).Run()
+	}
+	return errors.New("wayland cli: mouse button requires dotool or ydotool")
+}
+
 func (b *WaylandCLIBackend) Drag(ctx context.Context, startX, startY, endX, endY int) error {
 	if err := b.Move(ctx, startX, startY); err != nil {
 		return err

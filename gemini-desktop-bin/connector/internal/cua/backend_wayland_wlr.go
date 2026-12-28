@@ -1123,6 +1123,31 @@ func (b *WaylandWlrBackend) Click(ctx context.Context, normX, normY int, btn Mou
 	return nil
 }
 
+func (b *WaylandWlrBackend) MouseButton(_ context.Context, normX, normY int, btn MouseButton, down bool) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if normX >= 0 && normY >= 0 {
+		if err := b.moveAbsLocked(normX, normY); err != nil {
+			return err
+		}
+	}
+	state := uint32(wlPointerButtonReleased)
+	if down {
+		state = wlPointerButtonPressed
+	}
+	var payload []byte
+	payload = wlPutUint32(payload, uint32(time.Now().UnixMilli()))
+	payload = wlPutUint32(payload, uint32(evdevMouseButton(btn)))
+	payload = wlPutUint32(payload, state)
+	if err := b.wire.send(b.vpID, 2, payload); err != nil {
+		return err
+	}
+	if err := b.pointerFrameLocked(); err != nil {
+		return err
+	}
+	return b.roundtripLocked(nil)
+}
+
 func (b *WaylandWlrBackend) Drag(ctx context.Context, startX, startY, endX, endY int) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()

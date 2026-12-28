@@ -33,6 +33,8 @@ var knownTools = []string{
 	"triple_click",
 	"right_click",
 	"middle_click",
+	"mouse_down",
+	"mouse_up",
 	"move",
 	"drag_and_drop",
 	"scroll",
@@ -44,9 +46,15 @@ var knownTools = []string{
 	"wait",
 	"take_screenshot",
 	"open_app",
+	"open_file",
+	"get_clipboard",
+	"set_clipboard",
+	"read_screen",
+	"read_som",
+	"click_element",
 }
 
-// NormalizeToolName normalizes a raw Gemini function call name matching upstream 1.28.7.
+// NormalizeToolName normalizes a raw Gemini function call name matching upstream 1.30.5.
 func NormalizeToolName(raw string) string {
 	s := strings.ToLower(strings.TrimSpace(raw))
 	s = strings.TrimPrefix(s, "client:")
@@ -59,12 +67,12 @@ func NormalizeToolName(raw string) string {
 	return s
 }
 
-// IsToolName reports whether raw names one of the 16 CUA visual tools.
+// IsToolName reports whether raw names one of the 24 CUA tools (1.30.5).
 func IsToolName(raw string) bool {
 	return slices.Contains(knownTools, NormalizeToolName(raw))
 }
 
-// MakeErrorStruct builds the upstream 1.28.7 CUA error payload without screenshot.
+// MakeErrorStruct builds the upstream 1.30.5 CUA error payload without screenshot.
 func MakeErrorStruct(action, code, msg string) map[string]any {
 	return map[string]any{
 		"success":    "false",
@@ -81,8 +89,9 @@ type Dispatcher struct {
 	log         *log.Logger
 	settleDelay time.Duration
 
-	mu       sync.Mutex
-	heldKeys []KeySpec
+	mu          sync.Mutex
+	heldKeys    []KeySpec
+	heldButtons []MouseButton
 }
 
 // NewDispatcher creates a CUA Dispatcher backed by backend.
@@ -112,8 +121,9 @@ func (d *Dispatcher) ReleaseHeldKeys(ctx context.Context) {
 }
 
 func (d *Dispatcher) releaseHeldKeysLocked(ctx context.Context) {
-	if d.backend == nil || len(d.heldKeys) == 0 {
+	if d.backend == nil || (len(d.heldKeys) == 0 && len(d.heldButtons) == 0) {
 		d.heldKeys = nil
+		d.heldButtons = nil
 		return
 	}
 	if ctx == nil {
@@ -128,6 +138,28 @@ func (d *Dispatcher) releaseHeldKeysLocked(ctx context.Context) {
 		}
 	}
 	d.heldKeys = nil
+	if pb, ok := d.backend.(pointerButtonBackend); ok {
+		for i := len(d.heldButtons) - 1; i >= 0; i-- {
+			btn := d.heldButtons[i]
+			if err := pb.MouseButton(rctx, -1, -1, btn, false); err != nil {
+				d.log.Printf("[cua] failed to release held mouse button %q: %v", btn, err)
+			}
+		}
+	}
+	d.heldButtons = nil
+}
+
+func (d *Dispatcher) trackHeldButtonLocked(btn MouseButton) {
+	d.heldButtons = slices.DeleteFunc(d.heldButtons, func(existing MouseButton) bool {
+		return existing == btn
+	})
+	d.heldButtons = append(d.heldButtons, btn)
+}
+
+func (d *Dispatcher) untrackHeldButtonLocked(btn MouseButton) {
+	d.heldButtons = slices.DeleteFunc(d.heldButtons, func(existing MouseButton) bool {
+		return existing == btn
+	})
 }
 
 func (d *Dispatcher) trackHeldKeyLocked(k KeySpec) {
@@ -429,6 +461,45 @@ func (d *Dispatcher) runOpLocked(ctx context.Context, action string, args map[st
 		result["y"] = strconv.Itoa(ClampCoord(y))
 		return true, nil
 
+	case "mouse_down", "mouse_up":
+		x, y, ok := coordArgs(args, "x", "y")
+		if !ok {
+			return false, &PolicyError{Code: ErrCodeInvalidParams, Message: "missing required coordinates x and y (0-999)"}
+		}
+		btn := ButtonLeft
+		if rawBtn, ok := firstStringArg(args, "button"); ok && strings.TrimSpace(rawBtn) != "" {
+			switch strings.ToLower(strings.TrimSpace(rawBtn)) {
+			case "left":
+				btn = ButtonLeft
+			case "right":
+				btn = ButtonRight
+			case "middle":
+				btn = ButtonMiddle
+			default:
+				return false, &PolicyError{Code: ErrCodeInvalidParams, Message: "invalid mouse button"}
+			}
+		}
+		pb, ok := d.backend.(pointerButtonBackend)
+		if !ok {
+			return false, &PolicyError{Code: ErrCodeUnsupportedPlatform, Message: fmt.Sprintf("%s is not supported by backend %s", action, d.backend.Name())}
+		}
+		if err := d.checkPointerTarget(ctx, x, y); err != nil {
+			return false, err
+		}
+		down := action == "mouse_down"
+		if err := pb.MouseButton(ctx, x, y, btn, down); err != nil {
+			return false, err
+		}
+		if down {
+			d.trackHeldButtonLocked(btn)
+		} else {
+			d.untrackHeldButtonLocked(btn)
+		}
+		result["x"] = strconv.Itoa(ClampCoord(x))
+		result["y"] = strconv.Itoa(ClampCoord(y))
+		result["button"] = string(btn)
+		return true, nil
+
 	case "move":
 		x, y, ok := coordArgs(args, "x", "y")
 		if !ok {
@@ -619,6 +690,64 @@ func (d *Dispatcher) runOpLocked(ctx context.Context, action string, args map[st
 			result["window_title"] = win.Title
 		}
 		return true, nil
+
+	case "open_file":
+		rawPath, ok := firstStringArg(args, "path", "Path")
+		if !ok || strings.TrimSpace(rawPath) == "" {
+			return false, &PolicyError{Code: ErrCodeInvalidParams, Message: "missing required argument path"}
+		}
+		resolvedPath, err := CheckOpenFilePathAllowed(rawPath)
+		if err != nil {
+			return false, err
+		}
+		if opener, ok := d.backend.(fileOpenerBackend); ok {
+			if err := opener.OpenFile(ctx, resolvedPath); err != nil {
+				return false, err
+			}
+		} else if err := openLinuxLocalFile(ctx, resolvedPath); err != nil {
+			return false, err
+		}
+		result["path"] = resolvedPath
+		return true, nil
+
+	case "get_clipboard":
+		var text string
+		var err error
+		if cb, ok := d.backend.(clipboardBackend); ok {
+			text, err = cb.GetClipboard(ctx)
+		} else {
+			text, err = readLinuxClipboard(ctx)
+		}
+		if err != nil {
+			return false, err
+		}
+		text, truncated := truncateUTF8Bytes(text, MaxClipboardBytes)
+		result["text"] = text
+		result["length"] = strconv.Itoa(len([]rune(text)))
+		result["truncated"] = strconv.FormatBool(truncated)
+		return false, nil
+
+	case "set_clipboard":
+		text, ok := firstStringArg(args, "text")
+		if !ok {
+			return false, &PolicyError{Code: ErrCodeInvalidParams, Message: "missing required argument text"}
+		}
+		if err := CheckClipboardWriteAllowed(text); err != nil {
+			return false, err
+		}
+		if cb, ok := d.backend.(clipboardBackend); ok {
+			if err := cb.SetClipboard(ctx, text); err != nil {
+				return false, err
+			}
+		} else if err := writeLinuxClipboard(ctx, text); err != nil {
+			return false, err
+		}
+		result["characters_set"] = strconv.Itoa(len([]rune(text)))
+		return false, nil
+
+	case "read_screen", "read_som", "click_element":
+		// shortcut: AT-SPI2 accessibility tree / Set-of-Mark indexing not yet ported to Go connector; upgrade when adding Linux a11y CUA backend.
+		return false, &PolicyError{Code: ErrCodeUnsupportedPlatform, Message: fmt.Sprintf("%s is not yet supported on Linux", action)}
 
 	default:
 		return false, &PolicyError{Code: ErrCodeUnknownOperation, Message: fmt.Sprintf("%s is not yet supported on Linux", action)}

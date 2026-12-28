@@ -768,6 +768,22 @@ func (b *X11Backend) Click(ctx context.Context, normX, normY int, btn MouseButto
 	return nil
 }
 
+func (b *X11Backend) MouseButton(_ context.Context, normX, normY int, btn MouseButton, down bool) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if normX >= 0 && normY >= 0 {
+		bounds, err := b.rootBoundsLocked()
+		if err != nil {
+			return err
+		}
+		px, py := Denormalize(normX, normY, bounds)
+		if err := b.fakeMotionLocked(px, py); err != nil {
+			return err
+		}
+	}
+	return b.fakeButtonLocked(x11ButtonCode(btn), down)
+}
+
 func (b *X11Backend) Drag(ctx context.Context, startX, startY, endX, endY int) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
