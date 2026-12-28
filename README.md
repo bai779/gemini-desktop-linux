@@ -2,7 +2,7 @@
 
 中文 | [English](README.en.md)
 
-Google 官方 Gemini 桌面应用的非官方 Linux 移植版，面向 `x86_64`。项目以 Windows Teamfood `1.28.7` 为上游，通过 Electron 运行官方应用资源，并用 Rust 原生模块和 Go 连接器实现 Linux 桌面集成、本地 Tasks 与电脑控制。
+Google 官方 Gemini 桌面应用的非官方 Linux 移植版，面向 `x86_64` 与 `aarch64`。项目以 Windows Teamfood `1.30.5` 为上游，通过 Electron 运行官方应用资源，并用 Rust 原生模块和 Go 连接器实现 Linux 桌面集成、本地 Tasks 与电脑控制。
 
 ## 安装
 
@@ -443,6 +443,10 @@ make test
 | `41f70b7` | 2026-12-28 | CI / 发布 | 在 `release.yml` 中增加原生 `aarch64` 打包矩阵（PR #17） |
 | `133455f` | 2026-12-28 | 连接器 | 将 Chromium 系统代理环境变量同步至 `gemini-connector`（PR #18） |
 | `e5e94aa` | 2026-12-28 | 应用内指南 | 修复 `readState()` 缺少默认路径导致更新日志窗口每次启动都弹出的问题 |
+| `ec97394` | 2026-12-28 | 发布准备 | 更新 README 变更记录并准备 `v1.28.7-4` 更新说明 |
+| `2af18a3` | 2026-12-28 | 版本发布 | 发布版本更新至 `v1.28.7-4` |
+| `b098cf8` | 2026-12-28 | 上游升级 | 跟进上游 `1.30.5`（补丁重适配、CUA 新工具、`userAlias` Cookie 校验、`getForegroundWindowBounds`） |
+| `18bc260` | 2026-12-28 | 深度适配 | 实现纯 Go AT-SPI2/SoM（`read_screen`/`read_som`/`click_element`）、`type` 像素稳定化、Wayland MiniChat `plain` 形状与窄屏设置页等 1.30.5 深度修复与实测 |
 
 </details>
 

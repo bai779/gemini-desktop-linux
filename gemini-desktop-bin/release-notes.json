@@ -9,46 +9,26 @@
       "previousTag": "v1.28.7-4",
       "date": "2026-12-28",
       "title": {
-        "zh_CN": "跟进上游 1.30.5：CUA 工具扩展、多账号 Cookie 校验与设置页响应式优化",
-        "zh_TW": "跟進上游 1.30.5：CUA 工具擴充、多帳號 Cookie 驗證與設定頁響應式最佳化",
-        "en": "Upstream 1.30.5: Expanded CUA Tools, Multi-Account Cookie Guard & Responsive Settings"
+        "zh_CN": "跟进上游 1.30.5：AT-SPI2 / SoM 电脑控制、完整 CUA 工具与多账号深度适配",
+        "zh_TW": "跟進上游 1.30.5：AT-SPI2 / SoM 電腦控制、完整 CUA 工具與多帳號深度適配",
+        "en": "Upstream 1.30.5: AT-SPI2 / SoM Computer Use, Expanded CUA Tools & Deep Linux Fixes"
       },
       "summary": {
-        "zh_CN": "同步上游 Gemini Desktop 1.30.5，重新适配全部 Linux 主进程与设置补丁；扩展 Linux CUA 连接器以支持 mouse_down/mouse_up、get_clipboard/set_clipboard 与 open_file 并兼容 Live CUA IPC 指令；同步多账号 Cookie 交换 userAlias 校验与原生 getForegroundWindowBounds 导出。",
-        "zh_TW": "同步上游 Gemini Desktop 1.30.5，重新適配全部 Linux 主程序與設定補丁；擴充 Linux CUA 連接器以支援 mouse_down/mouse_up、get_clipboard/set_clipboard 與 open_file 並相容 Live CUA IPC 指令；同步多帳號 Cookie 交換 userAlias 驗證與原生 getForegroundWindowBounds 匯出。",
-        "en": "Upgrades the upstream base to Gemini Desktop 1.30.5 with updated ast-grep patches, extends Linux CUA with mouse_down/mouse_up, get_clipboard/set_clipboard, and open_file plus Live CUA IPC compatibility, adds userAlias validation to multi-account cookie exchange, and exports getForegroundWindowBounds in the native addon."
+        "zh_CN": "同步上游 Gemini Desktop 1.30.5 并重适配 106 条主进程与设置页补丁；在纯 Go 连接器中完整实现 Linux AT-SPI2 无障碍树与 Set-of-Mark（read_screen/read_som/click_element）、type 像素稳定化以及 mouse_down/mouse_up、get_clipboard/set_clipboard 与 open_file；修复 Wayland MiniChat 紧凑窗口形状、窄屏设置页侧栏布局、连接器断连后 CUA 急停复位、多账号切号 Cookie 校验重试与原生 getForegroundWindowBounds 导出。",
+        "zh_TW": "同步上游 Gemini Desktop 1.30.5 並重適配 106 條主程序與設定頁補丁；在純 Go 連接器中完整實作 Linux AT-SPI2 無障礙樹與 Set-of-Mark（read_screen/read_som/click_element）、type 像素穩定化以及 mouse_down/mouse_up、get_clipboard/set_clipboard 與 open_file；修復 Wayland MiniChat 緊湊視窗形狀、窄螢幕設定頁側欄版面、連接器斷線後 CUA 急停重設、多帳號切號 Cookie 驗證重試與原生 getForegroundWindowBounds 匯出。",
+        "en": "Upgrades the upstream base to Gemini Desktop 1.30.5 with 106 updated ast-grep patches; implements pure-Go Linux AT-SPI2 accessibility tree & Set-of-Mark (read_screen/read_som/click_element), type-action pixel settling, and mouse_down/mouse_up, get_clipboard/set_clipboard, and open_file in gemini-connector; and fixes Wayland MiniChat plain shape, narrow Settings sidebar layout, CUA state reset on connector disconnect, multi-account cookie-exchange retries, and native getForegroundWindowBounds export."
       },
       "highlights": [
         {
           "title": {
-            "zh_CN": "适配上游 1.30.5（MiniChat 形状感知、设置页窄屏响应与多账号 Cookie 校验）",
-            "zh_TW": "適配上游 1.30.5（MiniChat 形狀感知、設定頁窄螢幕響應與多帳號 Cookie 驗證）",
-            "en": "Upstream 1.30.5 Base (MiniChat Shape Awareness, Responsive Settings & Cookie Guard)"
+            "zh_CN": "纯 Go Linux AT-SPI2 与 Set-of-Mark（read_screen / read_som / click_element）",
+            "zh_TW": "純 Go Linux AT-SPI2 與 Set-of-Mark（read_screen / read_som / click_element）",
+            "en": "Pure-Go Linux AT-SPI2 & Set-of-Mark (read_screen / read_som / click_element)"
           },
           "desc": {
-            "zh_CN": "完整重适配 104 条 ast-grep 补丁规则与压缩符号映射，并在 linux-auth.cjs 中为 startCookieExchange / reportCookieExchangeComplete 补齐 userAlias 校验，防止切换账号时的过期 Cookie 竞态。",
-            "zh_TW": "完整重適配 104 條 ast-grep 補丁規則與壓縮符號對應，並在 linux-auth.cjs 中為 startCookieExchange / reportCookieExchangeComplete 補齊 userAlias 驗證，防止切換帳號時的過期 Cookie 競態。",
-            "en": "Re-targets all 104 ast-grep patches and minified bindings to 1.30.5, and adds userAlias tracking to startCookieExchange and reportCookieExchangeComplete in linux-auth.cjs to prevent stale cookie races across account switches."
-          },
-          "location": {
-            "zh_CN": "主窗口、MiniChat 与设置页",
-            "zh_TW": "主視窗、MiniChat 與設定頁",
-            "en": "Main window, MiniChat & Settings"
-          },
-          "target": {
-            "tab": "general"
-          }
-        },
-        {
-          "title": {
-            "zh_CN": "Linux CUA 扩展新工具与 Live CUA 协议兼容",
-            "zh_TW": "Linux CUA 擴充新工具與 Live CUA 協定相容",
-            "en": "Expanded Linux CUA Tools & Live CUA IPC Compatibility"
-          },
-          "desc": {
-            "zh_CN": "在 gemini-connector 中新增 mouse_down、mouse_up（支持中断自动释放按住的鼠标键）、get_clipboard、set_clipboard（64 KiB 与安全文本校验）及 open_file（路径穿越与敏感路径拦截），同时识别 Live CUA IPC 命令与 read_screen/read_som/click_element 结构化降级响应。",
-            "zh_TW": "在 gemini-connector 中新增 mouse_down、mouse_up（支援中斷自動釋放按住的滑鼠鍵）、get_clipboard、set_clipboard（64 KiB 與安全文字檢查）及 open_file（路徑穿越與敏感路徑攔截），同時識別 Live CUA IPC 指令與 read_screen/read_som/click_element 結構化降級回應。",
-            "en": "Adds mouse_down, mouse_up (with held-button release on cancel), get_clipboard, set_clipboard (64 KiB & safe-text checks), and open_file (traversal & sensitive-path blocking) to gemini-connector, plus Live CUA IPC compatibility and structured UNSUPPORTED_PLATFORM replies for read_screen/read_som/click_element."
+            "zh_CN": "无需 CGO 直接通过 AT-SPI2 D-Bus 采集前景窗口控件树并支持密码框脱敏、TSV 预算截断、Spotlighting 包装与 Set-of-Mark 角标截图（JPEG 标注 + 30 秒 TTL/切窗/遮挡失效），同步实现 type 输入后区域像素稳定化等待。",
+            "zh_TW": "無需 CGO 直接透過 AT-SPI2 D-Bus 採集前景視窗控制項樹並支援密碼欄脫敏、TSV 預算截斷、Spotlighting 包裝與 Set-of-Mark 角標截圖（JPEG 標註 + 30 秒 TTL/切窗/遮擋失效），同步實作 type 輸入後區域像素穩定化等待。",
+            "en": "Queries the foreground window accessibility tree over AT-SPI2 D-Bus without CGO with password redaction, TSV budget capping, Spotlighting XML wrapping, and Set-of-Mark annotated JPEG screenshots (with 30s TTL, window-change, and occlusion invalidation), alongside pixel-based post-type frame settling."
           },
           "location": {
             "zh_CN": "设置 → Tasks → 控制电脑",
@@ -59,20 +39,61 @@
             "tab": "tasks",
             "elementId": "computer-use-setting-item"
           }
+        },
+        {
+          "title": {
+            "zh_CN": "Linux CUA 扩展新工具与 Live CUA 协议对齐",
+            "zh_TW": "Linux CUA 擴充新工具與 Live CUA 協定對齊",
+            "en": "Expanded Linux CUA Tools & Live CUA Protocol Parity"
+          },
+          "desc": {
+            "zh_CN": "新增 mouse_down、mouse_up（中断或异常自动释放按住的鼠标键）、get_clipboard（敏感目标拦截与截断标记）、set_clipboard（64 KiB 与安全文本校验）及 open_file（107 项高危扩展名、路径穿越与敏感路径拦截），同时兼容 Live CUA IPC 指令。",
+            "zh_TW": "新增 mouse_down、mouse_up（中斷或異常自動釋放按住的滑鼠鍵）、get_clipboard（敏感目標攔截與截斷標記）、set_clipboard（64 KiB 與安全文字檢查）及 open_file（107 項高危副檔名、路徑穿越與敏感路徑攔截），同時相容 Live CUA IPC 指令。",
+            "en": "Adds mouse_down and mouse_up (auto-releasing held buttons on cancel or error), get_clipboard (sensitive target blocking and truncation reporting), set_clipboard (64 KiB & safe-text checks), and open_file (107 blocked extensions, traversal, and sensitive-path guards), plus Live CUA IPC compatibility."
+          },
+          "location": {
+            "zh_CN": "设置 → Tasks → 控制电脑",
+            "zh_TW": "設定 → Tasks → 控制電腦",
+            "en": "Settings → Tasks → Control computer"
+          },
+          "target": {
+            "tab": "tasks",
+            "elementId": "computer-use-setting-item"
+          }
+        },
+        {
+          "title": {
+            "zh_CN": "上游 1.30.5 桌面深度适配（Wayland MiniChat、窄屏设置页与多账号 Cookie 校验）",
+            "zh_TW": "上游 1.30.5 桌面深度適配（Wayland MiniChat、窄螢幕設定頁與多帳號 Cookie 驗證）",
+            "en": "Upstream 1.30.5 Desktop Adaptation (Wayland MiniChat, Responsive Settings & Cookie Guard)"
+          },
+          "desc": {
+            "zh_CN": "完整重适配 106 条 ast-grep 补丁规则；Wayland 下 MiniChat 使用原生 plain 紧凑形状避免透明死区；修复窄屏设置页侧栏覆写锁宽与连接器断连后 CUA 急停热键未复位问题；在 linux-auth.cjs 中补齐 userAlias 校验与切号 Cookie 交换重试。",
+            "zh_TW": "完整重適配 106 條 ast-grep 補丁規則；Wayland 下 MiniChat 使用原生 plain 緊湊形狀避免透明死區；修復窄螢幕設定頁側欄覆寫鎖寬與連接器斷線後 CUA 急停熱鍵未重設問題；在 linux-auth.cjs 中補齊 userAlias 驗證與切號 Cookie 交換重試。",
+            "en": "Re-targets all 106 ast-grep patches to 1.30.5, uses the native plain compact MiniChat shape on Wayland to avoid transparent dead zones, fixes narrow Settings sidebar width overrides and CUA emergency-stop reset on connector disconnect, and adds userAlias guards and cookie-exchange retry handling in linux-auth.cjs."
+          },
+          "location": {
+            "zh_CN": "主窗口、MiniChat 与设置页",
+            "zh_TW": "主視窗、MiniChat 與設定頁",
+            "en": "Main window, MiniChat & Settings"
+          },
+          "target": {
+            "tab": "general"
+          }
         }
       ],
       "notes": {
         "zh_CN": [
-          "原生插件 native.rs 新增 getForegroundWindowBounds 导出，对齐上游 1.30.5 全部 56 项 N-API 符号。",
-          "read_screen / read_som / click_element（AT-SPI2 无障碍树与 Set-of-Mark 标注）暂返回 UNSUPPORTED_PLATFORM，后续按需补齐。"
+          "原生插件 native.rs 新增 getForegroundWindowBounds 导出并修正零尺寸边界判定，对齐上游 1.30.5 全部 56 项 N-API 符号。",
+          "AT-SPI2 无障碍树查询对每次 D-Bus 调用施加 150ms 超时保护，避免无响应桌面客户端阻塞 read_screen / read_som。"
         ],
         "zh_TW": [
-          "原生外掛 native.rs 新增 getForegroundWindowBounds 匯出，對齊上游 1.30.5 全部 56 項 N-API 符號。",
-          "read_screen / read_som / click_element（AT-SPI2 無障礙樹與 Set-of-Mark 標註）暫回傳 UNSUPPORTED_PLATFORM，後續按需補齊。"
+          "原生外掛 native.rs 新增 getForegroundWindowBounds 匯出並修正零尺寸邊界判定，對齊上游 1.30.5 全部 56 項 N-API 符號。",
+          "AT-SPI2 無障礙樹查詢對每次 D-Bus 呼叫施加 150ms 逾時保護，避免無回應桌面用戶端阻塞 read_screen / read_som。"
         ],
         "en": [
-          "native.rs now exports getForegroundWindowBounds for full 56-symbol N-API parity with upstream 1.30.5.",
-          "read_screen, read_som, and click_element currently return structured UNSUPPORTED_PLATFORM responses until an AT-SPI2/SoM backend is added."
+          "native.rs exports getForegroundWindowBounds with zero-dimension bounds handling for full 56-symbol N-API parity with upstream 1.30.5.",
+          "AT-SPI2 tree traversal applies a 150ms per-call D-Bus timeout so unresponsive desktop clients cannot stall read_screen or read_som."
         ]
       }
     },

@@ -2,7 +2,7 @@
 
 [中文](README.md) | English
 
-Unofficial Linux port of the official Google Gemini desktop app for `x86_64`. Built on top of Windows Teamfood `1.28.7`, it runs the official application resources via Electron while using a Rust native module and a Go connector for Linux desktop integration, local Tasks, and Computer Control.
+Unofficial Linux port of the official Google Gemini desktop app for `x86_64` and `aarch64`. Built on top of Windows Teamfood `1.30.5`, it runs the official application resources via Electron while using a Rust native module and a Go connector for Linux desktop integration, local Tasks, and Computer Control.
 
 ## Installation
 
@@ -443,6 +443,10 @@ The notes below summarize the Linux porting work and feature changes since `7595
 | `41f70b7` | 2026-12-28 | CI / Release | Add native `aarch64` build matrix to `release.yml` (PR #17) |
 | `133455f` | 2026-12-28 | Connector | Propagate Chromium system proxy env to `gemini-connector` (PR #18) |
 | `e5e94aa` | 2026-12-28 | In-App Guide | Default `readState()` path so What's New only auto-opens after updates |
+| `ec97394` | 2026-12-28 | Release Prep | Update README change history and prepare `v1.28.7-4` notes |
+| `2af18a3` | 2026-12-28 | Release | Bump release to `v1.28.7-4` |
+| `b098cf8` | 2026-12-28 | Upstream | Upgrade to upstream `1.30.5` (patches, expanded CUA tools, `userAlias` cookie guard, `getForegroundWindowBounds`) |
+| `18bc260` | 2026-12-28 | Deep Adaptation | Implement pure-Go AT-SPI2/SoM (`read_screen`/`read_som`/`click_element`), `type` pixel settling, Wayland MiniChat `plain` shape, and narrow Settings fixes for 1.30.5 |
 
 </details>
 
