@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 'use strict';
 
-const {app, BaseWindow, Menu, Notification, Tray, clipboard, desktopCapturer, globalShortcut, nativeImage, screen, shell, dialog, webContents} = require('electron');
+const {app, BaseWindow, Menu, Notification, Tray, clipboard, desktopCapturer, globalShortcut, nativeImage, screen, session, shell, dialog, webContents} = require('electron');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -40,6 +40,67 @@ function connectorSocketPath() {
   const dir = stateDir();
   try { fs.mkdirSync(dir, {recursive: true, mode: 0o700}); } catch {}
   return path.join(dir, 'google-gemini-connector.sock');
+}
+
+const CONNECTOR_PROXY_PROBE_URL = 'https://robinfrontend-pa.googleapis.com';
+const DEFAULT_NO_PROXY = 'localhost,127.0.0.1,::1';
+const PROXY_ENV_KEYS = ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy'];
+
+function hasProxyEnv(env = process.env) {
+  if (!env) return false;
+  return PROXY_ENV_KEYS.some(key => typeof env[key] === 'string' && env[key].trim() !== '');
+}
+
+function parseChromiumProxyString(raw) {
+  if (typeof raw !== 'string') return null;
+  for (const part of raw.split(';')) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    if (/^DIRECT$/i.test(trimmed)) return null;
+    const match = trimmed.match(/^(PROXY|HTTP|HTTPS|SOCKS5|SOCKS)\s+(.+)$/i);
+    if (!match) continue;
+    const kind = match[1].toUpperCase();
+    const authority = match[2].trim();
+    if (!authority || /\s/.test(authority)) continue;
+    const scheme = kind === 'HTTPS'
+      ? 'https'
+      : (kind === 'SOCKS5' || kind === 'SOCKS') ? 'socks5' : 'http';
+    const candidate = `${scheme}://${authority}`;
+    try {
+      const parsed = new URL(candidate);
+      if (parsed.hostname) return candidate;
+    } catch {}
+  }
+  return null;
+}
+
+async function syncProxyEnvFromSystem({
+  env = process.env,
+  targetUrl = CONNECTOR_PROXY_PROBE_URL,
+  resolveProxyFn = null,
+} = {}) {
+  if (!env || hasProxyEnv(env)) return null;
+  const resolver = typeof resolveProxyFn === 'function'
+    ? resolveProxyFn
+    : (url => session?.defaultSession?.resolveProxy?.(url));
+  let resolved;
+  try {
+    resolved = await resolver(targetUrl);
+  } catch {
+    return null;
+  }
+  const proxyUrl = parseChromiumProxyString(resolved);
+  if (!proxyUrl || hasProxyEnv(env)) return null;
+  env.HTTPS_PROXY = proxyUrl;
+  env.https_proxy = proxyUrl;
+  env.HTTP_PROXY = proxyUrl;
+  env.http_proxy = proxyUrl;
+  const hasNoProxy = ['NO_PROXY', 'no_proxy'].some(k => typeof env[k] === 'string' && env[k].trim() !== '');
+  if (!hasNoProxy) {
+    env.NO_PROXY = DEFAULT_NO_PROXY;
+    env.no_proxy = DEFAULT_NO_PROXY;
+  }
+  return proxyUrl;
 }
 
 function connectorPath() {
@@ -2064,6 +2125,11 @@ const {listWindowSources, captureWindowSource, stopAll: stopWaylandCapture} = re
   }
 );
 app.on('before-quit', stopWaylandCapture);
+if (typeof app.whenReady === 'function') {
+  Promise.resolve(app.whenReady())
+    .then(() => syncProxyEnvFromSystem())
+    .catch(() => {});
+}
 
 module.exports = {
   start,
@@ -2083,6 +2149,8 @@ module.exports = {
   connectorLogPath,
   connectorSocketPath,
   connectorPath,
+  parseChromiumProxyString,
+  syncProxyEnvFromSystem,
   autostartStatus,
   setAutostart,
   resolveAutostartExec,
