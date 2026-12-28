@@ -773,3 +773,76 @@ test('writeStcFallbackClipboard prefers Wayland data-control native addon and fa
     assert.deepEqual(electronWrites, ['hello x11']);
   });
 });
+
+test('parseChromiumProxyString maps Chromium resolveProxy strings to Go-compatible proxy URLs', t => {
+  const {linux} = loadLinuxWithMocks(t);
+  assert.equal(linux.parseChromiumProxyString('DIRECT'), null);
+  assert.equal(linux.parseChromiumProxyString('DIRECT; PROXY 127.0.0.1:7897'), null);
+  assert.equal(linux.parseChromiumProxyString('PROXY 127.0.0.1:7897; DIRECT'), 'http://127.0.0.1:7897');
+  assert.equal(linux.parseChromiumProxyString('HTTP [::1]:7897'), 'http://[::1]:7897');
+  assert.equal(linux.parseChromiumProxyString('HTTPS proxy.example.com:8443'), 'https://proxy.example.com:8443');
+  assert.equal(linux.parseChromiumProxyString('SOCKS5 127.0.0.1:1080'), 'socks5://127.0.0.1:1080');
+  assert.equal(linux.parseChromiumProxyString('SOCKS 127.0.0.1:1080'), 'socks5://127.0.0.1:1080');
+  assert.equal(linux.parseChromiumProxyString(''), null);
+});
+
+test('syncProxyEnvFromSystem propagates Chromium system proxy to env without overriding explicit vars', async t => {
+  await t.test('populates proxy and default NO_PROXY when env has no proxy vars', async st => {
+    const {linux} = loadLinuxWithMocks(st);
+    const env = {};
+    const url = await linux.syncProxyEnvFromSystem({
+      env,
+      resolveProxyFn: async () => 'PROXY 127.0.0.1:7897; DIRECT',
+    });
+    assert.equal(url, 'http://127.0.0.1:7897');
+    assert.equal(env.HTTPS_PROXY, 'http://127.0.0.1:7897');
+    assert.equal(env.https_proxy, 'http://127.0.0.1:7897');
+    assert.equal(env.HTTP_PROXY, 'http://127.0.0.1:7897');
+    assert.equal(env.http_proxy, 'http://127.0.0.1:7897');
+    assert.equal(env.NO_PROXY, 'localhost,127.0.0.1,::1');
+    assert.equal(env.no_proxy, 'localhost,127.0.0.1,::1');
+  });
+
+  await t.test('preserves existing NO_PROXY when injecting resolved proxy', async st => {
+    const {linux} = loadLinuxWithMocks(st);
+    const env = {NO_PROXY: 'internal.local'};
+    const url = await linux.syncProxyEnvFromSystem({
+      env,
+      resolveProxyFn: async () => 'SOCKS5 127.0.0.1:1080',
+    });
+    assert.equal(url, 'socks5://127.0.0.1:1080');
+    assert.equal(env.HTTPS_PROXY, 'socks5://127.0.0.1:1080');
+    assert.equal(env.NO_PROXY, 'internal.local');
+    assert.equal(env.no_proxy, undefined);
+  });
+
+  await t.test('does not override explicit proxy env vars', async st => {
+    const {linux} = loadLinuxWithMocks(st);
+    let called = false;
+    const env = {HTTPS_PROXY: 'http://127.0.0.1:8080'};
+    const url = await linux.syncProxyEnvFromSystem({
+      env,
+      resolveProxyFn: async () => {
+        called = true;
+        return 'PROXY 127.0.0.1:7897';
+      },
+    });
+    assert.equal(url, null);
+    assert.equal(called, false);
+    assert.equal(env.HTTPS_PROXY, 'http://127.0.0.1:8080');
+  });
+
+  await t.test('leaves env untouched on DIRECT or resolver error', async st => {
+    const {linux} = loadLinuxWithMocks(st);
+    const envDirect = {};
+    assert.equal(await linux.syncProxyEnvFromSystem({env: envDirect, resolveProxyFn: async () => 'DIRECT'}), null);
+    assert.deepEqual(envDirect, {});
+
+    const envErr = {};
+    assert.equal(await linux.syncProxyEnvFromSystem({
+      env: envErr,
+      resolveProxyFn: async () => { throw new Error('proxy query failed'); },
+    }), null);
+    assert.deepEqual(envErr, {});
+  });
+});
